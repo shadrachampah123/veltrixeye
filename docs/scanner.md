@@ -244,10 +244,12 @@ Scanner supports the full canonical set but enforces that a strategy version has
 
 **Never generate a trading alert from invalid or stale market data.**
 
-- Thresholds per timeframe (`STALE_THRESHOLDS_MS`):
+- Thresholds per timeframe (`STALE_THRESHOLDS_MS`). Age is measured from the latest candle's **open** time (`nowMs − latestCandle.open`), so every threshold is **at least two periods**: the latest *closed* candle's open is already one full period old, and a threshold below two periods would report a candle that closed moments ago as stale for most of the next period (the previous `1d` 36 h, `3d` 4 d, `1w` 8 d and `1M` 35 d values did exactly that — a daily role was stale for half of every day, a weekly one for six days in seven). At two periods the rule is the same for every timeframe: a just-closed candle is fresh; a candle whose successor has already closed (one full bar missing) is stale. The same table governs paper-execution quote freshness (`paper-market.ts`, same open-age semantics).
   - `1m`: 5m, `3m`: 10m, `5m`: 15m, `15m`: 45m, `30m`: 90m
   - `1h`: 2h, `2h`: 4h, `4h`: 8h, `8h`: 16h, `12h`: 24h
-  - `1d`: 36h, `3d`: 4d, `1w`: 8d, `1M`: 35d
+  - `1d`: 48h, `3d`: 6d, `1w`: 14d, `1M`: 60d
+- Role history window: each role (`htf` / `setup` / `entry`) asks for the last **500 candles**, clamped to the timeframe's retention window (`scannerRoleWindowCandles`). For every timeframe up to `3d` the 500-candle window fits inside retention; for `1w` (3500 days) and `1M` (15000 days) it does not — against the 1825-day retention window ingestion refused the whole range before the provider was called, so a strategy using either as a role could never be scanned. Clamped, the two longest roles request 260 weekly / 60 monthly candles; where that is less history than a role's minimum (HTF 50, setup/entry 100), the pipeline reports insufficient history honestly instead of refusing the range.
+- Timeframe normalization: persisted strategy configs hold canonical values and the scanner re-normalizes them before fetching. `normalizeTimeframe` returns an exact canonical value as-is — this matters for the month `1M`, whose unit letter the free-form parser otherwise reads as *minutes* (`"15M"` is 15 minutes), which used to turn a monthly role into a 1-minute scan.
 - Freshness check: `nowMs - latestCandleTime` vs threshold; future candles (clock skew) also rejected
 - Multi-timeframe: all required timeframes must be fresh; HTF context missing, setup timeframe missing, or entry timeframe missing → stale rejection, no alert
 - Incomplete responses: if requested range much larger than actual and received count <10, flagged as `incomplete_candle_response`

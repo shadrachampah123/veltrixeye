@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 
 import {
   TIMEFRAMES,
+  STALE_THRESHOLDS_MS,
   normalizeTimeframe,
   timeframeMinutes,
   strategyTimeframesSchema,
@@ -64,6 +65,56 @@ test('timeframe: rejects values outside the canonical vocabulary', () => {
   assert.equal(normalizeTimeframe('abc'), null);
   assert.equal(normalizeTimeframe(''), null);
   assert.equal(normalizeTimeframe('1x'), null);
+});
+
+test('timeframe: every canonical value round-trips through normalizeTimeframe unchanged', () => {
+  // Persisted strategy configs hold canonical values, and the scanner
+  // re-normalizes them before it fetches. A canonical value that does not
+  // normalize to itself is scanned on the wrong candles.
+  for (const tf of TIMEFRAMES) {
+    assert.equal(normalizeTimeframe(tf), tf, `${tf} must normalize to itself`);
+  }
+});
+
+test('timeframe: the canonical month "1M" is a month, not 1 minute (while "15M" stays 15 minutes)', () => {
+  // Regression: the free-form parser reads `M` as MINUTES (TradingView's
+  // "15M"), and used to claim the exact canonical value "1M" too — turning a
+  // monthly HTF bias into a 1-minute scan.
+  assert.equal(normalizeTimeframe('1M'), '1M');
+  assert.equal(normalizeTimeframe(' 1M '), '1M');
+  assert.equal(timeframeMinutes('1M'), 43200, 'still the conventional 30-day month');
+  assert.equal(normalizeTimeframe('1m'), '1m', 'the 1-minute timeframe is untouched');
+  assert.equal(normalizeTimeframe(' 15M '), '15m', 'TradingView-style "15M" is still 15 minutes');
+  assert.equal(normalizeTimeframe('2M'), null, 'two months is not in the vocabulary (never silently read as 2 minutes)');
+});
+
+test('scanner: every staleness threshold is at least two periods, so a just-closed candle is never stale', () => {
+  // Age is measured from the latest candle's OPEN time (`checkFreshness`,
+  // `paper-market`). The latest CLOSED candle's open is already one period
+  // old, so a threshold below two periods reports a candle that closed a
+  // moment ago as stale for most of the next period — the former `1d` 36 h,
+  // `3d` 4 d, `1w` 8 d and `1M` 35 d values did exactly that.
+  for (const tf of TIMEFRAMES) {
+    const periodMs = timeframeMinutes(tf) * 60_000;
+    assert.ok(
+      STALE_THRESHOLDS_MS[tf]! >= 2 * periodMs,
+      `${tf}: threshold ${STALE_THRESHOLDS_MS[tf]} ms is below two periods (${2 * periodMs} ms)`,
+    );
+  }
+  // A candle whose successor has already closed (one full bar missing) is stale
+  // for every timeframe that follows the exact 2 × rule.
+  for (const tf of ['1h', '2h', '4h', '8h', '12h', '1d', '3d', '1w', '1M'] as const) {
+    assert.equal(STALE_THRESHOLDS_MS[tf], 2 * timeframeMinutes(tf) * 60_000, `${tf} is exactly two periods`);
+  }
+  // The four corrected values, in the units the policy table documents.
+  assert.equal(STALE_THRESHOLDS_MS['1d'], 48 * 60 * 60_000, '1d: 48h (was 36h)');
+  assert.equal(STALE_THRESHOLDS_MS['3d'], 6 * 24 * 60 * 60_000, '3d: 6d (was 4d)');
+  assert.equal(STALE_THRESHOLDS_MS['1w'], 14 * 24 * 60 * 60_000, '1w: 14d (was 8d)');
+  assert.equal(STALE_THRESHOLDS_MS['1M'], 60 * 24 * 60 * 60_000, '1M: 60d (was 35d)');
+  // The intraday table is untouched.
+  assert.equal(STALE_THRESHOLDS_MS['15m'], 45 * 60_000);
+  assert.equal(STALE_THRESHOLDS_MS['4h'], 8 * 60 * 60_000);
+  assert.equal(STALE_THRESHOLDS_MS['12h'], 24 * 60 * 60_000);
 });
 
 test('timeframe: canonical list contains the reference-strategy timeframes', () => {

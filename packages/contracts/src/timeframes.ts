@@ -76,7 +76,8 @@ const MINUTES_BY_CANONICAL = new Map<string, Timeframe>(
  * Parse free-form units to a duration in minutes.
  * For free-form input, 'm'/'M' both mean MINUTES (trading convention, e.g.
  * TradingView's "15M"); the month timeframe is only reachable via the
- * canonical value '1M'.
+ * canonical value '1M', which `normalizeTimeframe` matches exactly BEFORE
+ * this parser runs (see below).
  */
 function parseTimeframeMinutes(input: string): number | null {
   const match = /^(\d+)([mhdwM])$/i.exec(input.trim());
@@ -93,9 +94,19 @@ function parseTimeframeMinutes(input: string): number | null {
  * Normalize free-form timeframe input ("1D", "60m", "4h", "1m") to a
  * canonical timeframe. Returns `null` when the value is not representable.
  * This is the single place where display formats meet the domain.
+ *
+ * An exact canonical value is returned as-is, BEFORE the free-form parser.
+ * This matters for exactly one entry — the month `1M`: the parser reads `M`
+ * as minutes (so "15M" is 15 minutes), which used to turn the canonical
+ * month into the 1-minute timeframe. Persisted strategy configs already hold
+ * canonical values, so a strategy with `htf_bias: '1M'` was silently scanned
+ * on 1-minute candles for that role. Every other canonical value round-trips
+ * through the parser unchanged.
  */
 export function normalizeTimeframe(input: string): Timeframe | null {
-  const minutes = parseTimeframeMinutes(input);
+  const trimmed = input.trim();
+  if ((TIMEFRAMES as readonly string[]).includes(trimmed)) return trimmed as Timeframe;
+  const minutes = parseTimeframeMinutes(trimmed);
   if (minutes === null) return null;
   return MINUTES_BY_CANONICAL.get(`${minutes}min`) ?? null;
 }
