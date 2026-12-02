@@ -568,7 +568,7 @@ Existing provider variable still required for production data:
 ## Stale-Data Policy
 
 - Never generate alert from stale/invalid data
-- Thresholds: 5m→15m, 15m→45m, 1h→2h, 4h→8h, 1d→36h, etc.
+- Thresholds: 5m→15m, 15m→45m, 1h→2h, 4h→8h, 1d→48h, 3d→6d, 1w→14d, 1M→60d (every threshold ≥ 2 × its period; see the policy table above)
 - Multi-timeframe: all must be fresh
 - Stale rejections counted and logged, no alert created
 
