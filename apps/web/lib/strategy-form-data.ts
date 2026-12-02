@@ -15,7 +15,7 @@
  *
  * Request budget: exactly 2, issued in parallel.
  */
-import type { NormalizedInstrument } from '@veltrixeye/contracts';
+import { ASSET_CLASSES, type NormalizedInstrument } from '@veltrixeye/contracts';
 import { api, type MarketInstrument, type StrategyMetaDto } from './api';
 
 export type StrategyFormDataApiClient = Pick<typeof api, 'getStrategyMeta' | 'listInstruments'>;
@@ -30,7 +30,10 @@ export interface StrategyFormData {
  * Load the editor vocabulary and the instrument list together.
  *
  * Rejects when either request fails (the API client has already mapped the
- * HTTP status to an `ApiError`); resolves only when both are usable.
+ * HTTP status to an `ApiError`) or when an instrument row carries an asset
+ * class outside the platform vocabulary (see `normalizeInstrument`); resolves
+ * only when both are usable. The editor's `.catch` is the single failure
+ * surface for every rejection — it sets the load-error state.
  */
 export async function loadStrategyFormData(client: StrategyFormDataApiClient = api): Promise<StrategyFormData> {
   const [meta, { instruments }] = await Promise.all([client.getStrategyMeta(), client.listInstruments()]);
@@ -39,12 +42,19 @@ export async function loadStrategyFormData(client: StrategyFormDataApiClient = a
 
 /**
  * `GET /api/markets/instruments` rows come from the platform-managed
- * `instruments` table (`asset_class` is CHECK-constrained, `display_name` is
- * NOT NULL), so the API shape is already the contract shape; this only
- * re-expresses it without the HTTP-level `| null` width.
+ * `instruments` table, which does NOT guarantee the contract union: `asset_class`
+ * is free text with only a length CHECK (migration 0002) and `display_name` is
+ * nullable — the migration seed merely happens to be the only writer today. So
+ * the asset class is checked against `ASSET_CLASSES` here and an unknown value
+ * FAILS CLOSED (the loader rejects and the editor shows its load-error state)
+ * instead of being cast into the union. `displayName` is simply omitted when
+ * the column is null.
  */
 function normalizeInstrument(instrument: MarketInstrument): NormalizedInstrument {
   const { assetClass, symbol, displayName } = instrument;
+  if (!(ASSET_CLASSES as readonly string[]).includes(assetClass)) {
+    throw new Error(`Instrument ${symbol} has an asset class outside the platform vocabulary: ${JSON.stringify(assetClass)}`);
+  }
   return {
     assetClass: assetClass as NormalizedInstrument['assetClass'],
     symbol,

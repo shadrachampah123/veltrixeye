@@ -95,7 +95,10 @@ function json(status: number, body: unknown): Response {
 }
 
 /** Serves the two bootstrap routes; `failures` maps a path to an error status. */
-function serve(failures: Record<string, number> = {}): void {
+function serve(
+  failures: Record<string, number> = {},
+  instruments: { assetClass: string; symbol: string; displayName: string | null }[] = INSTRUMENTS,
+): void {
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     assert.equal(init?.method ?? 'GET', 'GET', `the editor bootstrap must only read: ${url}`);
@@ -104,7 +107,7 @@ function serve(failures: Record<string, number> = {}): void {
     const failure = failures[url];
     if (failure !== undefined) return json(failure, ERROR_BODY);
     if (url === '/api/strategies/meta') return json(200, META);
-    if (url === '/api/markets/instruments') return json(200, { instruments: INSTRUMENTS });
+    if (url === '/api/markets/instruments') return json(200, { instruments });
     throw new Error(`unexpected request: ${url}`);
   }) as typeof globalThis.fetch;
 }
@@ -191,6 +194,52 @@ test('the loader accepts an injected client and still rejects on its failure', a
     listInstruments: () => Promise.reject(new ApiError(500, 'internal', 'boom')),
   };
   await assert.rejects(loadStrategyFormData(client), (e: unknown) => e instanceof ApiError && e.status === 500);
+});
+
+// ---------------------------------------------------------------------------
+// Instrument rows: the asset class is validated, never cast (review F1)
+//
+// `instruments.asset_class` is free text with only a length CHECK in the
+// database, so the API shape is NOT guaranteed to be the contract union. An
+// unknown value must reject the bootstrap — which lands in the editor's
+// existing load-error state — rather than be cast into `NormalizedInstrument`.
+// ---------------------------------------------------------------------------
+
+test('an instrument row with an asset class outside the platform vocabulary rejects the bootstrap (fail closed)', async () => {
+  serve({}, [
+    { assetClass: 'forex', symbol: 'EURUSD', displayName: 'EUR / USD' },
+    { assetClass: 'precious', symbol: 'XAUUSD', displayName: 'Gold / USD' },
+  ]);
+  await assert.rejects(
+    loadStrategyFormData(),
+    (e: unknown) => e instanceof Error && !(e instanceof ApiError) && /XAUUSD/.test(e.message) && /precious/.test(e.message),
+  );
+  assert.equal(calls.length, 2, 'both reads were issued; the rejection is a validation failure, not a skipped request');
+});
+
+test('the asset-class check is exact: a differently-cased or padded value is not silently accepted', async () => {
+  serve({}, [{ assetClass: 'Forex', symbol: 'EURUSD', displayName: 'EUR / USD' }]);
+  await assert.rejects(loadStrategyFormData(), /Forex/);
+  serve({}, [{ assetClass: ' forex', symbol: 'EURUSD', displayName: 'EUR / USD' }]);
+  await assert.rejects(loadStrategyFormData(), /forex/);
+});
+
+test('every platform asset class passes the check and a null display name is omitted, not rejected', async () => {
+  serve(
+    {},
+    ['forex', 'commodity', 'index', 'crypto', 'stock', 'etf', 'other'].map((assetClass) => ({
+      assetClass,
+      symbol: `${assetClass.toUpperCase()}_1`,
+      displayName: null,
+    })),
+  );
+  const data = await loadStrategyFormData();
+  assert.equal(data.instruments.length, 7);
+  assert.deepEqual(
+    data.instruments.map((i) => i.assetClass),
+    ['forex', 'commodity', 'index', 'crypto', 'stock', 'etf', 'other'],
+  );
+  assert.ok(data.instruments.every((i) => !('displayName' in i)), 'a null display_name is omitted from the normalized shape');
 });
 
 // ---------------------------------------------------------------------------
