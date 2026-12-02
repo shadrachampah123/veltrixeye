@@ -1837,15 +1837,6 @@ export class ScannerService {
       throw Errors.invalidInput(`Invalid timeframe configuration for strategy ${strategy.strategyId}`);
     }
 
-    // Check cursor to avoid re-processing same candle
-    if (!args.force) {
-      const cursor = await this.getCursor(strategy.versionId, instrument.instrumentId, setupTf);
-      if (cursor) {
-        // We will fetch latest candle and compare; skip if same
-        // We still need to fetch to know latest time, but we can skip heavy work later
-      }
-    }
-
     // Fetch candles for each timeframe with retry/backoff and validation.
     // P2: pass the per-cycle cache to deduplicate identical fetches across strategies.
     const htfCandles = await this.fetchValidatedCandles({
@@ -2000,7 +1991,11 @@ export class ScannerService {
     observation.cursorMs = latestClosedSetupCandle.time;
     observation.anchorMs = asOfMs;
 
-    // Cursor check: avoid re-processing same closed candle
+    // Cursor check: avoid re-processing same closed candle. This is the ONLY
+    // cursor read on the pair path, and it deliberately comes after the
+    // anchor is known: the cursor can only be compared against the latest
+    // CLOSED setup candle, so an earlier read would be discarded unused (one
+    // wasted query per strategy × instrument pair per sweep).
     if (!args.force) {
       const cursor = await this.getCursor(strategy.versionId, instrument.instrumentId, setupTf);
       if (cursor && cursor.last_candle_time === latestClosedSetupCandle.time) {

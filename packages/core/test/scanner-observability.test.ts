@@ -1463,3 +1463,69 @@ describe('PR A — evaluation diagnostics', () => {
     assert.equal(harness.detectCalls.length, callsAfterFirst, 'the second scan never reached the detector');
   });
 });
+
+describe('Cursor read discipline', () => {
+  const nowMs = () => Math.floor(Date.now() / HOUR_MS) * HOUR_MS + 25 * 60_000;
+
+  /**
+   * `scanPairCore` used to read the cursor once BEFORE fetching the candles
+   * and discard the result ("we still need to fetch to know latest time"),
+   * then read it again once the anchor was known. The early read cannot be
+   * compared against anything yet — the cursor is only meaningful next to the
+   * latest CLOSED setup candle — so it was one wasted query per
+   * strategy × instrument pair per sweep. The fix removes the dead read; this
+   * pins that the pair path reads the cursor exactly once, and that the one
+   * read is the anchored lookup.
+   */
+  test('a pair reads its cursor exactly once per sweep', async () => {
+    const now = nowMs();
+    // XAUUSD is untouched by every other case in this file.
+    const { userId, strategyId } = await createScopedStrategy('commodity', 'XAUUSD');
+
+    const harness = makeHarness();
+    const cursorReads: string[] = [];
+    const originalQuery = pool.query;
+    pool.query = ((text: unknown, ...rest: unknown[]) => {
+      if (typeof text === 'string' && /FROM scanner_cursors/i.test(text)) cursorReads.push(text);
+      return (originalQuery as unknown as (t: unknown, ...r: unknown[]) => unknown).call(pool, text, ...rest);
+    }) as unknown as typeof pool.query;
+    try {
+      const result = await harness.scanner.triggerScan({ strategyId, force: false, initiatedBy: userId, nowMs: now });
+      assert.equal(result.run.status, 'completed');
+      assert.equal(result.run.instrumentsScanned, 1, 'exactly one pair was scanned');
+      assert.equal(skipsOf(result.run), 0, 'a fresh pair is evaluated, not skipped');
+    } finally {
+      pool.query = originalQuery;
+    }
+
+    assert.equal(cursorReads.length, 1, `one cursor read per pair per sweep, got ${cursorReads.length}`);
+    assert.match(cursorReads[0] ?? '', /^SELECT \* FROM scanner_cursors WHERE strategy_version_id/i);
+  });
+
+  test('a forced sweep and a cursor-skipped sweep each read the cursor at most once', async () => {
+    const now = nowMs();
+    const { userId, strategyId } = await createScopedStrategy('commodity', 'XAUUSD');
+    const harness = makeHarness();
+
+    const countCursorReads = async (force: boolean): Promise<number> => {
+      let reads = 0;
+      const originalQuery = pool.query;
+      pool.query = ((text: unknown, ...rest: unknown[]) => {
+        if (typeof text === 'string' && /FROM scanner_cursors/i.test(text)) reads += 1;
+        return (originalQuery as unknown as (t: unknown, ...r: unknown[]) => unknown).call(pool, text, ...rest);
+      }) as unknown as typeof pool.query;
+      try {
+        return await harness.scanner.triggerScan({ strategyId, force, initiatedBy: userId, nowMs: now }).then(() => reads);
+      } finally {
+        pool.query = originalQuery;
+      }
+    };
+
+    // force=true bypasses the cursor comparison entirely.
+    assert.equal(await countCursorReads(true), 0, 'a forced sweep never reads the cursor');
+    // The first non-forced sweep evaluates (no cursor row yet).
+    assert.equal(await countCursorReads(false), 1);
+    // The second sees the cursor it just wrote and skips — still one read.
+    assert.equal(await countCursorReads(false), 1);
+  });
+});
