@@ -21,7 +21,12 @@ import assert from 'node:assert/strict';
 
 import type pg from 'pg';
 import type { ConnectionOptions } from 'node:tls';
-import { createPool, type DatabaseConfig } from '../src/db/pool.js';
+import {
+  createPool,
+  logIdleClientError,
+  DEFAULT_CONNECTION_TIMEOUT_MS,
+  type DatabaseConfig,
+} from '../src/db/pool.js';
 
 // A deliberately unreachable address: the pool is lazy and never connects in
 // these tests, so this is never dialed. It guards against accidental real
@@ -120,5 +125,79 @@ describe('createPool SSL-mode configuration', () => {
     const requireSsl = sslObject(requirePool);
     assert.equal(requireSsl.rejectUnauthorized, false);
     assert.equal('ca' in requireSsl, false);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Idle-connection error handling and bounded acquisition.
+//
+// pg-pool re-emits an IDLE client's error on the Pool itself; with no
+// `'error'` listener Node throws it as an uncaught exception and the process
+// dies. A managed/pooled Postgres terminates idle backends routinely (Neon
+// compute suspend, PgBouncer), so the listener is a production-crash guard.
+// The real backend-termination scenario is reproduced in
+// `db-pool-idle-error.test.ts`; these cases pin the factory's wiring.
+// ---------------------------------------------------------------------------
+
+describe('createPool idle-connection error handling', () => {
+  test("installs the Pool 'error' listener — without it an idle backend error is an uncaught exception", () => {
+    const pool = makePool();
+    assert.equal(pool.listenerCount('error'), 1, 'exactly one handler, so an idle-client error is never thrown');
+  });
+
+  test('routes an idle-client error to a custom hook with the error and the detached client', () => {
+    const seen: { error: Error; client: unknown }[] = [];
+    const pool = makePool({
+      onIdleClientError: (error, client) => {
+        seen.push({ error, client });
+      },
+    });
+    const error = new Error('Connection terminated unexpectedly');
+    const client = { detached: true } as unknown as pg.PoolClient;
+    pool.emit('error', error, client);
+    assert.equal(seen.length, 1);
+    assert.equal(seen[0]?.error, error);
+    assert.equal(seen[0]?.client, client);
+  });
+
+  test('a hook that throws never propagates — the listener is a crash guard, not a crash source', () => {
+    const pool = makePool({
+      onIdleClientError: () => {
+        throw new Error('broken diagnostic hook');
+      },
+    });
+    assert.doesNotThrow(() => pool.emit('error', new Error('Connection terminated unexpectedly')));
+  });
+
+  test('the default hook logs one secret-free line (connection strings redacted, message bounded)', () => {
+    const lines: string[] = [];
+    const original = console.error;
+    console.error = ((line: string) => {
+      lines.push(String(line));
+    }) as typeof console.error;
+    try {
+      const error = new Error('connection to postgres://neon_user:s3cret@ep-example.eu-central-1.aws.neon.tech/neondb terminated') as Error & { code?: string };
+      error.code = '57P01';
+      logIdleClientError(error);
+    } finally {
+      console.error = original;
+    }
+    assert.equal(lines.length, 1);
+    assert.match(lines[0] ?? '', /^\[db\] idle pooled connection error \(continuing\): 57P01 /);
+    assert.ok(!(lines[0] ?? '').includes('s3cret'), 'the password inside a connection string is never logged');
+    assert.ok((lines[0] ?? '').includes('[redacted-url]'));
+    assert.ok((lines[0] ?? '').length < 300, 'the logged line is bounded');
+  });
+});
+
+describe('createPool bounded acquisition', () => {
+  test('waiting to acquire a connection is bounded by default and overridable', () => {
+    assert.equal(DEFAULT_CONNECTION_TIMEOUT_MS, 10_000);
+    assert.equal(makePool().options.connectionTimeoutMillis, DEFAULT_CONNECTION_TIMEOUT_MS, 'default: 10 s, not the driver\'s wait-forever (0)');
+    assert.equal(makePool({ connectionTimeoutMillis: 2_500 }).options.connectionTimeoutMillis, 2_500);
+  });
+
+  test('TCP keepalive is enabled so silently dropped idle sessions are detected', () => {
+    assert.equal(makePool().options.keepAlive, true);
   });
 });
