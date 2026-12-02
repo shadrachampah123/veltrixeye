@@ -1,5 +1,69 @@
 # Milestone Boundaries
 
+## Engineering checkpoint (2026-12-02) — Days 3–4 production-readiness pass on `main` @ `0bc8c7b`
+
+This checkpoint records the Days 3–4 pass carried in **PR #163** (branch
+`arena/d035651e-veltrixeye`, based on `main` `0bc8c7b`, the PR #162 merge —
+which received an independent **APPROVE** with three minor corrections applied
+before merge). Full evidence, control-by-control tables and exact owner
+actions are in [`day-3-4-production-readiness.md`](./day-3-4-production-readiness.md)
+and the new operational [`runbook.md`](./runbook.md). Evidence categories are
+kept separate; nothing here authorizes a production operation.
+
+- **PR #162 — Days 1–2 engineering pass: MERGED** as `0bc8c7b` (merge
+  commit; per-fix commits preserved). CI on `main` `0bc8c7b`: success.
+- **Deployed (platform-reported):** Vercel's GitHub status context on
+  `0bc8c7b` reads *Deployment has completed* (success) at
+  2026-12-02T19:21Z — deployment alignment only, not a health check.
+  **Render: unverified** — Render reports nothing to GitHub and this pass had
+  no Render access; the last verified live commit remains `3881bed`
+  (November 15). Owner action: read Render → Events.
+- **Database (verified locally, embedded PostgreSQL):** migrations
+  `0001…0040` contiguous, no duplicate prefixes, every file transaction-safe
+  under the runner's per-file transaction (no `CONCURRENTLY`, no top-level
+  `BEGIN/COMMIT`); runner keeps its bounded advisory lock (60 s), per-file
+  transaction with the `schema_migrations` insert, rollback, SHA-256 drift
+  refusal and lock-wait reporting; hot-path indexes present. Production
+  `applied = expected = 40` remains **unverified** (no production probe).
+- **Defect fixed in #163 (not deployed):** `createPool()` had no listener for
+  the Pool `'error'` event, which `node-postgres` emits for an idle client the
+  server or network drops and documents as must-handle — without it the event
+  is an uncaught exception and the API process exits. Routine on Neon/poolers.
+  Fix: listener (sanitized one-line default), bounded 10 s connection
+  acquisition, TCP keepalive. Reproduced: the embedded-PostgreSQL test fails
+  with `failureType: 'uncaughtException'` when the listener is removed. The
+  November 10 Render handover timeout remains unresolved and is **not**
+  attributed to this.
+- **Neon transfer allowance:** still **owner-reported** as reset; this pass
+  had no Neon access (egress blocked, no credential). Owner action: Neon →
+  Usage.
+- **Billing (audited, 1,165 tests / 0 fail across core, api, paystack):**
+  signature over raw body (constant-time), receiver order (404 without
+  provider → rate limit → IP allowlist → signature → one ledger row → 500 so
+  the provider retries), server-side `transaction/verify` before any grant,
+  amount/currency/plan reconciliation, deterministic idempotency keys, live
+  mode guard, externally pinned **empty** identity allowlist (file SHA pinned
+  in code and matching), authenticated-approval identity, separation of duties
+  in app and schema, append-only approvals (UPDATE/DELETE/TRUNCATE refused),
+  exact-rate fingerprint binding, one-hour expiry, single-use under
+  concurrency, DBA role script that grants nothing until run. **Externally
+  unstarted:** Paystack test configuration, sandbox plan provisioning, DBA
+  roles, allowlist entries, FX approval/publication, live mode (not
+  authorized). Exact steps: `runbook.md` §7.
+- **Observability:** health endpoints, secret-free structured logs and
+  in-process worker liveness are in place; **external uptime alerting is not
+  evidenced** (owner action); an operational **runbook did not exist and was
+  added** (`docs/runbook.md`).
+- **Trading safety unchanged and verified by construction:**
+  `users.automation_enabled` defaults to false; the composition fence, gates
+  and kill switch refuse; the only MT5 transport ever constructed is
+  `DisabledMT5Transport` (submit throws `unavailable`); paper-only; Gold v8
+  paused.
+- **Blockers to "deployed and verified":** (1) Render live SHA, (2)
+  production `/api/health/ready` = `40/40`, `pending []`, `checksumsMatch
+  true`, (3) Neon usage read, (4) deployed-web smoke on a Free account.
+  **Then** merge #163 and redeploy so the pool fix is live.
+
 ## Engineering checkpoint (2026-12-02) — Days 1–2 pass on `main` @ `c4feaf9`
 
 This checkpoint records the Days 1–2 engineering pass carried in **PR #162**

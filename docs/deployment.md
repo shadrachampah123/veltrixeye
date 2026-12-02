@@ -166,7 +166,10 @@ Notes:
 
 - Use the provider's **pooled/primary** connection string. `DATABASE_POOL_MAX`
   (default 10) is per API instance; keep `instances × DATABASE_POOL_MAX` below
-  the provider's connection limit.
+  the provider's connection limit. The pool bounds connection acquisition to
+  10 s, enables TCP keepalive, and logs (rather than crashing on) errors from
+  idle connections dropped by the server — see "Database connection hardening"
+  under the reliability audit below.
 - `DATABASE_SSL_MODE` defaults to `require` in the Blueprint (TLS without
   certificate verification — the pragmatic setting for managed Postgres).
   Prefer `verify-full` when the provider publishes a CA: set
@@ -796,6 +799,36 @@ migration safety and the web↔API wiring only.
 - The 2026-11-14 rollout briefly produced readiness 503 responses while the replacement process was starting, then the new process began listening and deployment succeeded. The transient responses resolved during rollout.
 - API startup waits for PostgreSQL and runs migrations before opening the HTTP listener. The migration runner uses a session advisory lock, per-file transactions, SHA-256 drift checks, rollback on failure, and releases the lock in a finally path. However, startup migrations can extend readiness time and deployment handover, particularly on a single-instance Free service. Consider a separately controlled migration release step as future architecture work; no change is authorized or made here.
 - A PostgreSQL connection-string SSL compatibility warning appeared in November 10 and November 14 startup logs. Current configuration sets `DATABASE_SSL_MODE=require`; the pool maps that to `rejectUnauthorized: false`. Review this warning during a planned dependency/configuration change. No evidence links it to the November 10 timeout, and no SSL or connection-string setting was changed.
+
+### Database connection hardening (2026-12-02, Days 3–4 pass)
+
+- **Defect found and fixed (repository, not yet deployed):** `createPool()`
+  registered no listener for the Pool's `'error'` event. `node-postgres`
+  re-emits an **idle** pooled client's error on the Pool itself and its
+  documentation says to treat it "in the same way you would treat
+  `process.on('uncaughtException')`" — with no listener, Node throws it as an
+  uncaught exception and the API process exits. A managed or pooled PostgreSQL
+  terminates idle backends routinely (Neon compute suspend, a PgBouncer front
+  end resetting sessions, a failover), so every such event was a process
+  restart. This is a plausible contributor to unexplained API restarts; it is
+  **not** claimed to explain the November 10 handover timeout (that remains
+  unresolved).
+- **Fix:** `createPool()` now installs the listener (default: one sanitized
+  `console.error` line `[db] idle pooled connection error (continuing): <code>
+  <message>`; override with `DatabaseConfig.onIdleClientError`), bounds
+  connection acquisition to 10 s by default (`connectionTimeoutMillis`, driver
+  default is 0 = wait forever; `DatabaseConfig.connectionTimeoutMillis`
+  overrides), and enables TCP keepalive. Acquisition is bounded, statement
+  duration is not (no `statement_timeout` is set).
+- **Reproduction (local, embedded PostgreSQL):** `packages/core/test/db-pool-idle-error.test.ts`
+  returns a client to a `max: 1` pool, terminates its backend from a second
+  connection and asserts the hook runs once and the pool serves a fresh
+  connection next. With the listener removed the same test fails with
+  `failureType: 'uncaughtException'` — the crash, reproduced. Unit guards in
+  `packages/core/test/db-pool.test.ts`.
+- **Effect on production:** none until the API is redeployed with this change.
+  After deploy, a dropped idle connection produces a single `[db] idle pooled
+  connection error (continuing): …` log line instead of a restart.
 
 ### Current operating guardrails
 
