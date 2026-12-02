@@ -28,3 +28,20 @@ A full `npm audit` (including development dependencies) reports **11 moderate fi
 ## Compatibility review notes
 
 The full workspace test suite, typecheck, lint and production build passed against Zod 4.6.7. The compatibility edits preserve existing object-default and UUID-shape semantics intentionally; re-review the `.guid()` boundaries before merging because Zod 4's `.uuid()` now enforces RFC version/variant bits more strictly than Zod 3 did. Do not deploy based solely on these local checks; standard owner review and CI remain required.
+
+## Follow-up (2026-12-02, Days 5–7 release-readiness pass)
+
+Re-audited at `main` `f71fe97` (PR #163 merge) with the registry state of that day:
+
+- `npm audit --omit=dev` reported **1 moderate** production finding: `next 15.5.28` (SVG rejection bypass in image optimization; HttpOnly cookie exposure on Edge-runtime routes; cross-client response injection in self-hosted deployments). None is reachable in this app (no `next/image`/`<img>` usage, no Edge-runtime routes, Vercel-hosted), but a patched patch release existed.
+- The full audit (development tree) reported **8 moderate + 1 critical**: `cross-spawn 7.0.6` under `eslint 9.39.5` (Windows batch-file command injection — dev-only), the `typescript-eslint 8.72.x` family and its nested `minimatch 10.2.6`. This superseded the "11 moderate, no high/critical" statement above, which described an earlier registry state.
+
+Changes (lockfile-only except one declared floor):
+
+- `apps/web/package.json`: `next` `^15.5.28 → ^15.5.29` (patch; swc binaries and `@next/env` move with it). Declaring the floor at the patched version means a fresh `npm ci` can never resolve a vulnerable 15.5.x again.
+- `npm audit fix` **without `--force`** refreshed the dev tree inside the existing semver ranges: `typescript-eslint` → `8.74.0`, nested `minimatch` → `11.0.10`, `cross-spawn` → `7.1.2` (+ its new transitive `@isaacs/nonrecursive-glob-match`). Nothing was removed; ESLint itself was not downgraded — the earlier concern that remediation would force ESLint 4 no longer applies.
+- Root `package.json` is unchanged.
+
+Validation: `npm audit` → **0 vulnerabilities** (full and `--omit=dev`); web suite 421/421; `apps/api/test/dependency-security.test.ts` 3/3; `next build` on 15.5.29 succeeded (22 static pages) and the production server was exercised against the real API by `scripts/qa/e2e-journey.mjs` (`WITH_WEB=1`); the complete workspace suite, typecheck, lint and build results are recorded in [`day-5-7-release-readiness.md`](./day-5-7-release-readiness.md).
+
+No application credentials, payment settings, production records, migrations, or infrastructure were changed. No automation or trading capability was changed.

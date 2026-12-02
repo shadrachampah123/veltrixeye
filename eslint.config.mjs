@@ -51,7 +51,9 @@ export default tseslint.config(
         URL: 'readonly',
         setTimeout: 'readonly',
         clearTimeout: 'readonly',
-        __dirname: 'readonly'
+        __dirname: 'readonly',
+        fetch: 'readonly',
+        Buffer: 'readonly'
       }
     }
   }

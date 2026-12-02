@@ -102,6 +102,36 @@ export class UserService {
     return res.rows[0] ?? null;
   }
 
+  /**
+   * Replace a user's password hash and revoke EVERY active session in one
+   * transaction. Used by the password-change route: as two separate writes, a
+   * crash between them would leave other devices signed in after the password
+   * had changed. Throws (after ROLLBACK) if either write fails or the user does
+   * not exist; the caller then mints the replacement session for the current
+   * device.
+   */
+  async replacePasswordAndRevokeSessions(id: string, passwordHash: string): Promise<void> {
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      const res = await client.query(
+        'UPDATE users SET password_hash = $2 WHERE id = $1 AND deleted_at IS NULL',
+        [id, passwordHash],
+      );
+      if (res.rowCount !== 1) throw Errors.notFound('User not found');
+      await client.query(
+        'UPDATE sessions SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL',
+        [id],
+      );
+      await client.query('COMMIT');
+    } catch (err) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
   async updateName(id: string, name: string): Promise<void> {
     const res = await this.pool.query('UPDATE users SET name = $2 WHERE id = $1', [id, name]);
     if (res.rowCount === 0) throw Errors.notFound('User not found');

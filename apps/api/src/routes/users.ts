@@ -68,9 +68,10 @@ export async function userRoutes(app: FastifyInstance, ctx: AppContext, config: 
     }
 
     const newHash = await hashPassword(parsed.data.newPassword);
-    await ctx.pool.query('UPDATE users SET password_hash = $2 WHERE id = $1', [user.id, newHash]);
-    // Security: invalidate every other session; rotate the current one.
-    await ctx.sessions.revokeAllForUser(user.id);
+    // Security: replace the hash and invalidate EVERY session in ONE
+    // transaction — two separate writes could leave other devices signed in
+    // if the process died between them — then rotate the current one.
+    await ctx.users.replacePasswordAndRevokeSessions(user.id, newHash);
     const { token } = await ctx.sessions.create(user.id, {
       ip: req.ip,
       userAgent: req.headers['user-agent'] ?? null,
