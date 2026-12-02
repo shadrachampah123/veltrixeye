@@ -171,7 +171,7 @@ query was issued.
 | Health endpoints | ✓ `/api/health`, `/api/health/ready` |
 | Structured, secret-free logs (Fastify → Render) | ✓ request logs, `[startup]` phase timings, `[db]`, `[notifications]`, `[scanner]` |
 | Background-worker liveness | ✓ in-process registry served by `/api/health` (`workers.*.lastSuccessAt`) |
-| **External uptime alerting** | **✗ not evidenced** — Render Free has none; "point external monitoring at `/api/health/ready`" is advice. **Owner action** (any uptime monitor; see `runbook.md` §1 row 4–5). |
+| **External uptime alerting** | **✗ not evidenced** — no external uptime monitor is configured or evidenced; "point external monitoring at `/api/health/ready`" is advice only. **Owner action** (any uptime monitor; see `runbook.md` §1 row 4–5). |
 | Operational runbook | **✗ none existed → added** `docs/runbook.md` (release checklist, health semantics, failure→action, log lines, DB policy, billing ops, incident handling) |
 
 ## 5. D — Trading safety (verified by construction, unchanged)
@@ -200,7 +200,7 @@ query was issued.
 6. Review and merge **PR #163** (CI must be green on its head); then redeploy per 1–2 so the idle-connection fix is live.
 
 **Billing readiness (owner-gated; nothing started)**
-7. Paystack **test** configuration: `PAYSTACK_SECRET_KEY` (`sk_test_…`), `PAYSTACK_WEBHOOK_ALLOWED_IPS`, webhook URL `https://<api-host>/api/billing/webhook` — `runbook.md` §7.1.
+7. Paystack **test** configuration: `PAYSTACK_SECRET_KEY` (`sk_test_…`), optional `PAYSTACK_WEBHOOK_ALLOWED_IPS` (empty = Paystack's documented source IPs), webhook URL `https://<api-host>/api/billing/webhook` — `runbook.md` §7.1.
 8. DBA role provisioning (`scripts/billing/fx-approval-roles.sql`) and **two different** named logins for approver/publisher — §7.3.
 9. Allowlist entry + pinned-SHA update in one reviewed PR — §7.5.
 10. Sandbox plan provisioning dry run, then `--apply` — §7.2. FX observation/validation (read-only) — §7.4.

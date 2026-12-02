@@ -48,7 +48,8 @@ Run from any machine with browser access; the only secret used is the owner's ow
 | `GET /api/health/ready` → 200 | DB reachable **and** schema complete: `applied == expected`, `pending == []`, `checksumsMatch == true`. | — |
 | `/api/health/ready` → 503 `database: down` | DB unreachable from the API (Neon suspended/exhausted, wrong `DATABASE_URL`, TLS/allow-list). | §4. |
 | `/api/health/ready` → 503 `reason: pending migrations` | The running build has migration files not yet applied. Boot applies them; if this persists, boot-time migration failed — read the startup log. | §4. |
-| `/api/health/ready` → 503 `reason: checksum mismatch` | An applied migration file was edited after apply. The runner refuses; **never** edit applied files. | §6. |
+| `/api/health/ready` → 503 `reason: migration checksum mismatch` | An applied migration file was edited after apply. The runner refuses; **never** edit applied files. | §6. |
+| `/api/health/ready` → 503 `reason: migration state could not be read` | The DB answered the liveness check but the schema-status query failed (`database: up`, `schema: null`) — typically a connection dropped between the two queries. Re-probe; persistent → §6. | §6. |
 | `/api/scanner/health` → 403 | Entitlement-gated (Pro/Elite). **Expected** for Free accounts; the dashboard shows "Requires Pro or Elite". | — |
 
 ---
@@ -65,7 +66,7 @@ Run from any machine with browser access; the only secret used is the owner's ow
 | Free dashboard stuck on *Loading billing state…* | Pre-#162 behaviour. | Same as above. |
 | Web `/api/*` 500 | `API_INTERNAL_BASE` wrong at build time, or API asleep. | Vercel → Settings → Environment Variables → redeploy; wait for Render wake. |
 | `429` on login/register | Rate limit (10/min, 5/h per IP). | Expected. |
-| Paystack webhook not arriving | `PAYSTACK_SECRET_KEY` empty (route is **not registered**, 404), wrong URL, or source IP not in `PAYSTACK_WEBHOOK_ALLOWED_IPS`. | §7.1. |
+| Paystack webhook not arriving | `PAYSTACK_SECRET_KEY` empty (route is **not registered**, 404), wrong URL, or source IP not in the effective allowlist (Paystack's documented IPs when `PAYSTACK_WEBHOOK_ALLOWED_IPS` is empty). | §7.1. |
 
 ---
 
@@ -100,7 +101,7 @@ The implementation is complete and tested locally; **none of these steps has bee
 
 ### 7.1 Provider configuration (Render → Environment, owner)
 1. `PAYSTACK_SECRET_KEY` = Paystack **test** secret key (prefix `sk_test_`). `PAYSTACK_MODE` stays `test` (default). The key prefix must match the mode; `live` additionally requires explicit mode + matching prefix.
-2. `PAYSTACK_WEBHOOK_ALLOWED_IPS` = the source IPs Paystack documents for webhook deliveries (comma-separated). Empty = fail-closed (every delivery 403).
+2. `PAYSTACK_WEBHOOK_ALLOWED_IPS` — **optional** (comma- or whitespace-separated IPs or CIDRs). Leave it **empty** (the default): that pins Paystack's documented webhook source addresses (52.31.139.75, 52.49.173.169, 52.214.14.220 — the same set in test and live mode), so a delivery from any other address is refused with 403. Set it only to widen or replace that list (e.g. loopback for local testing); a `/0` entry is refused at boot. The `x-paystack-signature` HMAC check remains the authority either way.
 3. Paystack Dashboard → Settings → API Keys & Webhooks → add `https://<api-host>/api/billing/webhook` with the **test** secret.
 4. Redeploy; confirm the startup log no longer says `[api] billing is unavailable`.
 
