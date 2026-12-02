@@ -517,12 +517,22 @@ export const scannerRunListResponseSchema = z
 export type ScannerRunListResponse = z.infer<typeof scannerRunListResponseSchema>;
 
 /**
- * Stale-data policy per timeframe (max age of latest closed candle before
- * it is considered stale and rejected for alert generation).
+ * Stale-data policy per timeframe: the maximum age of the latest candle
+ * before it is considered stale and rejected for alert generation (and, with
+ * the same table, for a paper fill). These are production safety thresholds —
+ * stale data never generates an alert.
  *
- * Values are conservative: e.g. 5m candle should be at most 15m old, 1h at
- * most 2h old, 4h at most 8h old, 1d at most 36h old. These are production
- * safety thresholds — stale data never generates an alert.
+ * Age is measured against `nowMs − latestCandle.open`: the scanner and the
+ * paper market both take the latest candle's OPEN time, not its close.
+ *
+ * Rule: the threshold is at least 2 × the timeframe's period. The latest
+ * CLOSED candle's open is already one full period old, so with a threshold
+ * below 2 × period a candle that closed moments ago is reported stale for
+ * most of the following period — which is what `1d` (36 h), `3d` (4 d),
+ * `1w` (8 d) and `1M` (35 d) used to do: a daily role was stale for half of
+ * every day, a weekly one for six days in seven. At 2 × period the rule is
+ * the same for every timeframe: a just-closed candle is fresh, and a candle
+ * whose successor has already closed (one full bar missing) is stale.
  */
 export const STALE_THRESHOLDS_MS: Record<string, number> = {
   '1m': 5 * 60_000,
@@ -535,10 +545,10 @@ export const STALE_THRESHOLDS_MS: Record<string, number> = {
   '4h': 8 * 60 * 60_000,
   '8h': 16 * 60 * 60_000,
   '12h': 24 * 60 * 60_000,
-  '1d': 36 * 60 * 60_000,
-  '3d': 4 * 24 * 60 * 60_000,
-  '1w': 8 * 24 * 60 * 60_000,
-  '1M': 35 * 24 * 60 * 60_000,
+  '1d': 48 * 60 * 60_000,
+  '3d': 6 * 24 * 60 * 60_000,
+  '1w': 14 * 24 * 60 * 60_000,
+  '1M': 60 * 24 * 60 * 60_000,
 };
 
 /**

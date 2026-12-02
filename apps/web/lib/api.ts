@@ -123,6 +123,36 @@ export interface MarketInstrument {
   displayName: string | null;
 }
 
+/**
+ * Vocabulary for the strategy editor from GET /api/strategies/meta (auth-gated).
+ * Mirrors the fields the route returns; the editor reads the ones it renders.
+ */
+export interface StrategyMetaDto {
+  timeframes: string[];
+  timeframeRoles: { role: string; label: string }[];
+  assetClasses: { value: string; label: string }[];
+  sessions: string[];
+  conditionTypes: {
+    type: string;
+    label: string;
+    description: string;
+    categories: string[];
+    defaultTimeframeRole: string;
+  }[];
+  conditionClassifications: string[];
+  ruleGroupLogics: string[];
+  risk: {
+    defaultMinRr: number;
+    defaultMinQualityScore: number;
+    stopLossMethods: { value: string; label: string }[];
+    takeProfitMethods: { value: string; label: string }[];
+    bufferUnits: string[];
+  };
+  qualityGrades: unknown;
+  strategyStatuses: string[];
+  versionStatuses: string[];
+}
+
 /** Query-string params for GET /api/market-data/candles (all strings over HTTP). */
 export interface CandleQueryParams {
   assetClass: string;
@@ -282,6 +312,7 @@ export const api = {
 
   // strategies
   listStrategies: () => request<{ strategies: StrategySummary[] }>('/strategies'),
+  getStrategyMeta: () => request<StrategyMetaDto>('/strategies/meta'),
   createStrategy: (input: StrategyCreateInput) => request<{ strategy: StrategyDetailDto }>('/strategies', { method: 'POST', body: JSON.stringify(input) }),
   getStrategy: (id: string) => request<{ strategy: StrategyDetailDto }>(`/strategies/${id}`),
   updateStrategy: (id: string, input: StrategyUpdateInput) =>

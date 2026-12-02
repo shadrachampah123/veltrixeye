@@ -5,19 +5,42 @@ import Link from 'next/link';
 import type { SetupDto, StrategySummaryDto, ScannerHealthDto } from '@veltrixeye/contracts';
 import { Badge, Card, CardHeader } from '@/components/ui';
 import { BRAND } from '@/lib/brand';
-import { summarizeDashboardStrategies } from '@/lib/dashboard';
+import { summarizeDashboardStrategies, type DashboardScannerUnavailable } from '@/lib/dashboard';
 import { SetupCard } from '@/components/setup-card';
 
-export function DashboardStats({ strategies, setups, scannerHealth }: { strategies: StrategySummaryDto[]; setups: SetupDto[]; scannerHealth: ScannerHealthDto | null }) {
+/**
+ * `scannerUnavailable` is `null` while the scanner health is still in flight
+ * (the card then reads "Loading…") and non-null once the read has settled
+ * without a health DTO — so a Free account (403) or a failed read is never
+ * presented as a load that is still running.
+ */
+export function DashboardStats({
+  strategies,
+  setups,
+  scannerHealth,
+  scannerUnavailable = null,
+}: {
+  strategies: StrategySummaryDto[];
+  setups: SetupDto[];
+  scannerHealth: ScannerHealthDto | null;
+  scannerUnavailable?: DashboardScannerUnavailable | null;
+}) {
   const strategyStats = summarizeDashboardStrategies(strategies);
   const activeSetups = setups.filter((s) => !['expired', 'invalidated', 'completed'].includes(s.state));
   const avgQuality = setups.length > 0 ? Math.round(setups.filter((s) => s.qualityScore !== null).reduce((acc, s) => acc + (s.qualityScore ?? 0), 0) / Math.max(1, setups.filter((s) => s.qualityScore !== null).length)) : null;
+  const scannerSub = scannerHealth
+    ? `${scannerHealth.activeRuns} active · ${scannerHealth.recentFailures} failures (1h)`
+    : scannerUnavailable === 'forbidden'
+      ? 'Requires Pro or Elite'
+      : scannerUnavailable === 'error'
+        ? 'Status unavailable'
+        : 'Loading…';
 
   return (
     <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
       <StatCard label="Strategies" value={strategyStats.total} sub={`${strategyStats.published} published · ${strategyStats.draft} draft`} href="/strategies" />
       <StatCard label="Active Setups" value={activeSetups.length} sub={`${setups.length} total · ${avgQuality !== null ? `avg Q ${avgQuality}` : 'not scored yet'}`} href="/setups" />
-      <StatCard label="Scanner" value={scannerHealth?.status === 'running' ? 'Running' : scannerHealth?.status ?? '—'} sub={scannerHealth ? `${scannerHealth.activeRuns} active · ${scannerHealth.recentFailures} failures (1h)` : 'Loading…'} href="/scanner" tone={scannerHealth?.status === 'running' ? 'success' : scannerHealth?.status === 'degraded' ? 'warning' : 'neutral'} />
+      <StatCard label="Scanner" value={scannerHealth?.status === 'running' ? 'Running' : scannerHealth?.status ?? '—'} sub={scannerSub} href="/scanner" tone={scannerHealth?.status === 'running' ? 'success' : scannerHealth?.status === 'degraded' ? 'warning' : 'neutral'} />
       <StatCard label="Safety" value={`M8.7`} sub={`Automation OFF · ${BRAND.safety.executionNote}`} href="/trading" tone="info" />
     </div>
   );
@@ -107,12 +130,35 @@ function WorkflowStep({ icon, title, desc, tone }: { icon: string; title: string
   );
 }
 
-export function DashboardScannerWorkspace({ health }: { health: ScannerHealthDto | null }) {
+export function DashboardScannerWorkspace({
+  health,
+  unavailable = null,
+}: {
+  health: ScannerHealthDto | null;
+  /** Why `health` is null once the read has settled; `null` while still loading. */
+  unavailable?: DashboardScannerUnavailable | null;
+}) {
   if (!health) {
     return (
       <Card>
         <CardHeader title="Scanner Workspace" subtitle="Live market scanning — production data flow" />
-        <div className="px-5 py-6 text-sm text-ink-400">Loading scanner health…</div>
+        {unavailable === 'forbidden' ? (
+          <div className="space-y-2 px-5 py-6 text-sm text-ink-400">
+            <p>
+              <strong className="text-ink-200">Live scanning is included with Pro and Elite.</strong> The current plan does
+              not include the scanner, so no scan status is shown here.
+            </p>
+            <Link href="/settings" className="text-xs text-signal-400 hover:underline">
+              View plans in Settings →
+            </Link>
+          </div>
+        ) : unavailable === 'error' ? (
+          <div className="px-5 py-6 text-sm text-ink-400">
+            Scanner status is unavailable right now. Reload the page to read it again.
+          </div>
+        ) : (
+          <div className="px-5 py-6 text-sm text-ink-400">Loading scanner health…</div>
+        )}
       </Card>
     );
   }

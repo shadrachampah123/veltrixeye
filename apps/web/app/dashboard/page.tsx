@@ -4,7 +4,7 @@ import * as React from 'react';
 import Link from 'next/link';
 import { AppShell, PageHeader } from '@/components/app-shell';
 import { RequireAuth, useAuth } from '@/components/auth-context';
-import { loadDashboardCriticalData, loadDashboardOptionalData } from '@/lib/dashboard';
+import { loadDashboardCriticalData, loadDashboardOptionalData, type DashboardScannerUnavailable } from '@/lib/dashboard';
 import { Button, Card, CardHeader, Spinner } from '@/components/ui';
 import { BRAND } from '@/lib/brand';
 import type { StrategyDetailDto, StrategySummaryDto, SetupDto, ScannerHealthDto, BillingStateDto } from '@veltrixeye/contracts';
@@ -20,7 +20,14 @@ function DashboardContent() {
   const [strategies, setStrategies] = React.useState<StrategyDetailDto[] | null>(null);
   const [setups, setSetups] = React.useState<SetupDto[] | null>(null);
   const [scannerHealth, setScannerHealth] = React.useState<ScannerHealthDto | null>(null);
+  // Null while the scanner read is in flight; set once it settles without a
+  // health DTO (403 on a plan without the scanner, or a failed read), so the
+  // widgets can stop saying "Loading…" and state the real reason instead.
+  const [scannerUnavailable, setScannerUnavailable] = React.useState<DashboardScannerUnavailable | null>(null);
   const [billing, setBilling] = React.useState<BillingStateDto | null>(null);
+  // True only when the billing read FAILED — the panel then says
+  // "billing unavailable" rather than impersonating the free plan.
+  const [billingUnavailable, setBillingUnavailable] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
 
   React.useEffect(() => {
@@ -42,16 +49,24 @@ function DashboardContent() {
       }
 
       try {
+        // Each optional read settles on its own: a scanner 403 (every Free
+        // account) or a scanner 5xx must not discard a successful billing read.
         const optional = await loadDashboardOptionalData();
         if (!cancelled) {
           setScannerHealth(optional.scannerHealth);
+          setScannerUnavailable(optional.scannerUnavailable);
           setBilling(optional.billing);
+          setBillingUnavailable(optional.billingUnavailable);
         }
       } catch {
-        // Non-critical — dashboard still renders without scanner/billing
+        // Non-critical — the dashboard still renders without scanner/billing.
+        // The loader settles each read and does not reject; this is the
+        // belt-and-braces path if it ever does.
         if (!cancelled) {
           setScannerHealth(null);
+          setScannerUnavailable('error');
           setBilling(null);
+          setBillingUnavailable(true);
         }
       }
     })();
@@ -98,7 +113,7 @@ function DashboardContent() {
       ) : (
         <div className="space-y-6">
           {/* Stats */}
-          <DashboardStats strategies={strategySummaries!} setups={setups!} scannerHealth={scannerHealth} />
+          <DashboardStats strategies={strategySummaries!} setups={setups!} scannerHealth={scannerHealth} scannerUnavailable={scannerUnavailable} />
 
           {/* Workflow intro */}
           <DashboardWorkflowIntro />
@@ -132,11 +147,11 @@ function DashboardContent() {
             </div>
 
             <div className="space-y-6">
-              <DashboardScannerWorkspace health={scannerHealth} />
+              <DashboardScannerWorkspace health={scannerHealth} unavailable={scannerUnavailable} />
 
               <WatchlistPanel />
 
-              <SubscriptionPanel billing={billing} />
+              <SubscriptionPanel billing={billing} unavailable={billingUnavailable} />
 
               {/* Quick actions */}
               <Card>

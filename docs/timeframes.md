@@ -18,7 +18,11 @@ vocabulary (the `TIMEFRAMES` constant) and `CANONICAL_MINUTES`:
 
 `normalizeTimeframe(input)` accepts free-form minute values (`"90m"`,
 `"90 M"`, `90`) and returns the canonical label, or rejects unknown
-values. Everything downstream (DB CHECK constraints, provider
+values. An **exact canonical value is returned as-is before the free-form
+parser runs** — that is what keeps `1M` the month: the free-form parser reads
+`M` as minutes (TradingView-style `"15M"` is 15 minutes) and would otherwise
+turn the canonical month into `1m`. Every canonical label normalizes to
+itself (pinned by test). Everything downstream (DB CHECK constraints, provider
 capabilities, engine requests) uses canonical labels only.
 
 ## Roles — timeframes are assigned, never hard-coded

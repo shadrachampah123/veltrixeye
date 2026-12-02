@@ -21,8 +21,10 @@ import { startEmbeddedPostgres } from '../../../scripts/db/embedded.mjs';
 
 import {
   ProviderError,
+  RETENTION_DAYS,
   TIMEFRAMES,
   SCANNER_RUN_PAIR_ITEMS_MAX,
+  timeframeMinutes,
   readScannerRunPairAggregate,
   readScannerRunPairs,
   scannerPairDiagnosticsSchema,
@@ -57,6 +59,7 @@ import {
   redactScannerRunForViewer,
   redactScannerRunMetadata,
   runMigrations,
+  scannerRoleWindowCandles,
 } from '../src/index.js';
 
 /** Structural alias for the core observation type (not exported by name). */
@@ -70,9 +73,23 @@ const DB_NAME = 'veltrixeye_test_scanner_phase_a';
 const HOUR_MS = 60 * 60_000;
 const MIN15_MS = 15 * 60_000;
 const HOUR4_MS = 4 * 60 * 60_000;
-const PERIOD_MS: Record<string, number> = { '4h': HOUR4_MS, '1h': HOUR_MS, '15m': MIN15_MS };
-/** Candles seeded/returned per role timeframe: 4h / 1h / 15m. */
-const ROLE_COUNTS: Record<string, number> = { '4h': 60, '1h': 120, '15m': 120 };
+const PERIOD_MS: Record<string, number> = {
+  '4h': HOUR4_MS,
+  '1h': HOUR_MS,
+  '15m': MIN15_MS,
+  // Long role timeframes for the 1w / 1M retention cases: the conventional
+  // durations the contracts pin (1M = 30 days).
+  '1d': 24 * HOUR_MS,
+  '1w': 7 * 24 * HOUR_MS,
+  '1M': 30 * 24 * HOUR_MS,
+};
+/**
+ * Candles seeded/returned per role timeframe: 4h / 1h / 15m. The long roles
+ * serve 120 daily, 60 weekly and 60 monthly bars — the last two are what
+ * their retention windows allow (1825 d / 7 ≈ 260, 1825 d / 30 ≈ 60) and
+ * enough for the HTF role's 50-candle minimum.
+ */
+const ROLE_COUNTS: Record<string, number> = { '4h': 60, '1h': 120, '15m': 120, '1d': 120, '1w': 60, '1M': 60 };
 /** 60 + 120 + 120 — the batch size a single instrument pair loads. */
 const PAIR_CANDLES = 300;
 
@@ -195,9 +212,11 @@ interface ScopedStrategy {
 }
 
 async function createScopedStrategy(
-  assetClass: 'forex' | 'commodity' | 'crypto' | 'index',
+  assetClass: 'forex' | 'commodity' | 'crypto' | 'index' | 'stock' | 'etf',
   symbol: string,
   userId?: string,
+  /** Role timeframes for the version; defaults to the reference strategy's. */
+  timeframes: { htf_bias: Timeframe; setup: Timeframe; entry: Timeframe } = { htf_bias: '4h', setup: '1h', entry: '15m' },
 ): Promise<ScopedStrategy> {
   let owner = userId;
   if (!owner) {
@@ -209,7 +228,7 @@ async function createScopedStrategy(
     name: `Phase A ${symbol} ${Date.now()}${Math.random().toString(16).slice(2, 6)}`,
     description: 'Phase A observability fixture',
     version: {
-      timeframes: { htf_bias: '4h', setup: '1h', entry: '15m' },
+      timeframes,
       marketScope: { mode: 'instruments', instruments: [{ assetClass, symbol }] },
       sessionFilters: [],
       risk: {
@@ -1461,5 +1480,167 @@ describe('PR A — evaluation diagnostics', () => {
     assert.equal(secondItem?.reason, 'cursor_hit');
     assert.equal(secondItem?.diagnostics?.stage, 'cursor');
     assert.equal(harness.detectCalls.length, callsAfterFirst, 'the second scan never reached the detector');
+  });
+});
+
+describe('Cursor read discipline', () => {
+  const nowMs = () => Math.floor(Date.now() / HOUR_MS) * HOUR_MS + 25 * 60_000;
+
+  /**
+   * `scanPairCore` used to read the cursor once BEFORE fetching the candles
+   * and discard the result ("we still need to fetch to know latest time"),
+   * then read it again once the anchor was known. The early read cannot be
+   * compared against anything yet — the cursor is only meaningful next to the
+   * latest CLOSED setup candle — so it was one wasted query per
+   * strategy × instrument pair per sweep. The fix removes the dead read; this
+   * pins that the pair path reads the cursor exactly once, and that the one
+   * read is the anchored lookup.
+   */
+  test('a pair reads its cursor exactly once per sweep', async () => {
+    const now = nowMs();
+    // XAUUSD is untouched by every other case in this file.
+    const { userId, strategyId } = await createScopedStrategy('commodity', 'XAUUSD');
+
+    const harness = makeHarness();
+    const cursorReads: string[] = [];
+    const originalQuery = pool.query;
+    pool.query = ((text: unknown, ...rest: unknown[]) => {
+      if (typeof text === 'string' && /FROM scanner_cursors/i.test(text)) cursorReads.push(text);
+      return (originalQuery as unknown as (t: unknown, ...r: unknown[]) => unknown).call(pool, text, ...rest);
+    }) as unknown as typeof pool.query;
+    try {
+      const result = await harness.scanner.triggerScan({ strategyId, force: false, initiatedBy: userId, nowMs: now });
+      assert.equal(result.run.status, 'completed');
+      assert.equal(result.run.instrumentsScanned, 1, 'exactly one pair was scanned');
+      assert.equal(skipsOf(result.run), 0, 'a fresh pair is evaluated, not skipped');
+    } finally {
+      pool.query = originalQuery;
+    }
+
+    assert.equal(cursorReads.length, 1, `one cursor read per pair per sweep, got ${cursorReads.length}`);
+    assert.match(cursorReads[0] ?? '', /^SELECT \* FROM scanner_cursors WHERE strategy_version_id/i);
+  });
+
+  test('a forced sweep and a cursor-skipped sweep each read the cursor at most once', async () => {
+    const now = nowMs();
+    const { userId, strategyId } = await createScopedStrategy('commodity', 'XAUUSD');
+    const harness = makeHarness();
+
+    const countCursorReads = async (force: boolean): Promise<number> => {
+      let reads = 0;
+      const originalQuery = pool.query;
+      pool.query = ((text: unknown, ...rest: unknown[]) => {
+        if (typeof text === 'string' && /FROM scanner_cursors/i.test(text)) reads += 1;
+        return (originalQuery as unknown as (t: unknown, ...r: unknown[]) => unknown).call(pool, text, ...rest);
+      }) as unknown as typeof pool.query;
+      try {
+        return await harness.scanner.triggerScan({ strategyId, force, initiatedBy: userId, nowMs: now }).then(() => reads);
+      } finally {
+        pool.query = originalQuery;
+      }
+    };
+
+    // force=true bypasses the cursor comparison entirely.
+    assert.equal(await countCursorReads(true), 0, 'a forced sweep never reads the cursor');
+    // The first non-forced sweep evaluates (no cursor row yet).
+    assert.equal(await countCursorReads(false), 1);
+    // The second sees the cursor it just wrote and skips — still one read.
+    assert.equal(await countCursorReads(false), 1);
+  });
+});
+
+describe('Role timeframes that outlast a 500-candle window (1w, 1M)', () => {
+  const nowMs = () => Math.floor(Date.now() / HOUR_MS) * HOUR_MS + 25 * 60_000;
+
+  /**
+   * Two independent defects made the two longest role timeframes unusable in
+   * the scanner:
+   *
+   *  1. The contract's `normalizeTimeframe` read the canonical month `1M`
+   *     through its free-form parser, where `M` means MINUTES ("15M" is 15
+   *     minutes), so `1M` normalized to `1m`: a monthly HTF bias was scanned
+   *     on 1-minute candles, silently. (`1w` always normalized correctly.)
+   *  2. `fetchValidatedCandles` always asked for a fixed 500-candle window,
+   *     which for `1w` is 3500 days and for `1M` 15000 days — both past the
+   *     1825-day retention window — so ingestion refused the range before the
+   *     provider was called and every pair failed on every sweep. This one
+   *     affected `1w` on its own.
+   */
+  // SPY and AAPL are untouched by every other case in this file, so each
+  // role's first read goes to the provider (a store fast path would hide the
+  // timeframe the scanner actually asked for).
+  for (const [htf, assetClass, symbol] of [
+    ['1M', 'etf', 'SPY'],
+    ['1w', 'stock', 'AAPL'],
+  ] as const) {
+    test(`a strategy whose HTF bias is ${htf} is fetched on ${htf} inside its retention window`, async () => {
+      const now = nowMs();
+      // 1d setup and 1h entry: both serve the 100-candle minimum the
+      // multi-timeframe correlation check requires (4h is tuned as an HTF role).
+      const { userId, strategyId, versionId } = await createScopedStrategy(assetClass, symbol, undefined, {
+        htf_bias: htf,
+        setup: '1d',
+        entry: '1h',
+      });
+
+      const harness = makeHarness();
+      const result = await harness.scanner.triggerScan({ strategyId, force: true, initiatedBy: userId, nowMs: now });
+      const run = result.run;
+
+      assert.equal(run.status, 'completed');
+      assert.deepEqual(run.metadata.errors, [], 'no retention refusal, no provider failure');
+      assert.deepEqual(harness.provider.calls, [htf, '1d', '1h'], 'each role is fetched on its own canonical timeframe, in role order');
+      assert.ok(!harness.provider.calls.includes('1m'), `${htf} must never be read as one minute`);
+      assert.equal(run.instrumentsScanned, 1);
+      assert.equal(run.staleRejections, 0);
+      assert.equal(harness.detectCalls.length, 2, 'the pair reached the detector for both directions');
+
+      // Before the window clamp, ingestion refused the range outright
+      // ("Range starts before the 1825-day retention window for …") and the
+      // pair never reached the provider or the detector.
+      assert.equal(result.run.candlesFetched > 0, true, `${htf} candles were actually loaded`);
+
+      // The cursor is keyed on the SETUP timeframe exactly as configured, and
+      // the persisted configuration still holds the canonical long timeframe —
+      // both fixes are in normalization/windowing, nothing is rewritten at rest.
+      const cursors = await pool.query<{ timeframe: string }>(
+        'SELECT timeframe FROM scanner_cursors WHERE strategy_version_id = $1',
+        [versionId],
+      );
+      assert.deepEqual(cursors.rows.map((r) => r.timeframe), ['1d']);
+      const stored = await pool.query<{ role: string; timeframe: string }>(
+        'SELECT role, timeframe FROM strategy_timeframes WHERE version_id = $1 ORDER BY role',
+        [versionId],
+      );
+      assert.deepEqual(
+        Object.fromEntries(stored.rows.map((r) => [r.role, r.timeframe])),
+        { entry: '1h', htf_bias: htf, setup: '1d' },
+      );
+    });
+  }
+
+  test('the scanner-side normalizer preserves every canonical timeframe, including the month', async () => {
+    const { normalizeTimeframe } = await import('../src/scanner/normalization.js');
+    for (const tf of TIMEFRAMES) {
+      assert.equal(normalizeTimeframe(tf), tf, `${tf} must normalize to itself`);
+    }
+    assert.equal(normalizeTimeframe('15M'), '15m', 'TradingView-style "15M" is still 15 minutes');
+    assert.equal(normalizeTimeframe('4H'), '4h');
+    assert.equal(normalizeTimeframe('2M'), null);
+  });
+
+  test('every role window fits its retention window: 500 candles, clamped to retention, never beyond', () => {
+    for (const tf of TIMEFRAMES) {
+      const periodMs = timeframeMinutes(tf) * 60_000;
+      const windowMs = scannerRoleWindowCandles(tf) * periodMs;
+      assert.ok(windowMs <= RETENTION_DAYS[tf] * 86_400_000, `${tf}: a ${scannerRoleWindowCandles(tf)}-candle window fits retention`);
+      assert.ok(scannerRoleWindowCandles(tf) >= 1 && scannerRoleWindowCandles(tf) <= 500);
+      // The HTF role needs 50 candles of history and the setup/entry roles 100;
+      // where retention allows fewer than that the scanner reports insufficient
+      // history honestly instead of refusing the range.
+      if (scannerRoleWindowCandles(tf) < 100) {
+        assert.ok(scannerRoleWindowCandles(tf) >= 50, `${tf}: at least the HTF role is servable`);
+      }
+    }
   });
 });

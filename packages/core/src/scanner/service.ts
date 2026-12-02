@@ -10,6 +10,7 @@ import {
   SCANNER_RETRY_MAX_MS,
   SCANNER_PROVIDER_TIMEOUT_MS,
   SCANNER_MAX_INSTRUMENTS_PER_RUN,
+  RETENTION_DAYS,
   SCANNER_MAX_STRATEGIES_PER_RUN,
   SCANNER_EXPECTED_INTERVAL_MS,
   type Timeframe,
@@ -192,6 +193,28 @@ const SCANNER_RUN_PRUNE_MAX_BATCHES = 20;
 function boundedErrorCode(err: unknown): string {
   const name = err instanceof Error ? err.name : '';
   return /^[A-Za-z][A-Za-z0-9_.-]{0,31}$/.test(name) ? name.toLowerCase() : 'unknown';
+}
+
+/** Role history budget: candles requested per role timeframe (htf / setup / entry). */
+export const SCANNER_ROLE_WINDOW_CANDLES = 500;
+
+/**
+ * Candles the scanner asks for for one role timeframe: the 500-candle role
+ * budget, clamped to the timeframe's approved retention window. Pure.
+ *
+ * For every timeframe up to `3d`, 500 candles fit inside retention. For the
+ * two longest they do not — `1w` is 3500 days and `1M` 15000 days against a
+ * 1825-day window — so ingestion refused the whole range before the provider
+ * was called and a strategy using either as a role could never be scanned
+ * (every pair failed on every sweep). Clamping keeps the window inside
+ * retention (260 weekly / 60 monthly candles); where that is less history
+ * than a role's minimum, the pipeline reports insufficient history honestly
+ * instead of refusing the range.
+ */
+export function scannerRoleWindowCandles(timeframe: Timeframe): number {
+  const periodMs = timeframeMinutes(timeframe) * 60_000;
+  const retentionMs = RETENTION_DAYS[timeframe] * 86_400_000;
+  return Math.max(1, Math.min(SCANNER_ROLE_WINDOW_CANDLES, Math.floor(retentionMs / periodMs)));
 }
 
 /** Clamp a retention window to the documented bounds; invalid ⇒ default. */
@@ -1837,15 +1860,6 @@ export class ScannerService {
       throw Errors.invalidInput(`Invalid timeframe configuration for strategy ${strategy.strategyId}`);
     }
 
-    // Check cursor to avoid re-processing same candle
-    if (!args.force) {
-      const cursor = await this.getCursor(strategy.versionId, instrument.instrumentId, setupTf);
-      if (cursor) {
-        // We will fetch latest candle and compare; skip if same
-        // We still need to fetch to know latest time, but we can skip heavy work later
-      }
-    }
-
     // Fetch candles for each timeframe with retry/backoff and validation.
     // P2: pass the per-cycle cache to deduplicate identical fetches across strategies.
     const htfCandles = await this.fetchValidatedCandles({
@@ -2000,7 +2014,11 @@ export class ScannerService {
     observation.cursorMs = latestClosedSetupCandle.time;
     observation.anchorMs = asOfMs;
 
-    // Cursor check: avoid re-processing same closed candle
+    // Cursor check: avoid re-processing same closed candle. This is the ONLY
+    // cursor read on the pair path, and it deliberately comes after the
+    // anchor is known: the cursor can only be compared against the latest
+    // CLOSED setup candle, so an earlier read would be discarded unused (one
+    // wasted query per strategy × instrument pair per sweep).
     if (!args.force) {
       const cursor = await this.getCursor(strategy.versionId, instrument.instrumentId, setupTf);
       if (cursor && cursor.last_candle_time === latestClosedSetupCandle.time) {
@@ -2191,9 +2209,10 @@ export class ScannerService {
     cycleCache?: ScanCycleCache;
   }): Promise<{ time: number; open: number; high: number; low: number; close: number; volume: number | null }[]> {
     const periodMs = timeframeMinutes(args.timeframe) * 60_000;
-    // Request last N candles covering required windows
-    // Use max window similar to evaluation service: 500 + margin
-    const windowCandles = 500;
+    // Request the last N candles covering the role's required window: the
+    // 500-candle role budget, clamped to this timeframe's retention window
+    // (see `scannerRoleWindowCandles`) so the range is never refused outright.
+    const windowCandles = scannerRoleWindowCandles(args.timeframe);
     const from = args.nowMs - windowCandles * periodMs;
     const to = args.nowMs;
 

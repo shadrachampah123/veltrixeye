@@ -19,7 +19,7 @@ import type {
   StrategyDetailDto,
   StrategySummaryDto,
 } from '@veltrixeye/contracts';
-import { api } from './api';
+import { ApiError, api } from './api';
 
 /** How many strategies the dashboard renders as full cards. */
 export const DASHBOARD_STRATEGY_CARD_LIMIT = 3;
@@ -40,9 +40,64 @@ export interface DashboardCriticalData {
   setups: SetupDto[];
 }
 
+/**
+ * Why the dashboard has no scanner health to show.
+ *
+ *  - `'forbidden'` — the API answered 403: the scanner is entitlement-gated
+ *    and the account's plan does not include it (every Free account). This is
+ *    a settled, expected state for that plan, not a failure to retry.
+ *  - `'error'`     — any other failure (5xx, network). Transient.
+ */
+export type DashboardScannerUnavailable = 'forbidden' | 'error';
+
 export interface DashboardOptionalData {
-  scannerHealth: ScannerHealthDto;
-  billing: BillingStateDto;
+  /** `null` when the scanner read did not succeed — see `scannerUnavailable`. */
+  scannerHealth: ScannerHealthDto | null;
+  /** `null` when the billing read did not succeed — see `billingUnavailable`. */
+  billing: BillingStateDto | null;
+  /** `null` while the scanner health was read; otherwise why it is missing. */
+  scannerUnavailable: DashboardScannerUnavailable | null;
+  /**
+   * True when the billing read failed. The subscription panel must present
+   * this as "billing unavailable" — never as the free plan, which would be a
+   * claim the server never made.
+   */
+  billingUnavailable: boolean;
+}
+
+/**
+ * Non-critical data: the dashboard still renders when either read fails.
+ *
+ * The two reads are issued together and settled INDEPENDENTLY. They used to be
+ * combined with `Promise.all`, so the first rejection discarded the other
+ * result — and because `GET /api/scanner/health` is entitlement-gated (403 for
+ * every Free account), a Free user's dashboard silently lost its billing state
+ * and both optional panels sat on "Loading…" forever, hiding the very
+ * subscription panel that account needs to see.
+ *
+ * Never rejects: each slot reports its own outcome.
+ */
+export async function loadDashboardOptionalData(client: DashboardApiClient = api): Promise<DashboardOptionalData> {
+  const [scanner, billing] = await Promise.all([
+    client.getScannerHealth().then(
+      (scannerHealth): { ok: true; scannerHealth: ScannerHealthDto } | { ok: false; reason: DashboardScannerUnavailable } =>
+        ({ ok: true, scannerHealth }),
+      (err: unknown): { ok: false; reason: DashboardScannerUnavailable } => ({
+        ok: false,
+        reason: err instanceof ApiError && err.status === 403 ? 'forbidden' : 'error',
+      }),
+    ),
+    client.getBillingState().then(
+      (billing): { ok: true; billing: BillingStateDto } => ({ ok: true, billing }),
+      (): { ok: false } => ({ ok: false }),
+    ),
+  ]);
+  return {
+    scannerHealth: scanner.ok ? scanner.scannerHealth : null,
+    scannerUnavailable: scanner.ok ? null : scanner.reason,
+    billing: billing.ok ? billing.billing : null,
+    billingUnavailable: !billing.ok,
+  };
 }
 
 export interface DashboardStrategyStats {
@@ -92,10 +147,4 @@ export async function loadDashboardCriticalData(client: DashboardApiClient = api
     client.listSetups({ limit: DASHBOARD_SETUP_LIMIT }).then((r) => r.setups),
   ]);
   return { ...strategyData, setups };
-}
-
-/** Non-critical data: the dashboard still renders when this rejects. */
-export async function loadDashboardOptionalData(client: DashboardApiClient = api): Promise<DashboardOptionalData> {
-  const [scannerHealth, billing] = await Promise.all([client.getScannerHealth(), client.getBillingState()]);
-  return { scannerHealth, billing };
 }
