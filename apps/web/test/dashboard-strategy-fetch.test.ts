@@ -41,8 +41,9 @@ import {
   summarizeDashboardStrategies,
   type DashboardApiClient,
 } from '../lib/dashboard';
-import { DashboardStats } from '../components/dashboard-widgets';
+import { DashboardStats, DashboardScannerWorkspace } from '../components/dashboard-widgets';
 import { StrategyCardGrid } from '../components/strategy-card';
+import { SubscriptionPanel } from '../components/subscription-panel';
 
 const ISO = '2024-05-20T12:00:00.000Z';
 
@@ -88,6 +89,8 @@ function summaries(count: number): StrategySummaryDto[] {
 const SETUPS = [{ id: 'setup-1', state: 'detected', qualityScore: 80 }] as unknown as SetupDto[];
 const HEALTH = { status: 'running', activeRuns: 1, recentFailures: 0 } as unknown as ScannerHealthDto;
 const BILLING = { plan: 'free' } as unknown as BillingStateDto;
+/** Both optional reads succeeded: the loader's "nothing is missing" shape. */
+const OPTIONAL_OK = { scannerHealth: HEALTH, billing: BILLING, scannerUnavailable: null, billingUnavailable: false };
 
 // ---------------------------------------------------------------------------
 // Fetch double
@@ -162,7 +165,7 @@ for (const count of [0, 1, 2, 3, 4, 10, 50]) {
     assert.deepEqual(critical.strategySummaries, list, 'every summary is kept for statistics');
     assert.deepEqual(critical.displayedStrategies, list.slice(0, 3).map(detailOf));
     assert.deepEqual(critical.setups, SETUPS);
-    assert.deepEqual(optional, { scannerHealth: HEALTH, billing: BILLING });
+    assert.deepEqual(optional, OPTIONAL_OK);
   });
 }
 
@@ -288,7 +291,7 @@ test('scanner health and billing are requested together', async () => {
   const c = controlledClient([]);
   const optional = await loadDashboardOptionalData(c.client);
   assert.deepEqual(c.log, ['getScannerHealth', 'getBillingState']);
-  assert.deepEqual(optional, { scannerHealth: HEALTH, billing: BILLING });
+  assert.deepEqual(optional, OPTIONAL_OK);
 });
 
 // ---------------------------------------------------------------------------
@@ -398,15 +401,80 @@ test('a strategy that is not displayed cannot fail the dashboard', async () => {
   assert.equal(data.strategySummaries.length, 5);
 });
 
-test('scanner or billing failures reject only the optional load', async () => {
+test('scanner or billing failures settle only their own slot — the critical load and the request budget are untouched', async () => {
   for (const path of ['/api/scanner/health', '/api/billing/me']) {
     calls = [];
     serveDashboard(summaries(2), { [path]: 500 });
     const critical = await loadDashboardCriticalData();
     assert.equal(critical.displayedStrategies.length, 2);
-    await assert.rejects(loadDashboardOptionalData(), (e: unknown) => e instanceof ApiError);
+    const optional = await loadDashboardOptionalData();
     assert.equal(calls.length, 2 + 4, 'the request budget does not change when an optional call fails');
+    if (path === '/api/scanner/health') {
+      assert.deepEqual(optional, { scannerHealth: null, billing: BILLING, scannerUnavailable: 'error', billingUnavailable: false });
+    } else {
+      assert.deepEqual(optional, { scannerHealth: HEALTH, billing: null, scannerUnavailable: null, billingUnavailable: true });
+    }
   }
+});
+
+// ---------------------------------------------------------------------------
+// Optional reads settle independently (Free-account regression)
+// ---------------------------------------------------------------------------
+
+/**
+ * `GET /api/scanner/health` is entitlement-gated and answers 403 for every
+ * Free account. Combined with `Promise.all`, that 403 used to discard the
+ * successful billing read too, so a Free user's dashboard showed a perpetual
+ * "Loading billing state…" in place of the subscription panel.
+ */
+test('a Free account’s scanner 403 keeps the billing state and reports the scanner as forbidden, not loading', async () => {
+  serveDashboard(summaries(2));
+  // The fetch double answers 500 for failures; a 403 needs its own status.
+  const base = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url === '/api/scanner/health') {
+      calls.push(url);
+      return json(403, { error: { code: 'forbidden', message: 'Scanner access requires a Pro or Premium subscription' } });
+    }
+    return base(input, init);
+  }) as typeof globalThis.fetch;
+
+  const optional = await loadDashboardOptionalData();
+  assert.deepEqual(optional, { scannerHealth: null, billing: BILLING, scannerUnavailable: 'forbidden', billingUnavailable: false });
+  assert.ok(calls.includes('/api/billing/me'), 'the billing read is still issued');
+  assert.ok(calls.includes('/api/scanner/health'), 'the scanner read is still issued exactly once');
+  assert.equal(calls.filter((u) => u === '/api/scanner/health').length, 1);
+});
+
+test('the optional loader never rejects, whatever either read does', async () => {
+  globalThis.fetch = (async () => {
+    throw new TypeError('fetch failed');
+  }) as typeof globalThis.fetch;
+  const optional = await loadDashboardOptionalData();
+  assert.deepEqual(optional, { scannerHealth: null, billing: null, scannerUnavailable: 'error', billingUnavailable: true });
+});
+
+test('an immediate scanner failure does not settle the loader before the slow billing read lands', async () => {
+  // The scanner rejects at once (403); billing is held open. The loader must
+  // neither fail because the scanner did, nor report a billing outcome before
+  // billing settles — the slot is filled from billing's own result.
+  const billingGate = deferred<BillingStateDto>();
+  const client: DashboardApiClient = {
+    ...controlledClient([]).client,
+    getScannerHealth: () => Promise.reject(new ApiError(403, 'forbidden', 'Scanner access requires a Pro or Premium subscription')),
+    getBillingState: () => billingGate.promise,
+  };
+  let settled = false;
+  const load = loadDashboardOptionalData(client).then((r) => {
+    settled = true;
+    return r;
+  });
+  await tick();
+  await tick();
+  assert.equal(settled, false, 'the loader waits for the slow read rather than racing it');
+  billingGate.resolve(BILLING);
+  assert.deepEqual(await load, { scannerHealth: null, billing: BILLING, scannerUnavailable: 'forbidden', billingUnavailable: false });
 });
 
 // ---------------------------------------------------------------------------
@@ -439,6 +507,60 @@ test('the dashboard page keeps its error handling and optional scanner/billing f
   }
   const fallback = PAGE.slice(PAGE.indexOf('const optional ='));
   assert.ok(fallback.includes('setScannerHealth(null)') && fallback.includes('setBilling(null)'));
+});
+
+test('the dashboard page settles each optional slot from its own outcome and tells the widgets why the scanner is missing', () => {
+  const optionalStart = PAGE.indexOf('const optional =');
+  const success = PAGE.slice(optionalStart, PAGE.indexOf('} catch {', optionalStart));
+  for (const wiring of [
+    'setScannerHealth(optional.scannerHealth)',
+    'setScannerUnavailable(optional.scannerUnavailable)',
+    'setBilling(optional.billing)',
+    'setBillingUnavailable(optional.billingUnavailable)',
+  ]) {
+    assert.ok(success.includes(wiring), `${wiring} — one read’s outcome must not overwrite the other’s`);
+  }
+  assert.ok(PAGE.includes('scannerUnavailable={scannerUnavailable}'), 'the stat card learns why health is missing');
+  assert.ok(PAGE.includes('<DashboardScannerWorkspace health={scannerHealth} unavailable={scannerUnavailable} />'));
+  assert.ok(PAGE.includes('<SubscriptionPanel billing={billing} unavailable={billingUnavailable} />'), 'a failed billing read is shown as unavailable, never as loading');
+  // The catch is the belt-and-braces path for a loader that never rejects; it
+  // must settle both slots as failed rather than leave them "loading".
+  const fallback = PAGE.slice(PAGE.indexOf('} catch {', optionalStart));
+  assert.ok(fallback.includes("setScannerUnavailable('error')") && fallback.includes('setBillingUnavailable(true)'));
+});
+
+test('the scanner widgets distinguish a settled 403 / failure from a load still in flight', () => {
+  const loading = renderToStaticMarkup(React.createElement(DashboardScannerWorkspace, { health: null }));
+  assert.ok(loading.includes('Loading scanner health…'));
+
+  const forbidden = renderToStaticMarkup(React.createElement(DashboardScannerWorkspace, { health: null, unavailable: 'forbidden' }));
+  assert.ok(forbidden.includes('Pro and Elite'), 'a Free account is told the scanner is a plan feature');
+  assert.ok(forbidden.includes('/settings'), 'and where to act on it');
+  assert.ok(!forbidden.includes('Loading scanner health…'), 'a settled 403 is not a load in flight');
+
+  const errored = renderToStaticMarkup(React.createElement(DashboardScannerWorkspace, { health: null, unavailable: 'error' }));
+  assert.ok(errored.includes('unavailable right now'));
+  assert.ok(!errored.includes('Loading scanner health…'));
+
+  const empty = { strategies: [], setups: [] };
+  const statLoading = renderToStaticMarkup(React.createElement(DashboardStats, { ...empty, scannerHealth: null }));
+  assert.ok(statLoading.includes('Loading…'));
+  const statForbidden = renderToStaticMarkup(React.createElement(DashboardStats, { ...empty, scannerHealth: null, scannerUnavailable: 'forbidden' }));
+  assert.ok(statForbidden.includes('Requires Pro or Elite'));
+  assert.ok(!statForbidden.includes('Loading…'));
+  const statError = renderToStaticMarkup(React.createElement(DashboardStats, { ...empty, scannerHealth: null, scannerUnavailable: 'error' }));
+  assert.ok(statError.includes('Status unavailable'));
+  assert.ok(!statError.includes('Loading…'));
+  const statLoaded = renderToStaticMarkup(React.createElement(DashboardStats, { ...empty, scannerHealth: HEALTH, scannerUnavailable: null }));
+  assert.ok(statLoaded.includes('1 active · 0 failures (1h)'), 'a loaded health DTO wins over any unavailable flag');
+});
+
+test('the subscription panel shows a failed billing read as unavailable — never as loading, never as the free plan', () => {
+  const unavailable = renderToStaticMarkup(React.createElement(SubscriptionPanel, { billing: null, unavailable: true }));
+  assert.ok(unavailable.includes('billing unavailable'));
+  assert.ok(!unavailable.includes('Loading billing state…'));
+  const loading = renderToStaticMarkup(React.createElement(SubscriptionPanel, { billing: null }));
+  assert.ok(loading.includes('Loading billing state…'), 'the in-flight state is still a load');
 });
 
 test('a loaded dashboard renders three cards in list order and statistics for every strategy', async () => {
