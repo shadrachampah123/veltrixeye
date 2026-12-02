@@ -830,6 +830,24 @@ migration safety and the web↔API wiring only.
   After deploy, a dropped idle connection produces a single `[db] idle pooled
   connection error (continuing): …` log line instead of a restart.
 
+#### Days 5–7 addendum (2026-12-02, PR #164)
+
+- The hardening above is **merged** (`main` `f71fe97`, PR #163). Vercel's status
+  context on `f71fe97` is **SUCCESS** (web only — this change is API-side).
+  **Render is unverified**: confirm the live SHA in Render → Events and redeploy
+  if it is behind (`runbook.md` §1 row 3).
+- Exercised on the **real** process by `scripts/qa/e2e-journey.mjs`
+  (`WITH_WEB=1 node scripts/qa/e2e-journey.mjs`): with every backend connection
+  terminated, the listener logged `[db] idle pooled connection error
+  (continuing): 57P01 …` (five times in the step's window) and the process stayed up; with PostgreSQL
+  stopped, `/api/health/ready` answered 503 `{status:"unavailable",
+  database:"down"}` within the bounded wait; after PostgreSQL restarted, the
+  same process returned to `200` (`applied = 40`) **without a restart**. This
+  still does **not** explain the November 10 handover timeout.
+- Password change is now atomic (hash + session revocation in one transaction,
+  PR #164) — operationally: a password change signs out every **other** device;
+  the device that made the change receives a rotated session in the same response.
+
 ### Current operating guardrails
 
 - Do not run production Neon queries, migration-status commands, or health probes as part of this documentation update. Neon reported the monthly 5 GB public network-transfer allowance 100% exhausted on 2026-11-14; the current remaining compute balance was not remeasured. Avoid production usage until access is restored and the owner explicitly authorizes a bounded check.
