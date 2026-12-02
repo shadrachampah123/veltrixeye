@@ -63,6 +63,7 @@ Open **http://localhost:3000**, register an account, and start building strategi
 | `npm run typecheck` | Strict TypeScript check across all 4 workspaces |
 | `npm run lint` | ESLint |
 | `npm run build` | Production build of API and Web |
+| `node scripts/qa/e2e-journey.mjs` | End-to-end journey against the **real** API process (embedded PostgreSQL + synthetic Twelve-Data-shaped stub in `scripts/qa/`): auth/sessions, strategies, ingestion, evaluation, detection → setup → alert, scanner + entitlement gating, execution boundary, DB outage/recovery. `WITH_WEB=1` also starts the production web build against it. Local only — no provider, broker or payment is contacted. |
 
 ## Deploying the web app to Vercel (monorepo)
 

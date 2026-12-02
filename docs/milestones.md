@@ -1,5 +1,54 @@
 # Milestone Boundaries
 
+## Engineering checkpoint (2026-12-02) — Days 5–7 release-readiness pass, PR #164 on `main` @ `f71fe97`
+
+Final completion phase. Full evidence, the definitive milestone checklist and
+the prioritized open list are in
+[`day-5-7-release-readiness.md`](./day-5-7-release-readiness.md). **PR #163
+was merged by the owner as `f71fe97`** after an independent review (approve with
+three documentation corrections). Evidence categories stay separate; nothing
+here authorizes a production operation or a merge.
+
+- **Release candidate:** PR #164 (branch `arena/7419f765-veltrixeye`), code and
+  tests in commit `5f229bc`; **not merged — owner authorization required**
+  (merging `main` is the platforms' production deployment path).
+- **Defect fixed in #164:** the password-change route replaced the hash and
+  revoked sessions in two statements; a crash between them left other devices
+  signed in. Now one transaction (`UserService.replacePasswordAndRevokeSessions`),
+  6 regression tests, journey-pinned. Closes the second Days 1–2 follow-up; the
+  `1M` dead branch remains harmless housekeeping.
+- **End-to-end QA on the REAL process:** `scripts/qa/e2e-journey.mjs` boots
+  `server.ts` (probe → 40 migrations → listen → workers) against an embedded
+  PostgreSQL and an offline deterministic Twelve-Data-shaped stub and drives
+  the whole user journey over real HTTP with real cookies; `WITH_WEB=1` adds
+  the production web build. **143 / 0.** Covers auth/sessions/multi-device
+  revocation, rate limits, strategy ownership, ingestion (backfill +
+  fetch-through, unknown instrument 404, nothing fabricated), evaluation and
+  detection across 1d/1h/15m, setup → score → alert → lifecycle, notifications,
+  billing fail-closed without a provider, entitlement gating, execution
+  boundary (automation 403, live profile 403, broker orders empty), and
+  database outage → recovery without restarting the API.
+- **Dependencies:** `npm audit` **0 / 0** (full and `--omit=dev`) after
+  `next ^15.5.29` (3 moderate, unreachable here) and a non-force dev-tree
+  refresh (`cross-spawn` critical closed). The earlier "no high/critical"
+  statement in `dependency-security-remediation.md` was stale and is corrected.
+- **Gates on `5f229bc`:** typecheck 0 · lint 0 · build 0 · tests **3,980 / 0**.
+- **Deployment (platform-reported, not a health check):** `main` `f71fe97` —
+  CI success; Vercel **SUCCESS** at 21:51Z. **Render unverified** (last
+  verified `3881bed`, Nov 15). Production `/api/health/ready` never probed.
+- **Security review:** argon2id; hashed opaque session tokens; HttpOnly /
+  SameSite=Strict / Secure-in-prod cookies; pinned trusted proxies; every
+  route schema-validated; no SQL interpolation of user input; cross-user
+  access → 404; internal routes token-gated; no secrets in the repository;
+  web tier proxies `/api/*` server-side with no browser-exposed variables.
+- **Trading safety unchanged and re-verified on the real process:**
+  automation OFF (enable → 403), only `DisabledMT5Transport`, live profile
+  refused, paper-only, Gold v8 paused; 0 files under `execution/`/migrations.
+- **Verdict:** engineering **ready for human release approval**; launch
+  **blocked by external requirements** — Render/production verification,
+  restore drill, uptime alerting, legal copy approval, owner-gated billing.
+  Live billing remains **not authorized**.
+
 ## Engineering checkpoint (2026-12-02) — Days 3–4 production-readiness pass on `main` @ `0bc8c7b`
 
 This checkpoint records the Days 3–4 pass carried in **PR #163** (branch
