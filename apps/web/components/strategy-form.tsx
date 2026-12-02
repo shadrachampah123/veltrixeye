@@ -14,7 +14,8 @@ import {
   type StrategyFilter,
   type SessionFilter,
 } from '@veltrixeye/contracts';
-import { api, ApiError } from '@/lib/api';
+import { api, ApiError, type StrategyMetaDto } from '@/lib/api';
+import { loadStrategyFormData } from '@/lib/strategy-form-data';
 import { Alert, Badge, Button, Card, CardHeader, Field, Input, Select, TextArea } from '@/components/ui';
 import { descriptorsFor, defaultParamsFor, type ParamDescriptor } from '@/lib/condition-params';
 
@@ -64,18 +65,6 @@ interface RiskState {
   minQualityScore: string;
 }
 
-interface Meta {
-  timeframes: string[];
-  assetClasses: { value: string; label: string }[];
-  conditionTypes: { type: string; label: string; description: string; defaultTimeframeRole: string }[];
-  risk: {
-    defaultMinRr: number;
-    defaultMinQualityScore: number;
-    stopLossMethods: { value: string; label: string }[];
-    takeProfitMethods: { value: string; label: string }[];
-  };
-}
-
 let keyCounter = 0;
 const newKey = () => `k${++keyCounter}_${Date.now().toString(36)}`;
 
@@ -88,7 +77,7 @@ interface Props {
 }
 
 export function StrategyForm({ mode, strategyId, strategy, initialVersion, onDone }: Props) {
-  const [meta, setMeta] = React.useState<Meta | null>(null);
+  const [meta, setMeta] = React.useState<StrategyMetaDto | null>(null);
   const [instruments, setInstruments] = React.useState<NormalizedInstrument[]>([]);
   const [loadError, setLoadError] = React.useState<string | null>(null);
 
@@ -119,17 +108,23 @@ export function StrategyForm({ mode, strategyId, strategy, initialVersion, onDon
   const [fieldErrors, setFieldErrors] = React.useState<Record<string, string>>({});
   const [busy, setBusy] = React.useState(false);
 
-  // load meta + instruments
+  // load meta + instruments through the shared client, so a non-2xx response
+  // (an expired session, a server fault) REJECTS and lands in the load-error
+  // state instead of being parsed as vocabulary data and crashing the render.
   React.useEffect(() => {
-    Promise.all([
-      fetch('/api/strategies/meta', { credentials: 'same-origin' }).then((r) => r.json()),
-      fetch('/api/markets/instruments', { credentials: 'same-origin' }).then((r) => r.json()),
-    ])
-      .then(([m, i]) => {
-        setMeta(m as Meta);
-        setInstruments((i as { instruments: NormalizedInstrument[] }).instruments);
+    let cancelled = false;
+    loadStrategyFormData()
+      .then(({ meta: loadedMeta, instruments: loadedInstruments }) => {
+        if (cancelled) return;
+        setMeta(loadedMeta);
+        setInstruments(loadedInstruments);
       })
-      .catch(() => setLoadError('Failed to load strategy vocabulary.'));
+      .catch(() => {
+        if (!cancelled) setLoadError('Failed to load strategy vocabulary.');
+      });
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   // populate from existing strategy + draft
@@ -760,7 +755,7 @@ function ConditionRow({
   onRemove,
 }: {
   condition: ConditionState;
-  conditionTypes: Meta['conditionTypes'];
+  conditionTypes: StrategyMetaDto['conditionTypes'];
   onChange: (next: ConditionState) => void;
   onRemove: () => void;
 }) {
