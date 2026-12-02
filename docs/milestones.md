@@ -1,5 +1,136 @@
 # Milestone Boundaries
 
+## Engineering checkpoint (2026-12-02) — Days 1–2 pass on `main` @ `c4feaf9`
+
+This checkpoint records the Days 1–2 engineering pass carried in **PR #162**
+(branch `arena/563f594b-veltrixeye`, based on `main`
+`c4feaf959e5656ca9e8084409d593e520e850111`, the PR #161 merge). It is a
+repository-and-local-test record. It does not authorize production operations
+and makes no production claim. Evidence categories are kept separate below.
+
+### What was audited (read-only, at `c4feaf9`)
+
+Default-branch tip, the 392-commit history, open PRs and their CI state,
+`README.md`, this roadmap, `docs/security.md`, `docs/scanner.md`,
+`docs/billing.md`, `docs/deployment.md`, the CI workflow, and the code paths
+the brief named: API validation / authorization / session security / rate
+limits / migrations / error handling / audit logging; scanner correctness,
+timeframe handling, ingestion, evaluation and failure recovery; dashboard and
+strategy-editor loading/error states; billing checkout idempotency,
+amount/currency and entitlement consistency. Findings that were **already
+sound** and are recorded as verified-not-changed: every non-public route is
+session-, worker-token- or signature-guarded (no unguarded tenant route
+found); URL ids are parameterized and masked 404s; the migration runner keeps
+its advisory lock, per-file transaction and checksum-drift refusal; the
+central error handler never logs a raw error; the billing checkout's
+pricing-lock/snapshot/epoch race handling is atomic and fail-closed. The
+defects found and fixed are listed next; nothing else was refactored.
+
+### Implemented and locally tested in PR #162 (not deployed, not externally verified)
+
+1. **Strategy editor — HTTP errors were parsed as vocabulary (web).** Raw
+   `fetch(...).json()` with no `res.ok` check: a 401/5xx resolved the error
+   body as `meta`, so the first render threw a `TypeError` (blank page) and
+   the "Failed to load strategy vocabulary." state was unreachable. Both reads
+   now go through the shared API client (`lib/strategy-form-data.ts`).
+2. **Dashboard — a Free account lost its billing panel (web).** The two
+   optional reads were combined with `Promise.all`; `GET /api/scanner/health`
+   answers **403 for every Free account**, so the successful billing read was
+   discarded and both optional panels showed a perpetual "Loading…". Each read
+   now settles on its own (`scannerUnavailable: 'forbidden' | 'error'`,
+   `billingUnavailable`), and the widgets render settled states.
+3. **Scanner — dead cursor read (core).** `scanPairCore` read the cursor
+   before fetching candles and discarded it; one wasted query per
+   strategy × instrument pair per sweep. Removed.
+4. **Scanner — the long role timeframes were unusable (contracts + core).**
+   (a) `normalizeTimeframe('1M')` returned `'1m'`: a monthly role was scanned
+   on 1-minute candles. (b) The fixed 500-candle role window exceeds the
+   1825-day retention window for `1w` and `1M`, so ingestion refused every
+   range and every pair failed every sweep. (c) The `1d`/`3d`/`1w`/`1M`
+   staleness thresholds were below two periods while age is measured from the
+   candle's open, so a just-closed daily bar was stale for half of every day.
+   Fixed in `packages/contracts/src/timeframes.ts`,
+   `packages/contracts/src/scanner.ts` and `packages/core/src/scanner/service.ts`
+   (`scannerRoleWindowCandles`); `docs/scanner.md` and `docs/timeframes.md`
+   updated. The intraday staleness table is untouched.
+
+### Verification record (local, embedded PostgreSQL, synthetic fixtures)
+
+| Gate | Baseline `c4feaf9` | PR #162 head |
+| --- | --- | --- |
+| `npm run typecheck` (8 projects) | exit 0 | exit 0 |
+| `npm run lint` | exit 0 | exit 0 |
+| `npm test` | 3,919 pass / 0 fail | **3,948 pass / 0 fail** (+29) |
+| `npm run build` (API + web) | exit 0 | exit 0 (22/22 pages) |
+
+Per workspace at PR #162 head: contracts 381 · core 2,151 ·
+provider-twelve-data 36 · provider-paystack 190 · provider-bank-of-ghana 30 ·
+api 579 · web 418 · diagnostics 163. Every new regression test was run with
+its fix reverted and fails as intended. `git diff --check` clean; no secret,
+generated file or unrelated edit in the diff (15 files, 4 code/test commits).
+
+### PR hygiene applied
+
+- **PR #150 — CLOSED as superseded** by merged #151 (which replaced its
+  comment-marker sandbox identity trust with the pinned identity allowlist,
+  DB roles and migration 0040). It was `CONFLICTING`; nothing in it is
+  unreconciled; its branch `arena/b14ddeba-veltrixeye` is preserved. Reason
+  recorded on the PR.
+- **PR #104 — CLOSED as superseded** by merged #144 (which remediates its
+  review findings, rebuilds on `main` and is tested in CI). It was
+  `CONFLICTING` and its own description said "not approved for merge"; its
+  branch `arena/33fb2786-veltrixeye` is preserved. Gold v8 remains **paused**.
+  Reason recorded on the PR.
+- **Open PRs after this pass: none** other than #162.
+
+### Status categories after this checkpoint
+
+- **Implemented and tested locally:** the four fixes above; all prior
+  milestones (M1–M9.2, M10.0 / Gate 9 / B1 / B2, billing sandbox foundation
+  through Step 9b-R1 and the November security remediation) as recorded
+  below.
+- **Deployed:** production still runs the commits recorded in the November 14–15
+  evidence below (`9b1de75` / `3881bed` era). **Nothing from PR #162 is
+  deployed**, and no deployment is requested by this checkpoint.
+- **Externally verified:** nothing new. No production database, health
+  endpoint, Render/Vercel deployment, Paystack operation or provider call was
+  performed or observed for this checkpoint.
+- **Owner-reported, not independently verified:** the Neon free-tier monthly
+  network-transfer allowance has reset. The roadmap previously recorded
+  production verification as BLOCKED on that allowance; the technical
+  blocker is reported cleared, but the **owner-authorization** condition on
+  any production read-only check is unchanged and no such check was made.
+
+### Remaining gaps and the Phase 2 handoff
+
+Phase 2 (production-readiness verification and release preparation) must:
+
+1. **Merge #162 only after** CI is green on its final head and the review
+   notes in its description (the `1d/3d/1w/1M` staleness-threshold reading;
+   the `assetClass` cast) are independently confirmed.
+2. **Production read-only verification, owner-authorized and bounded:**
+   `GET /api/health/ready` (expects `applied = expected = 40`, `pending []`,
+   `checksumsMatch true`), one Render deployment record check, and — only if
+   the owner explicitly authorizes a database session — a read-only
+   `schema_migrations` count. Record results as a new evidence category;
+   until then production state is "last observed November 14–15".
+3. **Deploy the merged head** through the normal Render (API) and Vercel
+   (web) paths; preserve build/start logs for any recurrence of the November
+   10 handover timeout, which remains an open reliability investigation.
+4. **Billing operational steps remain owner-gated and unstarted:** the PR #151
+   database identity allowlist ships empty and the DBA roles are
+   unprovisioned; no FX publication, sandbox plan provisioning or live
+   credentials exist. Nothing in this pass changes that.
+5. **Known minor follow-ups (not defects, not blocking):** the core scanner
+   wrapper `normalizeTimeframe` still carries an unreachable `1M` special
+   case at its tail (the contract now handles it first) — harmless, can be
+   tidied in a later housekeeping PR; the password-change route updates the
+   hash and rotates sessions outside one transaction (tiny window, DB-only,
+   unchanged since M1).
+6. **Unchanged by this pass:** automation OFF for every plan, live/broker
+   execution impossible by construction, Gold v8 paused, Starter not sold,
+   legal copy still draft, AI Strategy Builder still last.
+
 ## Current roadmap and release-status reconciliation (2026-11-15)
 
 This is the canonical roadmap/status record. Implemented code, merged PRs,
