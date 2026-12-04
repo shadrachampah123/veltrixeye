@@ -161,10 +161,10 @@ backup), `permissions: contents: read`, secrets scoped per step.
 
 | Step | What it proves |
 |---|---|
-| 1. `pg_dump --format=custom --no-owner --no-acl` from the `postgres:17` image against `NEON_DATABASE_URL` (the validation step **refuses** a pooled `-pooler` host before anything connects) | a custom-format archive exists and is non-empty; the Neon server version is logged; nothing is written to the source database |
+| 1. Fail-fast check (`scripts/backup/pg-version-guard.mjs`) that the `postgres:18` image's `pg_dump` is not older than the source server, then `pg_dump --format=custom --no-owner --no-acl` against `NEON_DATABASE_URL` (the validation step **refuses** a pooled `-pooler` host before anything connects) | a custom-format archive exists and is non-empty; both versions are logged; nothing is written to the source database |
 | 2. `scripts/backup/crypto.mjs encrypt` → `decrypt` → `cmp` → `pg_restore --list` | the archive round-trips byte-for-byte under the passphrase and its table of contents is readable |
 | 3. `aws s3 cp` to `s3://veltrixeye-db-backups/daily/YYYY/MM/DD/veltrixeye-<run>-<attempt>.dump.veltrixeye-enc`, then download and compare SHA-256 | the exact bytes are stored in R2; object metadata carries the SHA-256 and run id |
-| 4. **Recovery rehearsal:** decrypt the *downloaded* copy, start a throw-away PostgreSQL 17 container (no published ports), `pg_restore --exit-on-error --single-transaction`, then check `schema_migrations` exists, count tables and migrations, and check the critical tables (`users`, `sessions`, `subscriptions`, `billing_verified_transactions`, `alerts`, `notification_deliveries`, `candles`, `scanner_runs`) are present | the object in R2 is restorable by the documented procedure — not just readable. No production data is printed (counts and booleans only; the repository is public). Runs **after** upload so a failed rehearsal never costs a backup, and **before** retention so old backups are only deleted when the newest one is proven restorable |
+| 4. **Recovery rehearsal:** decrypt the *downloaded* copy, start a throw-away PostgreSQL 18 container (same image as the dump, no published ports), `pg_restore --exit-on-error --single-transaction`, then check `schema_migrations` exists, count tables and migrations, and check the critical tables (`users`, `sessions`, `subscriptions`, `billing_verified_transactions`, `alerts`, `notification_deliveries`, `candles`, `scanner_runs`) are present | the object in R2 is restorable by the documented procedure — not just readable. No production data is printed (counts and booleans only; the repository is public). Runs **after** upload so a failed rehearsal never costs a backup, and **before** retention so old backups are only deleted when the newest one is proven restorable |
 | 5. Delete `daily/` objects older than `RETENTION_DAYS` (30) **only if their key matches the exact pattern this workflow writes**; refuse (job fails, nothing deleted) if more than `MAX_EXPIRED_DELETIONS` (35) are pending | bounded storage; manual uploads (e.g. a `pre-migration/` snapshot) are never touched |
 | 6. `if: always()` — remove the temp directory and the rehearsal container | no plaintext leaves the ephemeral runner |
 
@@ -173,17 +173,27 @@ run by `npm test`): round-trip, fresh salt/IV per archive, wrong passphrase,
 single-bit tampering at every header/ciphertext/tag offset, truncated and
 wrong-version inputs, no-overwrite, empty-input refusal, usage errors.
 
-### 7.2 Version rules (why `postgres:17`)
+### 7.2 Version rules (why `postgres:18`)
 
-- Production is documented as "Postgres 14+" on Neon. `pg_dump` may be **newer**
-  than the server, never older; it refuses a newer server loudly, so if Neon is
-  upgraded past 17 the dump step fails rather than producing a bad archive —
-  bump `PG_IMAGE` at the top of the workflow then.
-- `pg_dump 17` writes archive format **1.16**; `pg_restore 14/16` accept at most
-  1.14/1.15 and abort with *unsupported version in file header*. **Recovery
-  therefore needs `pg_restore ≥ 17`** — e.g. the same `postgres:17` image, or
-  `postgresql-client-17` from PGDG. Record this next to wherever the passphrase
-  is escrowed.
+- **Production runs PostgreSQL 18.7 on Neon** (reported by the first run of
+  this workflow on 2026-12-04; the application's own minimum remains "14+").
+  The image at `PG_IMAGE` supplies `pg_dump`, `pg_restore`, `psql` **and** the
+  rehearsal target, so dump and rehearsal are always the same major.
+- `pg_dump` may be **newer** than the server, never older. It refuses a newer
+  server with a terse message, so the dump step checks first:
+  `scripts/backup/pg-version-guard.mjs` compares the server's
+  `server_version_num` with `pg_dump --version` and fails with
+  *"set PG_IMAGE to postgres:<server major> (or newer)"* before anything is
+  dumped. `workflow-consistency.test.mjs` keeps the knob, the guard's position
+  and this section in step (run by `npm test`).
+- The archive `pg_dump 18` writes is custom-format **1.16** — the same number
+  as `pg_dump 17` — but its SQL targets PostgreSQL 18. **Recovery therefore
+  needs `pg_restore ≥ 18` into PostgreSQL ≥ 18**: the same `postgres:18`
+  image, or `postgresql-client-18` from PGDG. Record this next to wherever the
+  passphrase is escrowed. (`pg_restore 17` would read the container but is not
+  a supported target; do not use it.)
+- The encrypted container (`VEBK` v2) is independent of the PostgreSQL
+  version: the 8 crypto tests are unchanged by this bump.
 - `--no-owner --no-acl` is safe for this schema: the migrations create no
   roles, grants or extensions (verified), so nothing is lost at restore time.
 
@@ -209,31 +219,35 @@ any other value).
 ### 7.4 Restore runbook (operator; rehearsed nightly in step 4)
 
 ```bash
-# 0. Have ready: the passphrase, a read-only R2 token, Docker (or pg_restore ≥ 17),
+# 0. Have ready: the passphrase, a read-only R2 token, Docker (or pg_restore ≥ 18),
 #    and scripts/backup/crypto.mjs from a commit that knows format "VEBK" v2.
 # 1. List and download the archive (newest first).
 export AWS_ACCESS_KEY_ID=… AWS_SECRET_ACCESS_KEY=… AWS_DEFAULT_REGION=auto
 ENDPOINT=https://<R2_ACCOUNT_ID>.r2.cloudflarestorage.com
-aws s3api list-objects-v2 --bucket veltrixeye-db-backups --prefix daily/   --endpoint-url "$ENDPOINT" --query "sort_by(Contents,&LastModified)[-1].Key" --output text
+aws s3api list-objects-v2 --bucket veltrixeye-db-backups --prefix daily/ --endpoint-url "$ENDPOINT" --query "sort_by(Contents,&LastModified)[-1].Key" --output text
 aws s3 cp s3://veltrixeye-db-backups/<key> ./backup.veltrixeye-enc --endpoint-url "$ENDPOINT"
 # 2. Decrypt (0600, never overwrites) and inspect.
 BACKUP_ENCRYPTION_PASSPHRASE=… node scripts/backup/crypto.mjs decrypt ./backup.veltrixeye-enc ./backup.dump
-docker run --rm -v "$PWD:/backup" postgres:17 pg_restore --list /backup/backup.dump | head
+docker run --rm -v "$PWD:/backup" postgres:18 pg_restore --list /backup/backup.dump | head
 # 3. Inspect locally first (optional, no production involved):
-docker run -d --name inspect -e POSTGRES_PASSWORD=… -v "$PWD:/backup:ro" postgres:17
+docker run -d --name inspect -e POSTGRES_PASSWORD=… -v "$PWD:/backup:ro" postgres:18
 docker exec inspect pg_restore -U postgres -d postgres --no-owner --no-acl --exit-on-error /backup/backup.dump
 # 4. Real recovery — restore into a NEW Neon branch/project (never over the
 #    production branch), direct endpoint, then verify before switching the API:
-pg_restore --dbname="<new-branch direct URL>" --no-owner --no-acl --exit-on-error ./backup.dump
+pg_restore --dbname="<new-branch direct URL>" --no-owner --no-acl --exit-on-error ./backup.dump   # pg_restore ≥ 18 (e.g. from the postgres:18 image)
 DATABASE_URL="<new-branch direct URL>" npm run db:migrate -- --status     # expect applied = migration files in the repo, pending: []
 #    then point a non-production API at it and check /api/health/ready and a signed-in smoke flow.
 ```
 
 ### 7.5 What this does **not** prove — remaining owner actions
 
-1. **Never run against production yet.** First run must be a manual
-   `workflow_dispatch` from the branch after the six secrets exist; inspect the
-   run log (dump size, rehearsal summary) before merging.
+1. **No backup exists yet.** Run #1 (manual `workflow_dispatch` on `main`,
+   2026-12-04) passed the validation step — so all six secrets are present,
+   the URL is the direct endpoint, the bucket name is right and the
+   passphrase meets the floor — and then failed in the dump step because the
+   image was older than the server (fixed in §7.6). The next manual run is
+   the first that can pass; a backup is operational only once its log shows
+   `Recovery rehearsal passed`.
 2. **Restore into Neon itself is not rehearsed** (roles, pooled endpoint,
    branch protection, compute allowance). Do §4 Phase 2 step 7 once.
 3. **No S3 Object Lock on R2.** A leaked write token can delete every backup
@@ -245,3 +259,12 @@ DATABASE_URL="<new-branch direct URL>" npm run db:migrate -- --status     # expe
    external dead-man's switch or an uptime check on "last successful run < 25 h".
 5. **RPO is 24 h** for anything the Neon history window does not cover, and
    RTO has never been measured against Neon.
+
+### 7.6 Change log
+
+- **2026-12-04 — run #1 failed in the dump step:** `postgres:17` (pg_dump
+  17.12) refused Neon PostgreSQL 18.7. Nothing was dumped, encrypted or
+  uploaded; no R2 object was created or deleted. Fix: `PG_IMAGE: postgres:18`
+  (the image currently bakes pg_dump 18.7), an explicit client-vs-server guard
+  before `pg_dump`, and static consistency tests. The encrypted format,
+  retention rules and secret handling are unchanged.

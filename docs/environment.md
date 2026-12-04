@@ -187,8 +187,11 @@ See [deployment.md](./deployment.md) for the full production runbook.
   port (core `5434`, api `5435`) and passes explicit variables; the
   `.env` file is not used by tests.
 - **production** — a hosted Postgres 14+ (Neon, RDS, Supabase, Render, …) that
-  the **operator** provides. You supply the real credentials in the deployment
-  environment; **this repo never contains production secrets**. Set
+  the **operator** provides (currently Neon, **PostgreSQL 18.7** — reported by
+  backup workflow run #1 on 2026-12-04; the backup tooling and its version
+  rules are in `neon-backup-recovery.md` §7.2). You supply the real
+  credentials in the deployment environment; **this repo never contains
+  production secrets**. Set
   `NODE_ENV=production`, `COOKIE_SECURE=auto` (→ Secure), and
   `DATABASE_SSL_MODE=require` (or `verify-full` plus `NODE_EXTRA_CA_CERTS`
   when the provider publishes its CA). The API runs in a container
