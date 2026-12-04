@@ -13,12 +13,15 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  # PostgreSQL client tools used for pg_dump / pg_restore. Production is
-  # documented as "Postgres 14+" on Neon. pg_dump must not be older than the
-  # server (newer is fine), and the archive it writes can only be read by
-  # pg_restore >= 17, so recovery tooling must be this image or newer. If the
-  # Neon server is ever upgraded past 17, pg_dump aborts loudly: bump this.
-  PG_IMAGE: postgres:17
+  # PostgreSQL client tools used for pg_dump / pg_restore AND the image the
+  # recovery rehearsal restores into. Neon production runs PostgreSQL 18 (18.7
+  # observed 2026-12-04; run #1 failed with pg_dump 17.12 from the former
+  # postgres:17 image). pg_dump must not be older than the server; the dump
+  # step checks this explicitly before dumping and names this knob when it
+  # fails. The archive pg_dump 18 writes targets PostgreSQL 18, so recovery
+  # needs pg_restore >= 18 into PostgreSQL >= 18 (docs/neon-backup-recovery.md
+  # §7.2). If Neon is upgraded again, bump this single value.
+  PG_IMAGE: postgres:18
   AWS_DEFAULT_REGION: auto
   AWS_EC2_METADATA_DISABLED: "true"
   # Recent AWS CLI v2 releases add CRC32/trailer checksums to uploads by
@@ -85,14 +88,19 @@ jobs:
           mkdir -p "$RUNNER_TEMP/veltrixeye-backup"
           chmod 700 "$RUNNER_TEMP/veltrixeye-backup"
           dump="$RUNNER_TEMP/veltrixeye-backup/veltrixeye-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.dump"
+          # Fail fast, with the fix named, if the client image is older than the
+          # server (pg_dump would refuse anyway, but tersely). Versions are not secrets.
+          server_row="$(docker run --rm --network host -e NEON_DATABASE_URL "$PG_IMAGE" psql "$NEON_DATABASE_URL" -Atqc "SELECT current_setting('server_version'), current_setting('server_version_num')")"
+          server_version="${server_row%%|*}"
+          server_version_num="${server_row##*|}"
+          pg_dump_version="$(docker run --rm "$PG_IMAGE" pg_dump --version)"
+          node scripts/backup/pg-version-guard.mjs "$server_version_num" "$pg_dump_version"
+          echo "Neon server version: $server_version — $pg_dump_version"
           docker run --rm --network host -e NEON_DATABASE_URL -v "$RUNNER_TEMP/veltrixeye-backup:/backup" "$PG_IMAGE" \
             pg_dump "$NEON_DATABASE_URL" --format=custom --no-owner --no-acl \
             --file="/backup/$(basename "$dump")"
           test -s "$dump"
           echo "pg_dump wrote $(stat -c %s "$dump") bytes"
-          # Evidence only (never a gate): which server major this archive came from.
-          server_version="$(docker run --rm --network host -e NEON_DATABASE_URL "$PG_IMAGE" psql "$NEON_DATABASE_URL" -Atqc 'SHOW server_version' 2>/dev/null || echo unavailable)"
-          echo "Neon server version: $server_version"
 
       - name: Encrypt the dump and verify the archive decrypts byte-for-byte
         shell: bash
