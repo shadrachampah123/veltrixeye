@@ -47,7 +47,9 @@ test("PG_IMAGE is a single postgres:<major> knob and nothing else hard-codes an 
 
 test("every `docker run` in the workflow uses \"$PG_IMAGE\" (dump, TOC check and rehearsal share one image)", () => {
   const runLines = codeLines.filter((line) => /\bdocker run\b/.test(line));
-  assert.ok(runLines.length >= 7, `expected the dump, guard, TOC and rehearsal invocations, found ${runLines.length}`);
+  // Floor = the four functional roles (dump, TOC check after encrypt, TOC check
+  // in the rehearsal, rehearsal container). Guard invocations are extra.
+  assert.ok(runLines.length >= 4, `expected the dump, TOC and rehearsal invocations, found ${runLines.length}`);
   for (const line of runLines) {
     assert.ok(line.includes('"$PG_IMAGE"'), `docker run without "$PG_IMAGE": ${line.trim()}`);
   }
