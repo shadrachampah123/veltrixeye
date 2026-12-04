@@ -60,6 +60,9 @@ jobs:
             fi
           done
           [[ "$R2_BUCKET" == "veltrixeye-db-backups" ]] || { echo "::error::Unexpected R2 bucket"; exit 1; }
+          # Same floor the crypto helper enforces; checked here so a weak secret
+          # fails before anything contacts Neon. Only the length is inspected.
+          (( ${#BACKUP_ENCRYPTION_PASSPHRASE} >= 16 )) || { echo "::error::BACKUP_ENCRYPTION_PASSPHRASE is shorter than 16 characters"; exit 1; }
           # pg_dump holds one long repeatable-read transaction; Neon's pooled
           # endpoint is for short transactions. Refuse it: the secret must be
           # the direct endpoint. (Only the host pattern is inspected; the URL
