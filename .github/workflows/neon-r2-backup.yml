@@ -12,25 +12,45 @@ concurrency:
   group: neon-r2-backup
   cancel-in-progress: false
 
+env:
+  # PostgreSQL client tools used for pg_dump / pg_restore. Production is
+  # documented as "Postgres 14+" on Neon. pg_dump must not be older than the
+  # server (newer is fine), and the archive it writes can only be read by
+  # pg_restore >= 17, so recovery tooling must be this image or newer. If the
+  # Neon server is ever upgraded past 17, pg_dump aborts loudly: bump this.
+  PG_IMAGE: postgres:17
+  AWS_DEFAULT_REGION: auto
+  AWS_EC2_METADATA_DISABLED: "true"
+  # Recent AWS CLI v2 releases add CRC32/trailer checksums to uploads by
+  # default, which some S3-compatible endpoints reject. Stored bytes are
+  # verified by download + SHA-256 below, so the extra default is not needed.
+  AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+  AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+  RETENTION_DAYS: "30"
+  # A daily job expires about one object per run. More than this pending at
+  # once means something is wrong (wrong bucket, clock, long outage); the job
+  # then stops before deleting anything.
+  MAX_EXPIRED_DELETIONS: "35"
+
 jobs:
   backup:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
-    env:
-      NEON_DATABASE_URL: ${{ secrets.NEON_DATABASE_URL }}
-      BACKUP_ENCRYPTION_PASSPHRASE: ${{ secrets.BACKUP_ENCRYPTION_PASSPHRASE }}
-      R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
-      R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
-      R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
-      R2_BUCKET: ${{ secrets.R2_BUCKET }}
-      AWS_DEFAULT_REGION: auto
-      AWS_EC2_METADATA_DISABLED: "true"
     steps:
       - uses: actions/checkout@v7.0.1
         name: Check out repository
+        with:
+          persist-credentials: false
 
       - name: Validate required secrets
         shell: bash
+        env:
+          NEON_DATABASE_URL: ${{ secrets.NEON_DATABASE_URL }}
+          BACKUP_ENCRYPTION_PASSPHRASE: ${{ secrets.BACKUP_ENCRYPTION_PASSPHRASE }}
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
         run: |
           set -euo pipefail
           for name in NEON_DATABASE_URL BACKUP_ENCRYPTION_PASSPHRASE R2_ACCOUNT_ID R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY R2_BUCKET; do
@@ -40,6 +60,11 @@ jobs:
             fi
           done
           [[ "$R2_BUCKET" == "veltrixeye-db-backups" ]] || { echo "::error::Unexpected R2 bucket"; exit 1; }
+          # pg_dump holds one long repeatable-read transaction; Neon's pooled
+          # endpoint is meant for short transactions. Prefer the direct endpoint.
+          case "$NEON_DATABASE_URL" in
+            *-pooler*) echo "::warning::NEON_DATABASE_URL points at Neon's pooled (-pooler) endpoint; use the direct endpoint for pg_dump" ;;
+          esac
 
       - uses: actions/setup-node@v7.1.0
         name: Set up Node.js 22
@@ -48,61 +73,150 @@ jobs:
 
       - name: Create PostgreSQL custom-format dump
         shell: bash
+        env:
+          NEON_DATABASE_URL: ${{ secrets.NEON_DATABASE_URL }}
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/veltrixeye-backup"
-          docker run --rm --network host -e NEON_DATABASE_URL -v "$RUNNER_TEMP/veltrixeye-backup:/backup" postgres:17 \
+          chmod 700 "$RUNNER_TEMP/veltrixeye-backup"
+          dump="$RUNNER_TEMP/veltrixeye-backup/veltrixeye-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.dump"
+          docker run --rm --network host -e NEON_DATABASE_URL -v "$RUNNER_TEMP/veltrixeye-backup:/backup" "$PG_IMAGE" \
             pg_dump "$NEON_DATABASE_URL" --format=custom --no-owner --no-acl \
-            --file="/backup/veltrixeye-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.dump"
+            --file="/backup/$(basename "$dump")"
+          test -s "$dump"
+          echo "pg_dump wrote $(stat -c %s "$dump") bytes"
 
-      - name: Encrypt and verify archive
+      - name: Encrypt the dump and verify the archive decrypts byte-for-byte
         shell: bash
+        env:
+          BACKUP_ENCRYPTION_PASSPHRASE: ${{ secrets.BACKUP_ENCRYPTION_PASSPHRASE }}
         run: |
           set -euo pipefail
-          dump="$RUNNER_TEMP/veltrixeye-backup/veltrixeye-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.dump"
-          encrypted="$dump.ageenc"
+          dir="$RUNNER_TEMP/veltrixeye-backup"
+          dump="$dir/veltrixeye-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.dump"
+          archive="$dump.veltrixeye-enc"
           decrypted="$dump.verified"
-          node scripts/backup/crypto.mjs encrypt "$dump" "$encrypted"
-          node scripts/backup/crypto.mjs decrypt "$encrypted" "$decrypted"
+          node scripts/backup/crypto.mjs encrypt "$dump" "$archive"
+          node scripts/backup/crypto.mjs decrypt "$archive" "$decrypted"
           cmp --silent "$dump" "$decrypted"
-          docker run --rm -v "$RUNNER_TEMP/veltrixeye-backup:/backup" postgres:17 pg_restore --list "/backup/$(basename "$decrypted")" >/dev/null
+          docker run --rm -v "$dir:/backup" "$PG_IMAGE" pg_restore --list "/backup/$(basename "$decrypted")" >/dev/null
           rm -f "$dump" "$decrypted"
           echo "Encrypted archive decrypted byte-for-byte; PostgreSQL archive structure is valid."
 
-      - name: Upload and verify object in Cloudflare R2
+      - name: Upload the encrypted archive to Cloudflare R2 and verify the stored bytes
         shell: bash
+        env:
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
         run: |
           set -euo pipefail
           endpoint="https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com"
-          file="$RUNNER_TEMP/veltrixeye-backup/veltrixeye-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.dump.ageenc"
-          key="daily/$(date -u +%Y/%m/%d)/$(basename "$file")"
           export AWS_ACCESS_KEY_ID="$R2_ACCESS_KEY_ID"
           export AWS_SECRET_ACCESS_KEY="$R2_SECRET_ACCESS_KEY"
-          aws s3 cp "$file" "s3://${R2_BUCKET}/${key}" --endpoint-url "$endpoint" --only-show-errors --no-progress
+          file="$RUNNER_TEMP/veltrixeye-backup/veltrixeye-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.dump.veltrixeye-enc"
+          key="daily/$(date -u +%Y/%m/%d)/$(basename "$file")"
+          sha256="$(sha256sum "$file" | cut -d ' ' -f 1)"
+          aws s3 cp "$file" "s3://${R2_BUCKET}/${key}" --endpoint-url "$endpoint" --only-show-errors --no-progress \
+            --content-type application/octet-stream \
+            --metadata "sha256=${sha256},source=neon-pg_dump-custom,run=${GITHUB_RUN_ID}.${GITHUB_RUN_ATTEMPT},created=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
           aws s3 cp "s3://${R2_BUCKET}/${key}" "$file.downloaded" --endpoint-url "$endpoint" --only-show-errors --no-progress
-          local_hash="$(sha256sum "$file" | cut -d ' ' -f 1)"
-          remote_hash="$(sha256sum "$file.downloaded" | cut -d ' ' -f 1)"
-          test "$local_hash" = "$remote_hash"
-          rm -f "$file.downloaded"
+          test "$sha256" = "$(sha256sum "$file.downloaded" | cut -d ' ' -f 1)"
           echo "R2 upload downloaded and SHA-256 verified: $key"
 
-      - name: Delete backups older than 30 days
+      - name: "Rehearse recovery: restore the downloaded archive into an isolated PostgreSQL and check schema and data"
         shell: bash
+        env:
+          BACKUP_ENCRYPTION_PASSPHRASE: ${{ secrets.BACKUP_ENCRYPTION_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/veltrixeye-backup"
+          downloaded="$dir/veltrixeye-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.dump.veltrixeye-enc.downloaded"
+          restored="$dir/restore.dump"
+          container="veltrixeye-restore-rehearsal-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+
+          # Recovery path exactly as an operator would run it: decrypt the bytes
+          # that came back from R2, then restore them.
+          node scripts/backup/crypto.mjs decrypt "$downloaded" "$restored"
+          docker run --rm -v "$dir:/backup" "$PG_IMAGE" pg_restore --list /backup/restore.dump > "$dir/restore.list"
+          # Extensions that only exist on Neon are skipped so the rehearsal
+          # targets a stock PostgreSQL image; anything else fails loudly below.
+          excluded="$(grep -E '^[0-9]+; [0-9]+ [0-9]+ EXTENSION - (neon|neon_utils) ' "$dir/restore.list" || true)"
+          if [[ -n "$excluded" ]]; then
+            echo "::notice::Skipping Neon-only extensions in the rehearsal: $(printf '%s\n' "$excluded" | awk '{print $6}' | tr '\n' ' ')"
+          fi
+          grep -vE '^[0-9]+; [0-9]+ [0-9]+ EXTENSION - (neon|neon_utils) ' "$dir/restore.list" > "$dir/restore.toc" || true
+          test -s "$dir/restore.toc"
+
+          # No published ports, no password: reachable only through docker exec.
+          docker run -d --name "$container" -e POSTGRES_HOST_AUTH_METHOD=trust -v "$dir:/backup:ro" "$PG_IMAGE" >/dev/null
+          ready=""
+          for _ in $(seq 1 60); do
+            if docker exec "$container" pg_isready -U postgres -h 127.0.0.1 -q; then ready=1; break; fi
+            sleep 1
+          done
+          [[ -n "$ready" ]] || { echo "::error::Rehearsal PostgreSQL did not become ready"; exit 1; }
+          docker exec "$container" pg_restore -U postgres -d postgres --no-owner --no-acl --exit-on-error --single-transaction \
+            -L /backup/restore.toc /backup/restore.dump
+          rm -f "$restored"
+
+          # Verification prints no production data (public repository): only
+          # booleans and counts that the public migrations already reveal.
+          psql() { docker exec "$container" psql -U postgres -At -v ON_ERROR_STOP=1 -c "$1"; }
+          [[ "$(psql "SELECT to_regclass('public.schema_migrations') IS NOT NULL")" == "t" ]] \
+            || { echo "::error::Restored database has no schema_migrations ledger"; exit 1; }
+          applied="$(psql "SELECT count(*) FROM schema_migrations")"
+          tables="$(psql "SELECT count(*) FROM pg_tables WHERE schemaname NOT IN ('pg_catalog', 'information_schema')")"
+          repository_migrations="$(find packages/core/src/db/migrations -maxdepth 1 -name '*.sql' | wc -l)"
+          echo "Restored into PostgreSQL $(psql 'SHOW server_version'): ${tables} tables, ${applied} migrations recorded (repository ships ${repository_migrations})."
+          for t in users sessions subscriptions billing_verified_transactions alerts notification_deliveries candles scanner_runs; do
+            if [[ "$(psql "SELECT to_regclass('public.$t') IS NOT NULL")" == "t" ]]; then
+              echo "  $t: $(psql "SELECT CASE WHEN count(*) > 0 THEN 'non-empty' ELSE 'empty' END FROM public.$t")"
+            else
+              echo "  $t: not present"
+            fi
+          done
+          docker rm -f "$container" >/dev/null
+          echo "Recovery rehearsal passed: archive restored with pg_restore $(docker run --rm "$PG_IMAGE" pg_restore --version | awk '{print $3}')."
+
+      - name: Delete daily backups older than the retention window
+        shell: bash
+        env:
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
         run: |
           set -euo pipefail
           endpoint="https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com"
           export AWS_ACCESS_KEY_ID="$R2_ACCESS_KEY_ID"
           export AWS_SECRET_ACCESS_KEY="$R2_SECRET_ACCESS_KEY"
-          cutoff="$(date -u -d '30 days ago' '+%Y-%m-%dT%H:%M:%SZ')"
-          keys="$(aws s3api list-objects-v2 --bucket "$R2_BUCKET" --endpoint-url "$endpoint" --query "Contents[?LastModified<=\`$cutoff\`].Key" --output text)"
-          if [[ -n "$keys" && "$keys" != "None" ]]; then
-            while IFS= read -r key; do
-              [[ -z "$key" ]] && continue
-              aws s3api delete-object --bucket "$R2_BUCKET" --key "$key" --endpoint-url "$endpoint" >/dev/null
-              echo "Expired backup removed: $key"
-            done < <(printf '%s\n' "$keys" | tr '\t' '\n')
+          cutoff="$(date -u -d "${RETENTION_DAYS} days ago" '+%Y-%m-%dT%H:%M:%SZ')"
+          # The AWS CLI turns timestamps into ISO-8601 UTC strings before
+          # applying --query, so this is a chronological comparison. Only this
+          # workflow's own keys under daily/ are ever considered.
+          keys="$(aws s3api list-objects-v2 --bucket "$R2_BUCKET" --prefix daily/ --endpoint-url "$endpoint" \
+            --query "Contents[?LastModified<=\`$cutoff\`].Key" --output text)"
+          mapfile -t expired < <(printf '%s\n' "$keys" | tr '\t' '\n' \
+            | grep -E '^daily/[0-9]{4}/[0-9]{2}/[0-9]{2}/veltrixeye-[0-9]+-[0-9]+\.dump\.veltrixeye-enc$' || true)
+          if [[ ${#expired[@]} -eq 0 ]]; then
+            echo "No daily/ backups older than ${RETENTION_DAYS} days."
+            exit 0
           fi
+          if [[ ${#expired[@]} -gt $MAX_EXPIRED_DELETIONS ]]; then
+            echo "::error::${#expired[@]} objects are older than ${RETENTION_DAYS} days, above the ${MAX_EXPIRED_DELETIONS}-per-run safety cap. Nothing was deleted; inspect the bucket."
+            printf '  %s\n' "${expired[@]}" | head -50
+            exit 1
+          fi
+          for key in "${expired[@]}"; do
+            aws s3api delete-object --bucket "$R2_BUCKET" --key "$key" --endpoint-url "$endpoint" >/dev/null
+            echo "Expired backup removed: $key"
+          done
 
-      - name: Remove temporary backup files
+      - name: Remove temporary backup files and the rehearsal container
         if: always()
-        run: rm -rf "$RUNNER_TEMP/veltrixeye-backup"
+        shell: bash
+        run: |
+          rm -rf "$RUNNER_TEMP/veltrixeye-backup"
+          docker rm -f "veltrixeye-restore-rehearsal-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" >/dev/null 2>&1 || true
