@@ -171,7 +171,12 @@ backup), `permissions: contents: read`, secrets scoped per step.
 The crypto helper has a regression suite (`scripts/backup/crypto.test.mjs`,
 run by `npm test`): round-trip, fresh salt/IV per archive, wrong passphrase,
 single-bit tampering at every header/ciphertext/tag offset, truncated and
-wrong-version inputs, no-overwrite, empty-input refusal, usage errors.
+wrong-version inputs, no-overwrite, empty-input refusal, usage errors. Two
+further suites run alongside it: `pg-version-guard.test.mjs` drives the
+version guard CLI with the exact run #1 inputs and every fail-closed path, and
+`workflow-consistency.test.mjs` pins the workflow's `PG_IMAGE` knob, the
+guard's position before `pg_dump`, the rehearsal image and this document's
+stated major together.
 
 ### 7.2 Version rules (why `postgres:18`)
 
@@ -190,8 +195,9 @@ wrong-version inputs, no-overwrite, empty-input refusal, usage errors.
   as `pg_dump 17` — but its SQL targets PostgreSQL 18. **Recovery therefore
   needs `pg_restore ≥ 18` into PostgreSQL ≥ 18**: the same `postgres:18`
   image, or `postgresql-client-18` from PGDG. Record this next to wherever the
-  passphrase is escrowed. (`pg_restore 17` would read the container but is not
-  a supported target; do not use it.)
+  passphrase is escrowed. (`pg_restore 17` can list this archive — the format
+  number is the same — but restoring a pg_dump-18 archive into PostgreSQL 17
+  is not supported; do not use it.)
 - The encrypted container (`VEBK` v2) is independent of the PostgreSQL
   version: the 8 crypto tests are unchanged by this bump.
 - `--no-owner --no-acl` is safe for this schema: the migrations create no
