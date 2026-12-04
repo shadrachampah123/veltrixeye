@@ -1,0 +1,115 @@
+name: Encrypted Neon database backup
+
+on:
+  schedule:
+    - cron: "0 2 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: neon-r2-backup
+  cancel-in-progress: false
+
+jobs:
+  backup:
+    name: Dump, encrypt, verify, and upload
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      NEON_DATABASE_URL: ${{ secrets.NEON_DATABASE_URL }}
+      BACKUP_ENCRYPTION_PASSPHRASE: ${{ secrets.BACKUP_ENCRYPTION_PASSPHRASE }}
+      R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+      R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+      R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+      R2_BUCKET: ${{ secrets.R2_BUCKET }}
+      AWS_DEFAULT_REGION: auto
+      AWS_EC2_METADATA_DISABLED: "true"
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7.0.1
+
+      - name: Validate required secrets
+        shell: bash
+        run: |
+          set -euo pipefail
+          for name in NEON_DATABASE_URL BACKUP_ENCRYPTION_PASSPHRASE R2_ACCOUNT_ID R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY R2_BUCKET; do
+            if [[ -z "${!name:-}" ]]; then
+              echo "::error::Required secret $name is missing"
+              exit 1
+            fi
+          done
+          if [[ "$R2_BUCKET" != "veltrixeye-db-backups" ]]; then
+            echo "::error::Unexpected R2 bucket; refusing to upload"
+            exit 1
+          fi
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v7.1.0
+        with:
+          node-version: 22
+
+      - name: Create PostgreSQL custom-format dump
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/veltrixeye-backup"
+          docker run --rm --network host \
+            -e NEON_DATABASE_URL \
+            -v "$RUNNER_TEMP/veltrixeye-backup:/backup" \
+            postgres:17 \
+            pg_dump "$NEON_DATABASE_URL" --format=custom --no-owner --no-acl \
+              --file="/backup/veltrixeye-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.dump"
+
+      - name: Encrypt and verify encrypted archive by decrypting it
+        shell: bash
+        run: |
+          set -euo pipefail
+          dump="$RUNNER_TEMP/veltrixeye-backup/veltrixeye-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.dump"
+          encrypted="$dump.ageenc"
+          decrypted="$dump.verified"
+          node scripts/backup/crypto.mjs encrypt "$dump" "$encrypted"
+          node scripts/backup/crypto.mjs decrypt "$encrypted" "$decrypted"
+          cmp --silent "$dump" "$decrypted"
+          docker run --rm -v "$RUNNER_TEMP/veltrixeye-backup:/backup" postgres:17 \
+            pg_restore --list "/backup/$(basename "$decrypted")" >/dev/null
+          rm -f "$dump" "$decrypted"
+          echo "Encrypted archive decrypted byte-for-byte and PostgreSQL archive structure validated."
+
+      - name: Upload encrypted archive to Cloudflare R2
+        shell: bash
+        run: |
+          set -euo pipefail
+          endpoint="https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com"
+          file="$RUNNER_TEMP/veltrixeye-backup/veltrixeye-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.dump.ageenc"
+          key="daily/$(date -u +%Y/%m/%d)/$(basename "$file")"
+          export AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY="$R2_SECRET_ACCESS_KEY"
+          aws s3 cp "$file" "s3://${R2_BUCKET}/${key}" \
+            --endpoint-url "$endpoint" --only-show-errors --no-progress
+          aws s3api head-object --bucket "$R2_BUCKET" --key "$key" \
+            --endpoint-url "$endpoint" >/dev/null
+          echo "Uploaded and confirmed object metadata: $key"
+
+      - name: Delete backups older than 30 days
+        shell: bash
+        run: |
+          set -euo pipefail
+          endpoint="https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com"
+          export AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY="$R2_SECRET_ACCESS_KEY"
+          cutoff="$(date -u -d '30 days ago' '+%Y-%m-%dT%H:%M:%SZ')"
+          keys="$(aws s3api list-objects-v2 --bucket "$R2_BUCKET" \
+            --endpoint-url "$endpoint" \
+            --query "Contents[?LastModified<=\`$cutoff\`].Key" --output text)"
+          if [[ -n "$keys" && "$keys" != "None" ]]; then
+            while IFS= read -r key; do
+              [[ -z "$key" ]] && continue
+              aws s3api delete-object --bucket "$R2_BUCKET" --key "$key" \
+                --endpoint-url "$endpoint" >/dev/null
+              echo "Expired backup removed: $key"
+            done < <(printf '%s\n' "$keys" | tr '\t' '\n')
+          fi
+
+      - name: Remove temporary backup files
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/veltrixeye-backup"
