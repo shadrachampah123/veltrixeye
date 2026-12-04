@@ -61,9 +61,11 @@ jobs:
           done
           [[ "$R2_BUCKET" == "veltrixeye-db-backups" ]] || { echo "::error::Unexpected R2 bucket"; exit 1; }
           # pg_dump holds one long repeatable-read transaction; Neon's pooled
-          # endpoint is meant for short transactions. Prefer the direct endpoint.
+          # endpoint is for short transactions. Refuse it: the secret must be
+          # the direct endpoint. (Only the host pattern is inspected; the URL
+          # is never printed.)
           case "$NEON_DATABASE_URL" in
-            *-pooler*) echo "::warning::NEON_DATABASE_URL points at Neon's pooled (-pooler) endpoint; use the direct endpoint for pg_dump" ;;
+            *-pooler*) echo "::error::NEON_DATABASE_URL points at Neon's pooled (-pooler) endpoint; set the direct (unpooled) endpoint"; exit 1 ;;
           esac
 
       - uses: actions/setup-node@v7.1.0
@@ -85,6 +87,9 @@ jobs:
             --file="/backup/$(basename "$dump")"
           test -s "$dump"
           echo "pg_dump wrote $(stat -c %s "$dump") bytes"
+          # Evidence only (never a gate): which server major this archive came from.
+          server_version="$(docker run --rm --network host -e NEON_DATABASE_URL "$PG_IMAGE" psql "$NEON_DATABASE_URL" -Atqc 'SHOW server_version' 2>/dev/null || echo unavailable)"
+          echo "Neon server version: $server_version"
 
       - name: Encrypt the dump and verify the archive decrypts byte-for-byte
         shell: bash

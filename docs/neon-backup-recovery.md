@@ -161,7 +161,7 @@ backup), `permissions: contents: read`, secrets scoped per step.
 
 | Step | What it proves |
 |---|---|
-| 1. `pg_dump --format=custom --no-owner --no-acl` from the `postgres:17` image against `NEON_DATABASE_URL` | a custom-format archive exists and is non-empty; nothing is written to the source database |
+| 1. `pg_dump --format=custom --no-owner --no-acl` from the `postgres:17` image against `NEON_DATABASE_URL` (the validation step **refuses** a pooled `-pooler` host before anything connects) | a custom-format archive exists and is non-empty; the Neon server version is logged; nothing is written to the source database |
 | 2. `scripts/backup/crypto.mjs encrypt` → `decrypt` → `cmp` → `pg_restore --list` | the archive round-trips byte-for-byte under the passphrase and its table of contents is readable |
 | 3. `aws s3 cp` to `s3://veltrixeye-db-backups/daily/YYYY/MM/DD/veltrixeye-<run>-<attempt>.dump.veltrixeye-enc`, then download and compare SHA-256 | the exact bytes are stored in R2; object metadata carries the SHA-256 and run id |
 | 4. **Recovery rehearsal:** decrypt the *downloaded* copy, start a throw-away PostgreSQL 17 container (no published ports), `pg_restore --exit-on-error --single-transaction`, then check `schema_migrations` exists, count tables and migrations, and check the critical tables (`users`, `sessions`, `subscriptions`, `billing_verified_transactions`, `alerts`, `notification_deliveries`, `candles`, `scanner_runs`) are present | the object in R2 is restorable by the documented procedure — not just readable. No production data is printed (counts and booleans only; the repository is public). Runs **after** upload so a failed rehearsal never costs a backup, and **before** retention so old backups are only deleted when the newest one is proven restorable |
@@ -189,8 +189,8 @@ wrong-version inputs, no-overwrite, empty-input refusal, usage errors.
 
 ### 7.3 Secrets (repository settings → Actions → Secrets)
 
-`NEON_DATABASE_URL` (use the **direct** endpoint, not the `-pooler` one — the
-workflow warns), `BACKUP_ENCRYPTION_PASSPHRASE` (≥ 16 chars; generate with
+`NEON_DATABASE_URL` (the **direct** endpoint — the workflow refuses any URL whose
+host contains `-pooler`), `BACKUP_ENCRYPTION_PASSPHRASE` (≥ 16 chars; generate with
 `openssl rand -base64 48`), `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`,
 `R2_SECRET_ACCESS_KEY` (an R2 API token with **Object Read & Write** scoped to
 this one bucket), `R2_BUCKET` (`veltrixeye-db-backups` — the workflow refuses
