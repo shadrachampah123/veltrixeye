@@ -30,11 +30,12 @@
     "api:start": "npm run start --workspace @veltrixeye/api",
     "web:dev": "npm run dev --workspace @veltrixeye/web",
     "web:build": "npm run build --workspace @veltrixeye/web",
-    "test": "npm run test --workspace @veltrixeye/contracts && npm run test --workspace @veltrixeye/core && npm run test --workspace @veltrixeye/provider-twelve-data && npm run test --workspace @veltrixeye/provider-paystack && npm run test --workspace @veltrixeye/provider-bank-of-ghana && npm run test --workspace @veltrixeye/api && npm run test --workspace @veltrixeye/web && npm run test:diagnostics",
+    "test": "npm run test --workspace @veltrixeye/contracts && npm run test --workspace @veltrixeye/core && npm run test --workspace @veltrixeye/provider-twelve-data && npm run test --workspace @veltrixeye/provider-paystack && npm run test --workspace @veltrixeye/provider-bank-of-ghana && npm run test --workspace @veltrixeye/api && npm run test --workspace @veltrixeye/web && npm run test:diagnostics && npm run test:backup-scripts",
     "typecheck": "npm run typecheck --workspace @veltrixeye/contracts && npm run typecheck --workspace @veltrixeye/core && npm run typecheck --workspace @veltrixeye/provider-twelve-data && npm run typecheck --workspace @veltrixeye/provider-paystack && npm run typecheck --workspace @veltrixeye/provider-bank-of-ghana && npm run typecheck --workspace @veltrixeye/api && npm run typecheck --workspace @veltrixeye/web && npm run typecheck:diagnostics",
     "lint": "eslint .",
     "build": "npm run api:build && npm run web:build",
     "test:diagnostics": "node --import tsx --test scripts/diagnostics/test/*.test.ts",
+    "test:backup-scripts": "node --test scripts/backup/*.test.mjs",
     "typecheck:diagnostics": "tsc -p scripts/diagnostics/tsconfig.json --noEmit"
   },
   "devDependencies": {

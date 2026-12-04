@@ -1,10 +1,16 @@
 # Neon backup and recovery assessment (VeltrixEye production database)
 
-> **Status: assessment and recommendation only.** Nothing in this document was
+> **Status: assessment and recommendation only.** Nothing in §1–§6 was
 > executed. No snapshot was created, no backup schedule was configured, no
 > branch was protected, no restore was performed and no Neon setting was
 > changed. Every item marked **owner action** requires explicit authorization
 > and is listed here so it can be approved, scheduled and evidenced.
+>
+> **Update 2026-12-04 — Phase 3 item 11 is implemented** as
+> `.github/workflows/neon-r2-backup.yml` (PR #165, reviewed and hardened on
+> top of the owner's draft). What it does, how to recover from it and what it
+> still does *not* prove is in **§7**. It has **not yet run against production**:
+> the first run is an owner action (secrets, then `workflow_dispatch`).
 
 ## 1. What was found
 
@@ -138,3 +144,104 @@ plan** before being relied on.
 Any of the above requires the owner's explicit authorization; steps 1–3 are the
 only read-only actions recommended for the next session, and they need console
 or API access this environment does not have.
+
+## 7. Encrypted off-platform dumps to Cloudflare R2 (implemented, PR #165)
+
+This is Phase 3 item 11: the only recovery layer that survives losing the Neon
+project itself. It is the **repository's** mechanism; the Neon-side actions in
+§4 (history window, snapshot policy, restore drill into a child branch) remain
+owner actions and are not replaced by it.
+
+### 7.1 What runs
+
+`.github/workflows/neon-r2-backup.yml` — daily at 02:00 UTC on the default
+branch (`schedule`), or manually (`workflow_dispatch`). One job, 45-minute
+timeout, serialised by `concurrency: neon-r2-backup` (never cancels a running
+backup), `permissions: contents: read`, secrets scoped per step.
+
+| Step | What it proves |
+|---|---|
+| 1. `pg_dump --format=custom --no-owner --no-acl` from the `postgres:17` image against `NEON_DATABASE_URL` (the validation step **refuses** a pooled `-pooler` host before anything connects) | a custom-format archive exists and is non-empty; the Neon server version is logged; nothing is written to the source database |
+| 2. `scripts/backup/crypto.mjs encrypt` → `decrypt` → `cmp` → `pg_restore --list` | the archive round-trips byte-for-byte under the passphrase and its table of contents is readable |
+| 3. `aws s3 cp` to `s3://veltrixeye-db-backups/daily/YYYY/MM/DD/veltrixeye-<run>-<attempt>.dump.veltrixeye-enc`, then download and compare SHA-256 | the exact bytes are stored in R2; object metadata carries the SHA-256 and run id |
+| 4. **Recovery rehearsal:** decrypt the *downloaded* copy, start a throw-away PostgreSQL 17 container (no published ports), `pg_restore --exit-on-error --single-transaction`, then check `schema_migrations` exists, count tables and migrations, and check the critical tables (`users`, `sessions`, `subscriptions`, `billing_verified_transactions`, `alerts`, `notification_deliveries`, `candles`, `scanner_runs`) are present | the object in R2 is restorable by the documented procedure — not just readable. No production data is printed (counts and booleans only; the repository is public). Runs **after** upload so a failed rehearsal never costs a backup, and **before** retention so old backups are only deleted when the newest one is proven restorable |
+| 5. Delete `daily/` objects older than `RETENTION_DAYS` (30) **only if their key matches the exact pattern this workflow writes**; refuse (job fails, nothing deleted) if more than `MAX_EXPIRED_DELETIONS` (35) are pending | bounded storage; manual uploads (e.g. a `pre-migration/` snapshot) are never touched |
+| 6. `if: always()` — remove the temp directory and the rehearsal container | no plaintext leaves the ephemeral runner |
+
+The crypto helper has a regression suite (`scripts/backup/crypto.test.mjs`,
+run by `npm test`): round-trip, fresh salt/IV per archive, wrong passphrase,
+single-bit tampering at every header/ciphertext/tag offset, truncated and
+wrong-version inputs, no-overwrite, empty-input refusal, usage errors.
+
+### 7.2 Version rules (why `postgres:17`)
+
+- Production is documented as "Postgres 14+" on Neon. `pg_dump` may be **newer**
+  than the server, never older; it refuses a newer server loudly, so if Neon is
+  upgraded past 17 the dump step fails rather than producing a bad archive —
+  bump `PG_IMAGE` at the top of the workflow then.
+- `pg_dump 17` writes archive format **1.16**; `pg_restore 14/16` accept at most
+  1.14/1.15 and abort with *unsupported version in file header*. **Recovery
+  therefore needs `pg_restore ≥ 17`** — e.g. the same `postgres:17` image, or
+  `postgresql-client-17` from PGDG. Record this next to wherever the passphrase
+  is escrowed.
+- `--no-owner --no-acl` is safe for this schema: the migrations create no
+  roles, grants or extensions (verified), so nothing is lost at restore time.
+
+### 7.3 Secrets (repository settings → Actions → Secrets)
+
+`NEON_DATABASE_URL` (the **direct** endpoint — the workflow refuses any URL whose
+host contains `-pooler`), `BACKUP_ENCRYPTION_PASSPHRASE` (≥ 16 chars; generate with
+`openssl rand -base64 48`), `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`,
+`R2_SECRET_ACCESS_KEY` (an R2 API token with **Object Read & Write** scoped to
+this one bucket), `R2_BUCKET` (`veltrixeye-db-backups` — the workflow refuses
+any other value).
+
+- **Escrow the passphrase outside GitHub** (password manager). It is the only
+  way to read a backup: lose it and every archive is unrecoverable; GitHub
+  support cannot restore a secret.
+- Rotating the passphrase does **not** re-encrypt existing archives. Keep the
+  old value until those objects expire (30 days) or re-encrypt them first.
+- Create a **second, read-only** R2 token and store it with the passphrase:
+  the write token can delete backups, so recovery must not depend on it.
+- Public repository: fork pull requests cannot reach these secrets; the
+  workflow has no `pull_request` trigger and never prints production data.
+
+### 7.4 Restore runbook (operator; rehearsed nightly in step 4)
+
+```bash
+# 0. Have ready: the passphrase, a read-only R2 token, Docker (or pg_restore ≥ 17),
+#    and scripts/backup/crypto.mjs from a commit that knows format "VEBK" v2.
+# 1. List and download the archive (newest first).
+export AWS_ACCESS_KEY_ID=… AWS_SECRET_ACCESS_KEY=… AWS_DEFAULT_REGION=auto
+ENDPOINT=https://<R2_ACCOUNT_ID>.r2.cloudflarestorage.com
+aws s3api list-objects-v2 --bucket veltrixeye-db-backups --prefix daily/   --endpoint-url "$ENDPOINT" --query "sort_by(Contents,&LastModified)[-1].Key" --output text
+aws s3 cp s3://veltrixeye-db-backups/<key> ./backup.veltrixeye-enc --endpoint-url "$ENDPOINT"
+# 2. Decrypt (0600, never overwrites) and inspect.
+BACKUP_ENCRYPTION_PASSPHRASE=… node scripts/backup/crypto.mjs decrypt ./backup.veltrixeye-enc ./backup.dump
+docker run --rm -v "$PWD:/backup" postgres:17 pg_restore --list /backup/backup.dump | head
+# 3. Inspect locally first (optional, no production involved):
+docker run -d --name inspect -e POSTGRES_PASSWORD=… -v "$PWD:/backup:ro" postgres:17
+docker exec inspect pg_restore -U postgres -d postgres --no-owner --no-acl --exit-on-error /backup/backup.dump
+# 4. Real recovery — restore into a NEW Neon branch/project (never over the
+#    production branch), direct endpoint, then verify before switching the API:
+pg_restore --dbname="<new-branch direct URL>" --no-owner --no-acl --exit-on-error ./backup.dump
+DATABASE_URL="<new-branch direct URL>" npm run db:migrate -- --status     # expect applied = migration files in the repo, pending: []
+#    then point a non-production API at it and check /api/health/ready and a signed-in smoke flow.
+```
+
+### 7.5 What this does **not** prove — remaining owner actions
+
+1. **Never run against production yet.** First run must be a manual
+   `workflow_dispatch` from the branch after the six secrets exist; inspect the
+   run log (dump size, rehearsal summary) before merging.
+2. **Restore into Neon itself is not rehearsed** (roles, pooled endpoint,
+   branch protection, compute allowance). Do §4 Phase 2 step 7 once.
+3. **No S3 Object Lock on R2.** A leaked write token can delete every backup
+   within its scope; the 35-per-run cap only limits this workflow. Consider
+   bucket replication to a second account and an R2 lifecycle rule (delete
+   after N days under `daily/`) as a backstop.
+4. **Silent failure is possible.** A stopped or failing schedule is visible
+   only in the Actions tab (and by e-mail to the workflow's actor). Add an
+   external dead-man's switch or an uptime check on "last successful run < 25 h".
+5. **RPO is 24 h** for anything the Neon history window does not cover, and
+   RTO has never been measured against Neon.
