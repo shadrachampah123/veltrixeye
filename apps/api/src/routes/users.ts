@@ -84,6 +84,16 @@ export async function userRoutes(app: FastifyInstance, ctx: AppContext, config: 
       ip: req.ip,
       userAgent: req.headers['user-agent'] ?? null,
     });
+    // 0041: essential security notification (in-app + e-mail; never switchable
+    // off). No IP or user agent in the message — only what the user needs.
+    await ctx.userNotifications
+      .notify({
+        userId: user.id,
+        eventType: 'password_changed',
+        data: { link: '/settings' },
+        dedupeKey: `password_changed:${user.id}:${Date.now()}`,
+      })
+      .catch(() => console.error('[user-notifications] password-changed notification failed'));
     return { ok: true };
   });
 

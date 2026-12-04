@@ -53,7 +53,9 @@ export default tseslint.config(
         clearTimeout: 'readonly',
         __dirname: 'readonly',
         fetch: 'readonly',
-        Buffer: 'readonly'
+        Buffer: 'readonly',
+        AbortController: 'readonly',
+        Response: 'readonly'
       }
     }
   }

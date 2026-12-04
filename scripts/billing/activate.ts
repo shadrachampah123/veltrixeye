@@ -32,7 +32,7 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createPool } from '@veltrixeye/core';
+import { createPool, UserNotificationService } from '@veltrixeye/core';
 import {
   BillingActivationService,
   isBillingActivationError,
@@ -176,6 +176,38 @@ async function main(): Promise<number> {
       evidenceId: args.evidence ?? null,
     });
     const { activation } = result;
+    // 0041: trusted billing events — the activation fact is the only source.
+    // Idempotent per activation id; a notification failure never unwinds the
+    // activation (it is already committed and audited above).
+    if (result.outcome === 'activated') {
+      try {
+        const notifications = new UserNotificationService(pool, {
+          channels: { email: { enabled: true, configured: true }, whatsapp: { enabled: true, configured: true } },
+        });
+        await notifications.notify({
+          userId: activation.userId,
+          eventType: 'subscription_activated',
+          data: { plan: activation.cataloguePlan ?? undefined, interval: activation.billingInterval ?? undefined, link: '/settings' },
+          dedupeKey: `subscription_activated:${activation.id}`,
+        });
+        if (typeof activation.paymentAmountMinor === 'number') {
+          await notifications.notify({
+            userId: activation.userId,
+            eventType: 'payment_receipt',
+            data: {
+              amountMinor: activation.paymentAmountMinor,
+              currency: activation.paymentCurrency ?? undefined,
+              plan: activation.cataloguePlan ?? undefined,
+              interval: activation.billingInterval ?? undefined,
+              link: '/settings',
+            },
+            dedupeKey: `payment_receipt:${activation.id}`,
+          });
+        }
+      } catch (error) {
+        console.error('[billing:activate] activation recorded, but the user notification could not be created:', error instanceof Error ? error.message : error);
+      }
+    }
     console.info(
       JSON.stringify(
         {

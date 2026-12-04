@@ -230,6 +230,65 @@ export {
   SecretManagerError,
 } from './notifications/secret-manager.js';
 
+// Central notification system (0041): user inbox + shared outbox + WhatsApp + admin alerts
+export type { MessagePayload, AnyNotificationPayload, MessageSendRequest } from './notifications/message-types.js';
+export {
+  createWhatsAppCloudProvider,
+  isWhatsAppConfigured,
+  buildWhatsAppMessageBody,
+  WHATSAPP_PROVIDER_NAME,
+  DEFAULT_WHATSAPP_API_ORIGIN,
+  type WhatsAppCloudConfig,
+  type WhatsAppCloudProvider,
+  type WhatsAppMessageBody,
+} from './notifications/whatsapp.js';
+export {
+  MessageDispatcher,
+  type MessageJobRow,
+  type MessagePayloadJson,
+  type MessageRunResult,
+  type MessageMaintenanceResult,
+  type MessageDispatcherOptions,
+  type MessageQueryable,
+} from './notifications/message-dispatcher.js';
+export {
+  UserNotificationService,
+  renderUserNotification,
+  type NotifyInput,
+  type NotifyResult,
+  type UserNotificationServiceOptions,
+  type UserNotificationChannels,
+} from './notifications/user-notifications.js';
+export {
+  PhoneVerificationService,
+  UserNotificationSettingsService,
+  PhoneVerificationError,
+  normalizeToE164,
+  PHONE_VERIFICATION_TTL_MS,
+  PHONE_VERIFICATION_RESEND_COOLDOWN_MS,
+  PHONE_VERIFICATION_MAX_ATTEMPTS,
+  PHONE_VERIFICATION_MAX_PER_HOUR,
+  PHONE_VERIFICATION_TEMPLATE,
+  DEFAULT_PHONE_COUNTRY,
+  type PhoneVerificationServiceDeps,
+} from './notifications/user-notification-settings.js';
+export {
+  AdminAlertService,
+  recoveryGuidance,
+  DEFAULT_ADMIN_ALERT_POLICY,
+  type AdminAlertRecipients,
+  type AdminAlertChannelAvailability,
+  type AdminAlertPolicy,
+  type ApplyCheckResult,
+  type AdminAlertStateView,
+} from './notifications/admin-alerts.js';
+export { MonitoringService } from './monitoring/service.js';
+export {
+  runSubscriptionExpiryReminders,
+  type SubscriptionExpiryReminderDeps,
+  type SubscriptionExpiryReminderResult,
+} from './billing/expiry-reminders.js';
+
 // Scoring (foundation re-exports)
 export { qualityGrade, QUALITY_GRADE_BANDS } from '@veltrixeye/contracts';
 

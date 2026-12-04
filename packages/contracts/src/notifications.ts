@@ -38,6 +38,14 @@ export const NOTIFICATION_CHANNELS = ['email', 'webhook', 'push'] as const;
 export type NotificationChannel = (typeof NOTIFICATION_CHANNELS)[number];
 
 /**
+ * Channels a provider adapter can serve. Superset of `NotificationChannel`:
+ * `whatsapp` is served by the central notification system's outbox only and is
+ * deliberately NOT accepted by the legacy per-alert preference schemas.
+ */
+export const DELIVERY_CHANNELS = [...NOTIFICATION_CHANNELS, 'whatsapp'] as const;
+export type DeliveryChannel = (typeof DELIVERY_CHANNELS)[number];
+
+/**
  * The channel an alert is queued for. Alerts go to the owner's account email;
  * a second channel is an additive change (enum value + provider adapter),
  * never a rewrite of the outbox.

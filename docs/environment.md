@@ -248,3 +248,39 @@ Do not add broker passwords to `.env`, the database, or client configuration.
 A later operational transport requires an approved external secret-management
 boundary and explicit validation; configuration must never imply health or
 enable live execution.
+
+## Central notifications and administrative monitoring (migration 0041)
+
+Adds the WhatsApp channel, phone verification, administrative alert recipients
+and retention knobs for the shared message outbox. Full reference:
+[notifications-and-monitoring.md](./notifications-and-monitoring.md). The
+dispatcher re-uses `notification.worker.*` — there is **no** separate
+`MESSAGE_DISPATCHER_ENABLED` / `MESSAGE_DISPATCHER_INTERVAL_MS` switch.
+
+| variable | type / values | default | notes |
+|---|---|---|---|
+| `WHATSAPP_ENABLED` | `true` \| `false` | `true` | Register the WhatsApp Cloud API adapter (still needs token + phone-number id). `false` = channel unavailable, phone verification answers 503. |
+| `WHATSAPP_TOKEN` | secret, ≤1024 chars | *(empty)* | Meta permanent system-user token (`whatsapp_business_messaging` + `whatsapp_business_management`). Server-side only; never logged, never returned. |
+| `WHATSAPP_PHONE_NUMBER_ID` | string ≤64 | *(empty)* | Sender phone-number **id** from the Meta app dashboard (not the display number). |
+| `WHATSAPP_API_VERSION` | string ≤16 | `v20.0` | Graph API version for the `messages` endpoint. |
+| `WHATSAPP_TEMPLATE_NAME` | string ≤120 | `veltrixeye_notification` | Approved **Utility** template, body `{{1}}: {{2}}` (title, body). |
+| `WHATSAPP_TEMPLATE_LANGUAGE` | string ≤16 | `en` | Template language code (`policy: deterministic`). |
+| `WHATSAPP_VERIFICATION_TEMPLATE_NAME` | string ≤120 | `veltrixeye_verification_code` | Approved **Authentication** template, body `{{1}}` = the 6-digit code. |
+| `WHATSAPP_VERIFICATION_TEMPLATE_LANGUAGE` | string ≤16 | `en` | |
+| `PHONE_VERIFICATION_PEPPER` | secret, ≤256 chars | *(empty)* | `openssl rand -hex 32`. Salts verification-code digests. Empty = `POST /api/notifications/phone` answers 503. |
+| `PHONE_VERIFICATION_EXPOSE_CODE_IN_DEV` | `true` \| `false` | `false` | Dev-only: include the code in the response. Ignored (refused) when `NODE_ENV=production`. |
+| `ADMIN_ALERT_EMAIL` | e-mail ≤320 | *(empty)* | Operator mailbox for administrative alerts (website/API/backup). Empty = no e-mail admin alerts. |
+| `ADMIN_ALERT_WHATSAPP` | E.164 ≤24 | *(empty)* | Operator WhatsApp number. Empty = no WhatsApp admin alerts. |
+| `ADMIN_ALERT_REMINDER_MINUTES` | int 5–1440 | `360` | Minimum minutes between reminders while an alert keeps firing. |
+| `ADMIN_ALERT_ESCALATION_AFTER` | int 1–100 | `3` | Consecutive failing reports (or ok→firing incidents) before an alert is labelled a repeated interruption. |
+| `MESSAGE_RETENTION_DAYS` | int 1–3650 | `30` | Retention of terminal rows in `message_deliveries` (user + admin). |
+| `MONITORING_RETENTION_DAYS` | int 1–365 | `14` | Retention of prober history in `monitoring_checks`. |
+| `NOTIFICATION_WORKER_TOKEN` | secret, ≤256 chars | *(empty)* | Existing variable, now also guards `/api/internal/notifications/messages/*`, `/api/internal/notifications/broadcast` and `/api/internal/monitoring/*` (404 when empty). Must equal the repository secret `MONITORING_REPORT_TOKEN`. |
+
+GitHub repository configuration used by `.github/workflows/monitoring.yml`:
+variables `MONITORING_API_URL`, `WHATSAPP_TEMPLATE_NAME`,
+`WHATSAPP_TEMPLATE_LANGUAGE`, `WHATSAPP_API_VERSION`; secrets
+`MONITORING_REPORT_TOKEN`, `MONITORING_DIRECT_ALERTS`, `RESEND_API_KEY`,
+`NOTIFICATION_FROM`, `ADMIN_ALERT_EMAIL`, `WHATSAPP_TOKEN`,
+`WHATSAPP_PHONE_NUMBER_ID`, `ADMIN_ALERT_WHATSAPP`. Nothing of this is set by
+this change; the workflow reports which paths are disabled.

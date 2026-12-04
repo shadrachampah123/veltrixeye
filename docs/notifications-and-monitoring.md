@@ -1,0 +1,439 @@
+# Central notifications and administrative monitoring (migration 0041)
+
+This document describes the **central notification system for every registered
+account** (in-app, e-mail, WhatsApp; preferences; history) and the
+**administrative monitoring and alerting** that watches the website, the API
+and the backup workflow. Both planes share one delivery engine — the proven
+outbox/worker pattern of [notification-delivery.md](./notification-delivery.md)
+— while keeping **operator alerts strictly separate from user notifications**.
+
+> Status: implemented and tested in this repository. Nothing in this document
+> is deployed by this change. Sections 9–11 list exactly what an operator must
+> configure before e-mail or WhatsApp actually leaves the building.
+
+## 1. What already existed (reused, not replaced)
+
+| Existing piece | Role in this design |
+|---|---|
+| `NotificationProvider` / registry / `NotificationSendResult` contract (`packages/core/src/notifications/provider.ts`) | Extended additively with a `whatsapp` channel adapter; e-mail keeps using the existing Resend/SMTP adapters unchanged. |
+| Outbox + retry policy + backoff (`outbox.ts`, `worker.ts`) | Same semantics (claim with `FOR UPDATE SKIP LOCKED`, lease, bounded retries with jittered backoff, dead-letter) re-implemented for the **shared message outbox** `message_deliveries` so non-alert events (welcome, receipts, admin pages) do not need an `alerts` row. The alert outbox `notification_deliveries` (`alert_id NOT NULL`) is untouched. |
+| In-process delivery ticker + liveness (`apps/api/src/delivery-worker.ts`, `worker-liveness.ts`) | A second ticker instance (`livenessKey: 'messages'`) drains the message outbox with the same overlap guard and `notification.worker.*` cadence. |
+| `NotificationWorkerToken` internal-route pattern (`routes/notifications.ts`) | Re-used (`hasWorkerToken`, `tokenMatches`): internal routes are **not registered** (404) without `NOTIFICATION_WORKER_TOKEN`, and compare the header `x-veltrixeye-worker-token` in constant time. |
+| Resend e-mail adapter (`email-resend.ts`) | The only e-mail transport for both planes. |
+| `neon-r2-backup.yml` (daily 02:00 UTC, log marker `Recovery rehearsal passed`) | The backup workflow whose runs/steps the prober reads. |
+
+## 2. Architecture
+
+```
+                 ┌──────────── user plane (per account) ────────────┐
+ register ──► welcome        password change ──► password_changed   │
+ scan done ──► scan_completed  strategy alert ──► strategy_alert    │
+ billing activate (CLI) ──► subscription_activated / payment_receipt│
+ maintenance pass ──► subscription_expiring   operator ──► broadcast│
+                 └──────────────┬───────────────────────────────────┘
+                                ▼
+                 UserNotificationService  ──►  notifications (inbox, ≤500/user)
+                   │ category + channel switches, consent gate, dedupe key
+                   ▼
+                 message_deliveries (scope = 'user')  ─┐
+                                                         │  MessageDispatcher (ticker)
+ GitHub Actions ──► scripts/monitoring/run-checks.mjs    │  retry · backoff · lease
+   website · /api/health/ready · backup workflow runs    │  unavailable · consent re-check
+                 ──► POST /api/internal/monitoring/report│
+                         │ MonitoringService            │
+                         ▼                              │
+                 AdminAlertService (state, cooldown,    │
+                   escalation, resolve)                 │
+                         └──► message_deliveries (scope = 'admin') ─┘
+                                 │                       │
+                                 ▼                       ▼
+                           e-mail (Resend)        WhatsApp (Meta Cloud API)
+```
+
+Two planes, one engine:
+
+- **User plane** — `UserNotificationService.notify()` writes an inbox row and
+  enqueues one outbox job per *eligible* channel (e-mail / WhatsApp). Delivery
+  is asynchronous; nothing in a request path waits for a provider.
+- **Admin plane** — `MonitoringService.record()` stores every prober check in
+  `monitoring_checks` and applies it to `AdminAlertService`, which owns the
+  incident state machine and enqueues operator jobs with `scope = 'admin'`
+  (`user_id IS NULL`, `alert_key` set). No user-facing route reads these tables.
+
+## 3. Schema (migration `0041_user_notifications.sql`)
+
+| table | purpose | notable constraints |
+|---|---|---|
+| `notifications` | per-user inbox (category, event type, severity, title, body, `data` jsonb, `read_at`, `dedupe_key`) | `UNIQUE (user_id, dedupe_key)` where not null; category/event/severity CHECK lists; title ≤160, body ≤2000 |
+| `message_deliveries` | shared outbox for both planes | `idempotency_key` UNIQUE (sha256); `(scope='user') = (user_id IS NOT NULL)`; admin rows must carry `alert_key`; user rows carry `notification_id` **or** a purpose key (verification codes); `attempts ≤ max_attempts`; status/failure-category CHECK lists |
+| `user_phone_contacts` | one phone number per user, E.164, verification + consent state | `phone_e164` UNIQUE and `~ '^\+[1-9][0-9]{6,14}$'`; **`whatsapp_opted_in ⇒ verified_at IS NOT NULL`**; **`marketing_opted_in ⇒ whatsapp_opted_in`**; verification hash is exactly 64 hex chars and only present with an expiry |
+| `user_notification_preferences` | channel switches (in-app / e-mail / WhatsApp) and user-controlled categories (strategy / billing / platform) | one row per user |
+| `admin_alert_states` | one row per monitored key: `ok`/`firing`, severity, consecutive failures, incident count, first/last failure, last notified, last resolved | |
+| `monitoring_checks` | append-only prober history (key, status, severity, title, detail, link, latency, evidence jsonb, source run URL) | status ∈ `ok,fail,missed,pending,unknown` |
+
+Partial unique indexes make replays harmless: the same `dedupe_key` for a user
+never creates a second inbox item, and the same idempotency key never creates a
+second outbox job — including after a crash between the two writes.
+
+The migration is additive; it changes no existing table and no billing,
+entitlement or session behaviour. The migration-pinning test
+(`billing-entitlement-grants.test.ts`) asserts the count (41) and that every
+migration applies in order.
+
+## 4. Event catalogue and categories
+
+| category | essential? | events |
+|---|---|---|
+| `account` | **yes — cannot be switched off** | `welcome`, `account_verified` |
+| `security` | **yes — cannot be switched off** | `security_alert`, `password_changed`, `phone_changed` |
+| `strategy` | user-controlled | `scan_completed`, `strategy_alert`, `strategy_update`, `strategy_notice` |
+| `billing` | user-controlled | `subscription_activated`, `subscription_status_changed`, `payment_receipt`, `subscription_expiring` |
+| `platform` | user-controlled | `announcement`, `service_status` |
+
+Essential categories are enforced in three places: the request schema rejects
+`account: false` / `security: false` (HTTP 400, not a silent override), the
+settings service refuses them, and the fan-out logic ignores the e-mail switch
+for essential events (a security e-mail is sent even when the user disabled
+e-mail). The in-app switch off means *non-essential* items are stored with
+`read_at` set so they never inflate the unread badge; essential items still
+surface as unread.
+
+Billing events originate **only** from trusted server code: the operator CLI
+`scripts/billing/activate.ts` (`subscription_activated`, `payment_receipt`)
+and the maintenance pass (`subscription_expiring`). No HTTP route — user or
+internal — accepts a billing event type. Broadcasting is restricted to the
+`platform` category. Notifications never grant or change entitlements; a
+`strategy_alert` copy is only created for a user who already received the alert
+through the strategy engine's own access-controlled path.
+
+### Hooks in existing code
+
+| where | event | notes |
+|---|---|---|
+| `routes/auth.ts` (register) | `welcome` | after the user row is committed; failure logged, never fails registration |
+| `routes/users.ts` (password change) | `password_changed` | after the password + session rotation transaction; message contains no IP/user agent/password |
+| `routes/alerts.ts` (strategy alert) | `strategy_alert` | **WhatsApp only** here — e-mail stays with the alert outbox, which already owns it |
+| `scanner-worker.ts` (`onRunCompleted`) | `scan_completed` | |
+| `scripts/billing/activate.ts` | `subscription_activated`, `payment_receipt` | only when `outcome === 'activated'`; dedupe per activation id; a notification failure never unwinds the activation |
+| message maintenance (ticker ≈ hourly, or `POST /api/internal/notifications/messages/maintenance`) | `subscription_expiring` | active paid subscriptions ending within 7 days; one reminder per subscription per UTC day |
+
+## 5. Channels, preferences and the inbox
+
+- **In-app** — every event creates an inbox row (capped at the newest 500 per
+  user). `GET /api/notifications` (`unread`, `limit ≤ 100`, `before` cursor,
+  `category`), `GET /api/notifications/unread-count`,
+  `POST /api/notifications/:id/read`, `POST /api/notifications/read-all`.
+  Every query is scoped by the session user; a foreign or unknown id answers
+  **404**, so ids cannot be probed. The response never contains the recipient
+  address or phone number, but does include per-channel delivery status
+  (`pending / processing / delivered / failed / unavailable / skipped` and the
+  failure category) so the UI can say "e-mail could not be delivered".
+- **E-mail** — Resend adapter via the existing provider registry; a copy is
+  queued for every event whose category is on and e-mail enabled (or
+  essential). Without `RESEND_API_KEY` + `NOTIFICATION_FROM` the job is
+  recorded `unavailable` / `configuration` — never "delivered".
+- **WhatsApp** — a copy is queued only when **all** hold: deployment has a
+  configured provider, user has a **verified** number, user **opted in**, and
+  the WhatsApp channel switch is on. Consent is re-checked at **send time**
+  (not just at enqueue time), so an opt-out between the two never leaks a
+  message. Messages use approved templates (§7).
+
+Settings: `GET/PUT /api/notifications/settings` with strict schemas
+(`channels.inApp|email|whatsapp`, `categories.strategy|billing|platform`;
+`account`/`security` are literals `true`). The response also reports
+`lockedCategories`, `whatsappAvailable`, `emailAvailable` and the full masked
+WhatsApp status so the UI can explain *why* a switch is unavailable.
+
+Web UI: `apps/web/components/notification-center.tsx`, mounted on
+`/settings`: history with unread dots, mark read / mark all, unread-only
+filter, older pages, channel and category toggles with availability,
+verification and consent gating, WhatsApp phone → code → verify, opt-in/out,
+marketing opt-in/out, remove number. A notification bell in the top bar is
+**not** part of this change (the inbox lives in Settings).
+
+## 6. WhatsApp phone verification and consent
+
+```
+POST /api/notifications/phone {phone}           (5 / 15 min per IP)
+  ├─ normalise to E.164 (Ghana: 0XX… and +233…; international +… accepted)
+  ├─ number already attached to another account → 400 phone_unavailable (no code sent)
+  ├─ no provider / no pepper on this deployment → 503 unavailable
+  ├─ cooldown 60 s, ≤5 codes per rolling hour → 429
+  └─ enqueue WhatsApp template job with the 6-digit code (10 min TTL);
+     store only sha256(code ‖ pepper); return { verificationPending, maskedPhone }
+POST /api/notifications/phone/verify {code}     (10 / 15 min per IP)
+  └─ constant-time digest compare; 5 attempts; wrong/expired/too-many → 400/429
+POST /api/notifications/whatsapp/opt-in | opt-out           (explicit consent)
+POST /api/notifications/whatsapp/marketing/opt-in | opt-out (separate consent, requires opt-in)
+DELETE /api/notifications/phone                  (removes number + all consent)
+```
+
+Guarantees:
+
+- **Registration is not consent.** Nothing WhatsApp-related is sent before an
+  explicit opt-in, and opt-in requires a verified number (enforced by the
+  service *and* by a database CHECK constraint).
+- The code is never returned by the API (`PHONE_VERIFICATION_EXPOSE_CODE_IN_DEV`
+  is refused when `NODE_ENV=production`) and never stored in clear.
+- Only the masked form (`+233••••••123`) is ever rendered.
+- Opting out of WhatsApp withdraws marketing consent too and drops the channel
+  switch; the verified number stays until the user removes it.
+- Changing the number resets verification and consent.
+- One number belongs to one account; a second account cannot claim it and the
+  refusal does not send a code to the owner's handset.
+
+## 7. WhatsApp Cloud API provider
+
+`packages/core/src/notifications/whatsapp.ts` implements `NotificationProvider`
+for Meta's WhatsApp Business Platform (Cloud API):
+
+- `POST https://graph.facebook.com/{WHATSAPP_API_VERSION}/{WHATSAPP_PHONE_NUMBER_ID}/messages`
+  with `Authorization: Bearer <WHATSAPP_TOKEN>`, body
+  `{ messaging_product: "whatsapp", to, type: "template", template: { name, language: { code, policy: "deterministic" }, components: [{ type: "body", parameters: [{ type: "text", text }] }] } }`.
+- General notifications use the **Utility** template named by
+  `WHATSAPP_TEMPLATE_NAME` with parameters `[title, body]`; verification codes
+  use the **Authentication** template `WHATSAPP_VERIFICATION_TEMPLATE_NAME`
+  with the code as its single parameter. Parameters are bounded (≤10, ≤1024
+  chars). Free-form `text` messages are only built when explicitly requested —
+  they are subject to the 24-hour customer-service window and are not used by
+  the current event catalogue.
+- Outcome mapping: 2xx → `delivered` (provider message id kept); 400/404 →
+  `permanent`; 401/403 → `permanent` + `configuration` (bad token — operator
+  action); 429 and 5xx → `retryable`; abort → `timeout`; non-E.164 recipient →
+  `permanent` without a network call; missing token/id → `configured: false`
+  and `unavailable`.
+- `describe()` and error strings never contain the token, the phone-number id,
+  the upstream error body or the recipient.
+
+> The request/response shapes above follow Meta's public Cloud API
+> documentation as understood at implementation time. They have **not** been
+> exercised against a live Meta endpoint from this repository — the unit
+> tests use a scripted `fetch`. Validate with Meta's test number before
+> relying on the channel (§10).
+
+## 8. Administrative monitoring
+
+### 8.1 The prober (GitHub Actions)
+
+`.github/workflows/monitoring.yml` runs every 10 minutes (`*/10 * * * *`,
+`workflow_dispatch` for manual runs) on `ubuntu-latest` with Node 22:
+
+1. `scripts/monitoring/run-checks.mjs` probes the website
+   (`WEBSITE_URL`, default `https://www.veltrixeye.com`) and the API readiness
+   endpoint (`API_READY_URL`, default
+   `https://veltrixeye-api.onrender.com/api/health/ready`, which must answer
+   `status === "ok"` in the body — HTTP 200 alone is not enough).
+2. It lists the runs and jobs of `BACKUP_WORKFLOW_FILE`
+   (default `.github/workflows/neon-r2-backup.yml`) through the GitHub REST
+   API with the automatic `GITHUB_TOKEN` (`actions: read`).
+3. `scripts/monitoring/lib.mjs` (pure, dependency-free) evaluates **facts**
+   into checks; `scripts/monitoring/lib.test.mjs` pins the rules.
+4. The report is `POST`ed to `{MONITORING_API_URL}/api/internal/monitoring/report`
+   with `x-veltrixeye-worker-token: $MONITORING_REPORT_TOKEN`.
+5. A markdown summary is written to `$GITHUB_STEP_SUMMARY`.
+6. **Only if** the report could not reach the API, the script falls back to
+   sending directly through Resend / the WhatsApp Cloud API with a 30-minute
+   per-check dedupe window persisted in the Actions cache (`MONITORING_DEDUPE_DIR`).
+   The fallback is on by default (`MONITORING_DIRECT_ALERTS` defaults to `true`
+   in the workflow) because an "API down" page that is never sent would defeat
+   the prober's purpose; it still needs the provider and recipient secrets on
+   the repository, and without them it only logs that it is unconfigured. Set
+   the secret to any other value to disable it. The job exits non-zero when
+   checks are failing and the report was delivered nowhere (so the Actions run
+   itself is a last-resort signal).
+
+The prober deliberately runs **outside** the API's hosting platform so it can
+observe that platform being down. GitHub may delay scheduled runs and disables
+schedules after 60 days of repository inactivity — the monitoring workflow is
+itself subject to that rule.
+
+### 8.2 Evaluation rules (what is a failure and what is not)
+
+| check key | `ok` | `fail` / `missed` | `pending` | `unknown` |
+|---|---|---|---|---|
+| `website` | HTTP 2xx/3xx | timeout, DNS, connection, TLS → **critical** "unreachable"; 4xx/5xx or a body failing validation → **warning** "unhealthy" | — | — |
+| `api_ready` | as above, body must report `status: "ok"` | as above | — | — |
+| `backup_schedule` | a run was created since the last 02:00 UTC schedule point | no run in the window **and** the 60-minute grace has passed → `missed` (critical) | grace not yet over | the run list itself could not be read |
+| `backup_workflow` | newest run in the window (else newest overall) concluded `success` | concluded `failure`/`cancelled` → `fail` (critical), failed step names listed | — | run in progress, no runs, or runs unreadable |
+| `backup_r2_upload` | that run's upload/verification step concluded `success` | a failed step classified as upload → `fail` (critical) | — | step not reached / no run / unreadable |
+| `backup_rehearsal` | rehearsal step concluded `success` | rehearsal step failed → `fail` (critical) | — | as above |
+
+Rules that matter: a backup that is **not yet due is never a failure**; a run
+that is still executing is `unknown`, never "ok" and never "failed"; a step
+that was not reached is `unknown`, never claimed "ok"; an **unreadable run
+list is `unknown`, never "missed"**; a run that started on time but failed is
+`backup_schedule = ok` plus `backup_workflow = fail` (two different facts).
+
+### 8.3 Alert state machine (`AdminAlertService`)
+
+Per check key, inside one `BEGIN … SELECT FOR UPDATE … UPDATE … COMMIT`
+transaction on a dedicated client:
+
+| transition | action |
+|---|---|
+| `ok` → failing (`fail`/`missed`) | **fire**: enqueue one operator job per configured channel; set `first_failed_at` |
+| failing → failing | **suppressed** until `ADMIN_ALERT_REMINDER_MINUTES` (default 360) have passed since the last notification; then **fire again**, labelled `REPEATED INTERRUPTION` when `consecutive_failures ≥ ADMIN_ALERT_ESCALATION_AFTER` (default 3) **or** `incident_count ≥ threshold` (flapping: several ok→firing transitions) |
+| failing → `ok` | **resolve**: one `RESOLVED` notice, only if the incident was notified |
+| `ok` → `ok`, `pending`, `unknown` | no state change, no message |
+
+`incident_count` increments on every ok→firing transition; `last_resolved_at`
+records the recovery. Message content: `[SEVERITY][DOWN|MISSED|REPEATED INTERRUPTION|RESOLVED] <service>: <title>` plus service, check key, status, severity, detection timestamp (UTC), incident-since, consecutive failing reports, detail, link (service URL or the backup run's Actions URL), the prober's own run URL, and **recovery guidance** per key. Jobs are idempotent per incident transition.
+
+## 9. Delivery engine semantics (`MessageDispatcher`)
+
+- **Claim**: `FOR UPDATE SKIP LOCKED`, lease `locked_by`/`locked_at`; rows stuck
+  in `processing` past the lease are recovered to `pending` at the start of
+  every run.
+- **Retry**: `retryable` / `timeout` / thrown provider → `pending` with a
+  jittered exponential backoff; dead-letter (`failed`) after exactly
+  `max_attempts` (5) tries. `permanent` → `failed` immediately.
+- **Unconfigured channel**: `unavailable` / `configuration`, re-queued
+  automatically once a configured provider is registered.
+- **Consent**: WhatsApp jobs re-check `maySendWhatsApp` (verified + opted in +
+  recipient matches the stored number) at send time → `skipped` / `consent`
+  otherwise; a consent lookup error fails closed.
+- **Maintenance** (ticker every ≈60 runs, or `POST …/messages/maintenance`):
+  stale recovery, re-queue, retention of terminal rows
+  (`MESSAGE_RETENTION_DAYS`, default 30) and prober history
+  (`MONITORING_RETENTION_DAYS`, default 14), inbox cap (500/user), subscription
+  expiry reminders, and a queue-depth report per status.
+- `attempts`, `max_attempts`, `failure_category`, `last_error` (bounded, scrubbed
+  of token-shaped strings), `provider`, `provider_message_id`,
+  `provider_response_code`, `next_attempt_at`, timestamps: everything an
+  operator needs to explain a missing message is on the row.
+
+## 10. Configuration
+
+### 10.1 API environment (`apps/api`)
+
+| variable | default | meaning |
+|---|---|---|
+| `WHATSAPP_ENABLED` | `true` | register the WhatsApp adapter (still needs token + id) |
+| `WHATSAPP_TOKEN` | *(empty)* | Meta permanent token (`whatsapp_business_messaging`, `whatsapp_business_management`) |
+| `WHATSAPP_PHONE_NUMBER_ID` | *(empty)* | sender's phone-number **id** (not the display number) |
+| `WHATSAPP_API_VERSION` | `v20.0` | Graph API version |
+| `WHATSAPP_TEMPLATE_NAME` / `_LANGUAGE` | `veltrixeye_notification` / `en` | approved **Utility** template, body `{{1}}: {{2}}` |
+| `WHATSAPP_VERIFICATION_TEMPLATE_NAME` / `_LANGUAGE` | `veltrixeye_verification_code` / `en` | approved **Authentication** template, body `{{1}}` |
+| `PHONE_VERIFICATION_PEPPER` | *(empty)* | `openssl rand -hex 32`; empty = phone verification answers 503 |
+| `PHONE_VERIFICATION_EXPOSE_CODE_IN_DEV` | `false` | dev-only; refused in production |
+| `ADMIN_ALERT_EMAIL` | *(empty)* | operator mailbox for administrative alerts |
+| `ADMIN_ALERT_WHATSAPP` | *(empty)* | operator number, E.164 |
+| `ADMIN_ALERT_REMINDER_MINUTES` | `360` (5–1440) | reminder interval while an alert keeps firing |
+| `ADMIN_ALERT_ESCALATION_AFTER` | `3` (1–100) | consecutive failures / incidents before "repeated interruption" |
+| `MESSAGE_RETENTION_DAYS` | `30` | terminal outbox rows |
+| `MONITORING_RETENTION_DAYS` | `14` | `monitoring_checks` history |
+| `RESEND_API_KEY`, `NOTIFICATION_FROM` | *(empty)* | existing — the e-mail transport for both planes |
+| `NOTIFICATION_WORKER_TOKEN` | *(empty)* | existing — required for every `/api/internal/notifications/*` and `/api/internal/monitoring/*` route |
+
+The message outbox re-uses `notification.worker.*` (`enabled`, `intervalMs`,
+`batchSize`); there is no separate dispatcher switch.
+
+### 10.2 Monitoring workflow — repository secrets and variables
+
+| kind | name | purpose |
+|---|---|---|
+| variable | `MONITORING_API_URL` | API base URL, e.g. `https://veltrixeye-api.onrender.com` |
+| secret | `MONITORING_REPORT_TOKEN` | must equal the API's `NOTIFICATION_WORKER_TOKEN` |
+| secret | `MONITORING_DIRECT_ALERTS` | defaults to `true`; set to another value to disable the direct-send fallback when the API is unreachable |
+| secret | `RESEND_API_KEY`, `NOTIFICATION_FROM`, `ADMIN_ALERT_EMAIL` | fallback e-mail only |
+| secret | `WHATSAPP_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID`, `ADMIN_ALERT_WHATSAPP` | fallback WhatsApp only |
+| variable | `WHATSAPP_TEMPLATE_NAME`, `WHATSAPP_TEMPLATE_LANGUAGE`, `WHATSAPP_API_VERSION` | fallback WhatsApp templates |
+
+`GITHUB_TOKEN` is the automatic token (`permissions: actions: read`). Secrets
+are referenced by name only and never echoed; a missing secret simply leaves
+that path disabled and the job log says so. Website/API URLs can be overridden
+with `WEBSITE_URL`, `API_READY_URL`, `BACKUP_WORKFLOW_FILE` in the workflow's
+`env:` if they ever move.
+
+## 11. Manual set-up still required (nothing here fabricates a provider)
+
+**E-mail (existing channel)**
+
+1. Create/confirm a verified sender domain in Resend; set `RESEND_API_KEY` and
+   `NOTIFICATION_FROM` on the API. Without them every e-mail copy is recorded
+   `unavailable` and the inbox shows it.
+2. For the fallback path only: the same two secrets on the repository plus
+   `ADMIN_ALERT_EMAIL` (the operator mailbox).
+
+**WhatsApp (new channel)** — in Meta Business Manager:
+
+3. Create a WhatsApp Business app, add a test number, then a production
+   number; note its **phone-number id**.
+4. Create a system user token with `whatsapp_business_messaging` and
+   `whatsapp_business_management`; store it as `WHATSAPP_TOKEN` (API) and as
+   the repository secret of the same name (fallback).
+5. Submit two message templates for approval: a **Utility** template with body
+   `{{1}}: {{2}}` (name `veltrixeye_notification`, `en`) and an
+   **Authentication** template with the code as `{{1}}`
+   (`veltrixeye_verification_code`, `en`). If you choose other names, set the
+   matching `WHATSAPP_*_TEMPLATE_NAME` variables. Authentication templates may
+   require Meta's additional verification (e.g. the business's ownership of
+   the sender) — allow for that review time.
+6. Set `WHATSAPP_PHONE_NUMBER_ID`, `ADMIN_ALERT_WHATSAPP` (E.164) on the API.
+7. Generate `PHONE_VERIFICATION_PEPPER` (`openssl rand -hex 32`) and set it.
+   Rotating it later invalidates pending codes only.
+8. Verify end-to-end with your own handset: request a code in Settings →
+   verify → opt in → trigger a test (e.g. a broadcast with `dryRun: false` to
+   a single-account staging database, or a password change on your account).
+
+**Monitoring**
+
+9. Set `NOTIFICATION_WORKER_TOKEN` on the API (if not already), and on the
+   repository: variable `MONITORING_API_URL`, secret `MONITORING_REPORT_TOKEN`
+   with the same value. Optionally `MONITORING_DIRECT_ALERTS=true`.
+10. Run the workflow once manually (`workflow_dispatch`) and read the step
+    summary; then confirm on `GET /api/internal/monitoring/status` (with the
+    token) that the states are `ok` and the recent checks are recorded.
+11. If the website/API URLs change, update the defaults in the workflow `env:`.
+
+## 12. Security review (what was checked, and how)
+
+| boundary | mechanism | test |
+|---|---|---|
+| Own notifications only | every inbox/read/settings query is scoped by the session user; ids are not accepted as user input | core suite: foreign id → `updated: false`; API suite: 404, isolation |
+| Cannot change another user's preferences / verify another's phone | no user-id parameter anywhere (strict bodies); verification codes are per-user and single-use with attempt caps | API suite: `userId` in body → 400; Mallory cannot use Alice's code |
+| Consent unforgable | opt-in only via session-authenticated routes; DB CHECKs bind consent to verification; re-checked at send time | core suite: CHECK violation; skipped job after opt-out |
+| Essential security cannot be disabled | schema literals + service + fan-out override | API suite: 400 for `security: false`; `password_changed` e-mail queued regardless |
+| Admin endpoints authorized | worker token required, 404 when unconfigured, constant-time compare, 60/min per IP; a user session is not a token | API suite |
+| Webhooks / providers | unchanged (see webhook-delivery.md); the WhatsApp provider never trusts upstream error text | unit suite: redaction |
+| Rate limits | phone 5/15 min, verify 10/15 min, writes 60/min, internal 60/min, on top of the global per-IP limit | API suite (route registration) |
+| Secrets only in env | token/pepper/sender come from configuration; `describe()` masks; logs scrub token-shaped strings; the prober never prints secrets | unit suite |
+| No sensitive content | messages carry no IP, user agent, password or full phone number; audit metadata holds masked numbers and reason codes only | API suite: body assertions |
+| Billing events trusted | only server-side hooks; broadcast limited to `platform` | API suite: `security_alert` broadcast → 400 |
+| Entitlements untouched | notifications read nothing that grants access; `strategy_alert` copies only for the already-notified user; no changes to billing/entitlement code paths | type-check + existing suites |
+
+## 13. Troubleshooting
+
+| symptom | look at | likely cause / fix |
+|---|---|---|
+| inbox shows e-mail `unavailable` | `message_deliveries.failure_category = 'configuration'` | `RESEND_API_KEY` / `NOTIFICATION_FROM` unset; fix env, the next run re-queues automatically |
+| e-mail `failed`, `permanent` | `provider_response_code`, `last_error` | provider rejected (bad address, suppressed recipient) — see notification-delivery.md |
+| e-mail `failed`, `timeout`, `attempts = 5` | same | outbound network egress blocked on the host |
+| WhatsApp `unavailable` | — | `WHATSAPP_TOKEN`/`WHATSAPP_PHONE_NUMBER_ID` unset on the API |
+| WhatsApp `failed`, `configuration` | `provider_response_code` 401/403 | token expired or lacks scopes — rotate the system-user token |
+| WhatsApp `failed`, `permanent` with 400/404 | — | template not approved / name or language mismatch; the recipient is not on WhatsApp |
+| WhatsApp `skipped`, `consent` | — | expected: user opted out (or number changed) between enqueue and send |
+| verification code never arrives | `message_deliveries` row `phone.verification.whatsapp.v1` | same rows as above; also check the Authentication template approval |
+| phone route answers 503 | — | no WhatsApp provider or no `PHONE_VERIFICATION_PEPPER` on that deployment |
+| no admin alert while the site is down | `GET /api/internal/monitoring/status`; the Actions run summary | prober cannot reach the API **and** fallback disabled/unconfigured; or no `ADMIN_ALERT_*` recipient set; or the channel is `unavailable` |
+| "Backup schedule missed" page | `monitoring_checks.detail` | no `neon-r2-backup.yml` run since the last 02:00 UTC + 60 min — check the Actions tab |
+| "unknown" for every backup check | step summary | `GITHUB_TOKEN` could not list runs (permissions) — check `permissions: actions: read` |
+| reminder e-mails for expiring subscriptions are missing | maintenance result `reminders` | maintenance only runs when the worker ticker is enabled or the internal maintenance route is called |
+
+## 14. Limitations and deliberate non-goals
+
+- The WhatsApp adapter's wire format has only been exercised against a
+  scripted `fetch`; a live Meta test-number run is still required (§11).
+- No notification bell / unread badge in the web top bar and no
+  `/notifications` page; history lives in Settings. `unread-count` exists for a
+  future poller.
+- `strategy_alert` WhatsApp copies require the user to have verified and opted
+  in; e-mail remains owned by the alert outbox (M7.3) — deliberately not
+  duplicated here.
+- Marketing consent is recorded and enforced but no marketing event type exists
+  yet; the only broadcastable categories are `announcement` and `service_status`.
+- The prober depends on GitHub Actions scheduling (delays, 60-day inactivity
+  rule) and has no external dead-man's switch; a second independent prober is
+  the natural follow-up.
+- The direct-send fallback dedupes through the Actions cache; if the cache is
+  evicted, a repeat direct alert is possible within the cooldown window.

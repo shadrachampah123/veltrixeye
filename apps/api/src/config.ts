@@ -237,6 +237,50 @@ const baseEnvSchema = z.object({
   PUSH_PROVIDER_TIMEOUT_MS: intEnv(1_000, 120_000, 15_000),
 
   /* ---------------------------------------------------------------------- */
+  /* 0041 — central notification system (WhatsApp, phone verification,       */
+  /*        user inbox, administrative alerts)                                */
+  /* ---------------------------------------------------------------------- */
+
+  /**
+   * Meta WhatsApp Business Platform (Cloud API) permanent access token with
+   * whatsapp_business_messaging + whatsapp_business_management scope.
+   * EMPTY = WhatsApp channel unavailable (deliveries recorded `unavailable`).
+   * Server-side only, never logged, never returned.
+   */
+  WHATSAPP_TOKEN: z.string().max(1024).default(''),
+  /** Phone number ID of the WhatsApp Business sender (from Meta App Dashboard). Not the display number. */
+  WHATSAPP_PHONE_NUMBER_ID: z.string().max(64).default(''),
+  /** Graph API version used for the messages endpoint. */
+  WHATSAPP_API_VERSION: z.string().max(16).default('v20.0'),
+  /** Approved Utility-category template (body `{{1}}: {{2}}`) for general notifications. */
+  WHATSAPP_TEMPLATE_NAME: z.string().max(120).default('veltrixeye_notification'),
+  WHATSAPP_TEMPLATE_LANGUAGE: z.string().max(16).default('en'),
+  /** Approved Authentication-category template (body `{{1}}`) for verification codes. */
+  WHATSAPP_VERIFICATION_TEMPLATE_NAME: z.string().max(120).default('veltrixeye_verification_code'),
+  WHATSAPP_VERIFICATION_TEMPLATE_LANGUAGE: z.string().max(16).default('en'),
+  /** Master switch for registering the WhatsApp adapter (default on; still needs token + id). */
+  WHATSAPP_ENABLED: boolEnv(true),
+  /**
+   * Server-side secret that salts verification-code digests (generate with
+   * `openssl rand -hex 32`). EMPTY = phone verification endpoint unavailable.
+   */
+  PHONE_VERIFICATION_PEPPER: z.string().max(256).default(''),
+  /** Operator e-mail for administrative alerts. EMPTY = no e-mail admin alerts. */
+  ADMIN_ALERT_EMAIL: z.string().max(320).default(''),
+  /** Operator WhatsApp number in E.164 for administrative alerts. EMPTY = no WhatsApp admin alerts. */
+  ADMIN_ALERT_WHATSAPP: z.string().max(24).default(''),
+  /** Minimum minutes between reminders for an alert that is still firing. */
+  ADMIN_ALERT_REMINDER_MINUTES: intEnv(5, 1440, 360),
+  /** Consecutive failing reports before an alert is labelled a repeated interruption. */
+  ADMIN_ALERT_ESCALATION_AFTER: intEnv(1, 100, 3),
+  /** Retention of terminal rows in the shared message outbox. */
+  MESSAGE_RETENTION_DAYS: intEnv(1, 3650, 30),
+  /** Retention of prober history (`monitoring_checks`). */
+  MONITORING_RETENTION_DAYS: intEnv(1, 365, 14),
+  /** Dev-only: include the verification code in the API response (never in production; refused there). */
+  PHONE_VERIFICATION_EXPOSE_CODE_IN_DEV: boolEnv(false),
+
+  /* ---------------------------------------------------------------------- */
   /* M7.5 — live scanner (production market-data and scanner pipeline)       */
   /* ---------------------------------------------------------------------- */
 
@@ -478,6 +522,32 @@ export interface NotificationConfig {
     token: string;
   };
   retention: { deliveredRetentionDays: number; failedRetentionDays: number };
+  /** 0041 — Meta WhatsApp Business Platform (Cloud API). */
+  whatsapp: {
+    enabled: boolean;
+    token: string;
+    phoneNumberId: string;
+    apiVersion: string;
+    templateName: string;
+    templateLanguage: string;
+    verificationTemplateName: string;
+    verificationTemplateLanguage: string;
+  };
+  phoneVerification: {
+    /** Empty ⇒ the phone verification endpoint is unavailable (503). */
+    pepper: string;
+    /** Dev/test only; forced false in production. */
+    exposeCodesInDev: boolean;
+  };
+  /** 0041 — administrative alert recipients and flood-control policy. */
+  adminAlerts: {
+    email: string;
+    whatsapp: string;
+    reminderMs: number;
+    escalationThreshold: number;
+  };
+  messageRetentionDays: number;
+  monitoringRetentionDays: number;
 }
 
 /**
@@ -665,6 +735,28 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
         batchSize: values.NOTIFICATION_WORKER_BATCH_SIZE,
         timeoutMs: values.NOTIFICATION_PROVIDER_TIMEOUT_MS,
       },
+      whatsapp: {
+        enabled: values.WHATSAPP_ENABLED,
+        token: values.WHATSAPP_TOKEN,
+        phoneNumberId: values.WHATSAPP_PHONE_NUMBER_ID,
+        apiVersion: values.WHATSAPP_API_VERSION,
+        templateName: values.WHATSAPP_TEMPLATE_NAME,
+        templateLanguage: values.WHATSAPP_TEMPLATE_LANGUAGE,
+        verificationTemplateName: values.WHATSAPP_VERIFICATION_TEMPLATE_NAME,
+        verificationTemplateLanguage: values.WHATSAPP_VERIFICATION_TEMPLATE_LANGUAGE,
+      },
+      phoneVerification: {
+        pepper: values.PHONE_VERIFICATION_PEPPER,
+        exposeCodesInDev: values.PHONE_VERIFICATION_EXPOSE_CODE_IN_DEV && values.NODE_ENV !== 'production',
+      },
+      adminAlerts: {
+        email: values.ADMIN_ALERT_EMAIL,
+        whatsapp: values.ADMIN_ALERT_WHATSAPP,
+        reminderMs: values.ADMIN_ALERT_REMINDER_MINUTES * 60_000,
+        escalationThreshold: values.ADMIN_ALERT_ESCALATION_AFTER,
+      },
+      messageRetentionDays: values.MESSAGE_RETENTION_DAYS,
+      monitoringRetentionDays: values.MONITORING_RETENTION_DAYS,
       smtpTestEnabled: values.NOTIFICATION_SMTP_TEST_ENABLED,
       worker: {
         enabled: values.NOTIFICATION_WORKER_ENABLED,

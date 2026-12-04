@@ -34,6 +34,14 @@ import {
   NotificationOutbox,
   NotificationPreferenceService,
   DeliveryWorker,
+  // 0041 central notification system
+  createWhatsAppCloudProvider,
+  MessageDispatcher,
+  UserNotificationService,
+  PhoneVerificationService,
+  UserNotificationSettingsService,
+  AdminAlertService,
+  MonitoringService,
   // M8.1 execution architecture (safety boundary only — no provider can trade)
   createExecutionProviderRegistry,
   createPaperExecutionProvider,
@@ -77,6 +85,7 @@ import { setupRoutes } from './routes/setups.js';
 import { backtestRoutes } from './routes/backtests.js';
 import { alertRoutes } from './routes/alerts.js';
 import { notificationRoutes } from './routes/notifications.js';
+import { userNotificationRoutes } from './routes/user-notifications.js';
 import { billingRoutes } from './routes/billing.js';
 import {
   composeBillingProvider,
@@ -148,6 +157,18 @@ export interface AppContext {
   deliveryWorker: DeliveryWorker;
   /** M7.3: the retry/lease policy derived from the environment. */
   deliveryPolicy: DeliveryRetryPolicy;
+  /** 0041: user inbox + outbound copies (`notifications`, `message_deliveries`). */
+  userNotifications: UserNotificationService;
+  /** 0041: shared outbox dispatcher for user and administrative messages. */
+  messageDispatcher: MessageDispatcher;
+  /** 0041: phone verification + WhatsApp/marketing consent. */
+  phoneVerification: PhoneVerificationService;
+  /** 0041: per-user channel/category switches (essential categories locked). */
+  notificationSettings: UserNotificationSettingsService;
+  /** 0041: administrative alert state (dedupe/cooldown/escalation) — never user-facing. */
+  adminAlerts: AdminAlertService;
+  /** 0041: applies prober reports to alert state. */
+  monitoring: MonitoringService;
   /**
    * M8.1: execution architecture bundle. Safety boundary only — the single
    * registered provider (paper) reports not-ready and refuses every trading
@@ -260,6 +281,70 @@ export function createAppContext(
     // but only if enabled flag true. The provider itself reports configured:false when keys missing.
     notificationProviders.register(pushProvider);
   }
+
+  // 0041 — WhatsApp Business Platform (Cloud API). Registered whenever the
+  // switch is on; the adapter itself reports `configured: false` without the
+  // token/phone-number id, so jobs are recorded `unavailable`, never faked.
+  if (config.notification.whatsapp.enabled) {
+    notificationProviders.register(createWhatsAppCloudProvider(config.notification.whatsapp));
+  }
+  const whatsappProvider = notificationProviders.get('whatsapp');
+  const emailProviderRegistered = notificationProviders.get('email');
+
+  const userNotifications = new UserNotificationService(pool, {
+    channels: {
+      email: { enabled: true, configured: Boolean(emailProviderRegistered?.configured) },
+      whatsapp: { enabled: true, configured: Boolean(whatsappProvider?.configured) },
+    },
+  });
+  const phoneVerification = new PhoneVerificationService({
+    pool,
+    pepper: config.notification.phoneVerification.pepper,
+    notifications: userNotifications,
+    whatsappConfigured: () => Boolean(whatsappProvider?.configured),
+    emailConfigured: () => Boolean(emailProviderRegistered?.configured),
+    exposeCodesInDev: config.notification.phoneVerification.exposeCodesInDev,
+  });
+  const notificationSettings = new UserNotificationSettingsService(
+    pool,
+    phoneVerification,
+    {
+      whatsapp: () => Boolean(whatsappProvider?.configured),
+      email: () => Boolean(emailProviderRegistered?.configured),
+    },
+  );
+  const messageDispatcher = new MessageDispatcher(pool, notificationProviders, {
+    policy: config.notification.retry,
+    // Consent is re-checked at SEND time, not just at enqueue time: a user who
+    // opts out (or whose number is no longer verified) between the two never
+    // receives the queued message. Lookup failures fail closed.
+    maySendUserWhatsApp: async (job) =>
+      job.user_id !== null && (await phoneVerification.maySendWhatsApp(job.user_id, job.template, job.recipient)),
+    redact: (text) =>
+      redactSecrets(text, [
+        config.notification.email.pass,
+        config.notification.resend.apiKey,
+        config.notification.push.privateKey,
+        config.notification.secret.encryptionKey,
+        config.notification.whatsapp.token,
+        config.notification.whatsapp.phoneNumberId,
+        config.notification.phoneVerification.pepper,
+      ]),
+    logger: consoleDeliveryLogger('[messages]'),
+  });
+  const adminAlerts = new AdminAlertService(pool, {
+    notifications: userNotifications,
+    recipients: { email: config.notification.adminAlerts.email || null, whatsapp: config.notification.adminAlerts.whatsapp || null },
+    availability: {
+      email: Boolean(emailProviderRegistered?.configured),
+      whatsapp: Boolean(whatsappProvider?.configured),
+    },
+    policy: {
+      reminderMs: config.notification.adminAlerts.reminderMs,
+      escalationThreshold: config.notification.adminAlerts.escalationThreshold,
+    },
+  });
+  const monitoring = new MonitoringService({ pool, alerts: adminAlerts });
 
   const notifications = new NotificationOutbox(
     pool,
@@ -571,6 +656,12 @@ export function createAppContext(
     notifications,
     preferences,
     deliveryWorker,
+    userNotifications,
+    messageDispatcher,
+    phoneVerification,
+    notificationSettings,
+    adminAlerts,
+    monitoring,
     deliveryPolicy: config.notification.retry,
     // M8.1: execution architecture (safety boundary; no provider can trade)
     execution,
@@ -768,6 +859,7 @@ export async function buildApp(
   await backtestRoutes(app, ctx, config);
   await alertRoutes(app, ctx, config);
   await notificationRoutes(app, ctx, config);
+  await userNotificationRoutes(app, ctx, config);
   await billingRoutes(app, ctx, config);
   await scannerRoutes(app, ctx, config);
   await fxSourceRoutes(app, ctx, config);

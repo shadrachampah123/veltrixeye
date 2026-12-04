@@ -1,5 +1,21 @@
-import type { DeliveryWorker, DeliveryWorkerLogger } from '@veltrixeye/core';
-import { failureCode, recordWorkerFailure, recordWorkerStart, recordWorkerSuccess } from './worker-liveness.js';
+import type { DeliveryWorkerLogger } from '@veltrixeye/core';
+import { failureCode, recordWorkerFailure, recordWorkerStart, recordWorkerSuccess, type BackgroundWorker } from './worker-liveness.js';
+
+/**
+ * What the ticker needs from a worker. Implemented by the M7.3 alert
+ * `DeliveryWorker` and by the 0041 `MessageDispatcher`, so one ticker drives
+ * both outboxes with identical overlap guards, liveness and logging.
+ */
+export interface TickerWorker {
+  runOnce(batchSize?: number): Promise<unknown>;
+  runMaintenance(): Promise<unknown>;
+}
+
+/** Read a counter from a worker result without coupling the ticker to its shape. */
+function count(result: unknown, key: string): number {
+  const value = (result as Record<string, unknown> | null | undefined)?.[key];
+  return typeof value === 'number' && Number.isFinite(value) ? value : 0;
+}
 
 /**
  * In-process invocation of the M7.3 delivery worker.
@@ -29,6 +45,8 @@ export interface DeliveryWorkerTickerOptions {
   /** Process one batch immediately instead of waiting for the first interval. */
   runImmediately?: boolean;
   logger?: DeliveryWorkerLogger;
+  /** Liveness key under which this ticker reports (default `notifications`). */
+  livenessKey?: BackgroundWorker;
 }
 
 export interface DeliveryWorkerTicker {
@@ -44,10 +62,11 @@ const NOOP_LOGGER: DeliveryWorkerLogger = {
 };
 
 export function startDeliveryWorkerTicker(
-  worker: DeliveryWorker,
+  worker: TickerWorker,
   options: DeliveryWorkerTickerOptions,
 ): DeliveryWorkerTicker {
   const logger = options.logger ?? NOOP_LOGGER;
+  const liveness = options.livenessKey ?? 'notifications';
   const intervalMs = Math.max(1_000, Math.trunc(options.intervalMs));
   const maintenanceEveryRuns = Math.max(1, Math.trunc(options.maintenanceEveryRuns ?? 10));
 
@@ -63,17 +82,20 @@ export function startDeliveryWorkerTicker(
       // Include maintenance in this invocation's liveness window too: if the
       // cleanup/recovery step fails, delivery is skipped and that missed tick
       // must be visible just like a failed batch.
-      recordWorkerStart('notifications');
+      recordWorkerStart(liveness);
       try {
         runs += 1;
         if (runs % maintenanceEveryRuns === 0) {
           const maintenance = await worker.runMaintenance();
-          if (maintenance.recovered > 0 || maintenance.deadLettered > 0 || maintenance.deleted > 0) {
+          const recovered = count(maintenance, 'recovered');
+          const deadLettered = count(maintenance, 'deadLettered');
+          const deleted = count(maintenance, 'deleted');
+          if (recovered > 0 || deadLettered > 0 || deleted > 0) {
             logger.info('notification maintenance', {
-              recovered: maintenance.recovered,
-              deadLettered: maintenance.deadLettered,
-              requeued: maintenance.requeued,
-              deleted: maintenance.deleted,
+              recovered,
+              deadLettered,
+              requeued: count(maintenance, 'requeued'),
+              deleted,
             });
           }
         }
@@ -81,12 +103,12 @@ export function startDeliveryWorkerTicker(
         // an external scheduler is draining" — and, when neither has run,
         // reports a stale timestamp instead of a healthy-looking instance.
         const result = await worker.runOnce(options.batchSize);
-        recordWorkerSuccess('notifications');
-        if (result.claimed > 0 || result.recovered > 0 || result.failed > 0 || result.unavailable > 0) {
-          logger.info('notification worker batch', { ...result });
+        recordWorkerSuccess(liveness);
+        if (count(result, 'claimed') > 0 || count(result, 'recovered') > 0 || count(result, 'failed') > 0 || count(result, 'unavailable') > 0) {
+          logger.info('notification worker batch', { ...(result as Record<string, unknown>) });
         }
       } catch (err) {
-        recordWorkerFailure('notifications', err);
+        recordWorkerFailure(liveness, err);
         // A maintenance or batch failure must never kill the timer (or process).
         // Do not log exception messages here: maintenance/DB failures can carry
         // connection details. The public liveness record and log retain only a
