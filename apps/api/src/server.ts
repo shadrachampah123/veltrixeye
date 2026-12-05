@@ -204,16 +204,11 @@ async function main(): Promise<void> {
       scheduledIngestion: config.scheduledIngestion.enabled
         ? ctx.scheduledIngestion
         : undefined,
-      // 0041: "strategy scan completed" for every user with the strategy
-      // category on. Idempotent per run id, so a replayed tick sends nothing.
-      onRunCompleted: (run) =>
-        ctx.userNotifications
-          .notifyAll({
-            eventType: 'scan_completed',
-            dedupeSuffix: run.id,
-            data: { scanRunId: run.id, setupsDetected: run.setupsDetected ?? undefined, link: '/scanner' },
-          })
-          .then(() => undefined),
+      // No user-facing event is emitted when a scan completes. A completed scan
+      // is internal telemetry (dashboard, /api/scanner/*, monitoring); users
+      // are notified about trading setups only — one e-mail per (setup,
+      // trigger state), enqueued by AlertService.generateAlert when a qualified
+      // setup is detected, never merely because a search finished.
     });
     console.info(
       `[api] live scanner enabled (every ${config.scanner.intervalMs}ms, lease ${config.scanner.leaseMs}ms)` +

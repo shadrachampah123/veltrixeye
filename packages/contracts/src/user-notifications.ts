@@ -46,14 +46,19 @@ export type UserNotificationChannel = (typeof USER_NOTIFICATION_CHANNELS)[number
 export const DELIVERABLE_USER_NOTIFICATION_CHANNELS = ['email', 'whatsapp'] as const;
 export type DeliverableUserNotificationChannel = (typeof DELIVERABLE_USER_NOTIFICATION_CHANNELS)[number];
 
-/** Every event the platform can notify a user about. Server-side only. */
+/**
+ * Every event the platform can notify a user about. Server-side only.
+ *
+ * There is deliberately NO scan-completion event: a finished market scan is
+ * internal telemetry, not a user-facing fact. Users are notified about
+ * trading setups (the alert outbox e-mail, and `strategy_alert`) only.
+ */
 export const USER_NOTIFICATION_EVENT_TYPES = [
   'welcome',
   'account_verified',
   'security_alert',
   'password_changed',
   'phone_changed',
-  'scan_completed',
   'strategy_alert',
   'strategy_update',
   'strategy_notice',
@@ -76,7 +81,6 @@ export const USER_NOTIFICATION_EVENT_CATALOGUE = {
   security_alert: { category: 'security', severity: 'warning' },
   password_changed: { category: 'security', severity: 'warning' },
   phone_changed: { category: 'security', severity: 'warning' },
-  scan_completed: { category: 'strategy', severity: 'info' },
   strategy_alert: { category: 'strategy', severity: 'warning' },
   strategy_update: { category: 'strategy', severity: 'info' },
   strategy_notice: { category: 'strategy', severity: 'info' },

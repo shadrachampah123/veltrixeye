@@ -411,7 +411,11 @@ export function createAppContext(
   });
 
   const backtests = new BacktestService(pool, strategies, candles);
-  const alerts = new AlertService(pool, strategies, new StubAlertSender(), notifications, preferences);
+  const alerts = new AlertService(pool, strategies, new StubAlertSender(), notifications, preferences, {
+    // "View setup" deep link in the alert e-mail — the same public origin the
+    // Notification Centre uses for its links; never inferred per request.
+    appOrigin: config.PUBLIC_APPLICATION_ORIGIN || undefined,
+  });
   const scoring = new ScoringService(pool, strategies, evaluation);
 
   // M8.1/M8.3 — execution architecture + the internal paper simulator.

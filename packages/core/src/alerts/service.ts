@@ -23,6 +23,7 @@ import { resolveEntitlements } from '../billing/entitlement-resolution.js';
 import type { UserPlan } from '@veltrixeye/contracts';
 import type { StrategyService } from '../strategies/strategies.js';
 import { toNotificationDto, type NotificationOutbox } from '../notifications/outbox.js';
+import { DEFAULT_APP_ORIGIN } from '../notifications/user-notifications.js';
 import { notificationIdempotencyKey, notificationPayloadHash, renderAlertNotification } from '../notifications/render.js';
 import type { NotificationPreferenceService } from '../notifications/preferences.js';
 import { NonStubSenderError, StubAlertSender, type AlertSender } from './sender.js';
@@ -168,10 +169,20 @@ export interface GenerateAlertResult {
   gate?: { qualityScore: number; qualityGrade: string; minQualityScore: number };
 }
 
+/** Deployment-level options for alert generation (all optional). */
+export interface AlertServiceOptions {
+  /**
+   * Public web origin used for the "View setup" deep link in the alert
+   * e-mail (`PUBLIC_APPLICATION_ORIGIN`). Never inferred from a request.
+   */
+  appOrigin?: string;
+}
+
 export class AlertService {
   private readonly sender: AlertSender;
   private readonly outbox: NotificationOutbox | null;
   private readonly preferences: NotificationPreferenceService | null;
+  private readonly appOrigin: string;
 
   constructor(
     private readonly pool: pg.Pool,
@@ -184,8 +195,11 @@ export class AlertService {
      */
     outbox: NotificationOutbox | null = null,
     preferences: NotificationPreferenceService | null = null,
+    options: AlertServiceOptions = {},
   ) {
     this.preferences = preferences;
+    const origin = (options.appOrigin ?? DEFAULT_APP_ORIGIN).trim().replace(/\/+$/, '');
+    this.appOrigin = /^https:\/\/[^\s/]+$/.test(origin) ? origin : DEFAULT_APP_ORIGIN;
     // M6 hard rule, unchanged: the only delivery performed IN the request is
     // the local stub ledger entry. A real channel is delivered by the worker
     // from the outbox — refuse to boot with a non-stub sender wired.
@@ -467,11 +481,21 @@ export class AlertService {
           symbol: setup.symbol,
           assetClass: setup.asset_class,
           timeframe: resolveTimeframe(version.config.timeframes),
+          link: `${this.appOrigin}/setups/${setup.id}`,
         });
         const targets = this.preferences
           ? await this.preferences.deliveryTargets(args.userId, setup.strategy_id, client)
           : [{ channel: DEFAULT_NOTIFICATION_CHANNEL, recipient: '', signingSecret: null }];
+        // The Notification Centre switches (migration 0041,
+        // `user_notification_preferences`) are the user's account-level
+        // opt-out. They are consulted INSIDE the same transaction as the
+        // alert, so the e-mail copy is suppressed exactly when the user has
+        // switched strategy e-mails off — whichever settings surface they
+        // used. Fail-open: a user with no preference row keeps the default
+        // (everything on), matching the 0041 service's own default.
+        const centreStrategyEmail = await this.notificationCentreStrategyEmailEnabled(args.userId, client);
         for (const target of targets) {
+          if (target.channel === 'email' && !centreStrategyEmail) continue;
           const enqueued = await this.outbox.enqueue(client, {
             alertId: alertRow.id,
             userId: args.userId,
@@ -638,6 +662,24 @@ export class AlertService {
     } finally {
       client.release();
     }
+  }
+
+  /**
+   * The user's account-level "strategy e-mails" switch from the Notification
+   * Centre (migration 0041, `user_notification_preferences`). Both the
+   * category switch (`strategy_enabled`) and the channel switch
+   * (`email_enabled`) default to true when no row exists, exactly as the 0041
+   * service resolves them — so this never suppresses e-mail for a user who
+   * never touched the settings page.
+   */
+  private async notificationCentreStrategyEmailEnabled(userId: string, q: Pick<pg.Pool, 'query'>): Promise<boolean> {
+    const res = await q.query<{ strategy_enabled: boolean | null; email_enabled: boolean | null }>(
+      'SELECT strategy_enabled, email_enabled FROM user_notification_preferences WHERE user_id = $1',
+      [userId],
+    );
+    const row = res.rows[0];
+    if (!row) return true;
+    return row.strategy_enabled !== false && row.email_enabled !== false;
   }
 
   private async readDeliveryRow(

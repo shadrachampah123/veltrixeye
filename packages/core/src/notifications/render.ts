@@ -20,7 +20,9 @@ import { Errors } from '../errors.js';
  * The rendered payload is a **pure function of persisted state**: it is built
  * from the stored `alerts` row (title/body/ids/timestamps) plus the published
  * strategy-version config (timeframe). No clock, no randomness, no request
- * input — so:
+ * input. The one deployment-level input is the public web origin of the
+ * optional "View setup" link (`PUBLIC_APPLICATION_ORIGIN`, fixed per
+ * deployment, never per request) — so:
  *
  *  - a client cannot alter direction, entry, stop loss, take profits, the
  *    score, the strategy result or the alert identity after generation;
@@ -62,6 +64,12 @@ export interface RenderAlertNotificationArgs {
   assetClass: string;
   /** Setup timeframe of the version that produced the alert (nullable). */
   timeframe: string | null;
+  /**
+   * Optional absolute "View setup" URL (public web origin + `/setups/<id>`).
+   * Only ever rendered as a trailing line; never required, never derived from
+   * request input.
+   */
+  link?: string | null;
 }
 
 /** sha256 hex — the format of the outbox `payload_hash` / `idempotency_key`. */
@@ -120,11 +128,12 @@ export function renderAlertNotification(args: RenderAlertNotificationArgs): Aler
     detectedAt: asIso(body['detectedAt'], args.createdAt),
     generatedAt: args.createdAt,
   };
+  const link = typeof args.link === 'string' && /^https:\/\/\S+$/.test(args.link) ? args.link : null;
 
   const payload: AlertNotificationPayload = {
     template: ALERT_NOTIFICATION_TEMPLATE,
     subject: buildSubject(data),
-    text: buildText(data),
+    text: buildText(data, link),
     data,
   };
 
@@ -159,9 +168,10 @@ function buildSubject(data: AlertNotificationData): string {
 
 /**
  * Plain-text body. Fixed field order and fixed decimals: the same alert always
- * renders byte-identical text (no locale, no clock, no environment).
+ * renders byte-identical text on a given deployment (no locale, no clock, no
+ * per-request input; the trailing link line is the deployment's fixed origin).
  */
-function buildText(data: AlertNotificationData): string {
+function buildText(data: AlertNotificationData, link: string | null): string {
   const lines: string[] = [
     `VeltrixEye alert — ${data.instrument.symbol} ${data.direction} setup ${data.triggerState}`,
     '',
@@ -185,6 +195,7 @@ function buildText(data: AlertNotificationData): string {
     '',
     'This alert was produced by your VeltrixEye strategy. It is information, not investment advice, and no trade has been placed on your behalf.',
   ];
+  if (link) lines.push('', `View setup: ${link}`);
   return lines.join('\n');
 }
 

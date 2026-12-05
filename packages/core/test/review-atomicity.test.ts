@@ -236,7 +236,7 @@ describe('review follow-up — atomicity, alert state, pagination, settings', ()
     const user = await makeUser();
     const ids: string[] = [];
     for (let i = 0; i < 5; i += 1) {
-      const r = await notifications.notify({ userId: user.id, eventType: 'scan_completed', dedupeKey: `us:${user.id}:${i}` });
+      const r = await notifications.notify({ userId: user.id, eventType: 'strategy_update', dedupeKey: `us:${user.id}:${i}` });
       ids.push(r.notification.id);
     }
     // created_at values 1 µs apart — the reviewer's skip scenario.
@@ -262,7 +262,7 @@ describe('review follow-up — atomicity, alert state, pagination, settings', ()
     assert.equal(await notifications.unreadCount(user.id), 5);
     // A cursor from another user's record is just a keyset bound: it never leaks rows.
     const other = await makeUser();
-    await notifications.notify({ userId: other.id, eventType: 'scan_completed', dedupeKey: `us:${other.id}:x` });
+    await notifications.notify({ userId: other.id, eventType: 'strategy_update', dedupeKey: `us:${other.id}:x` });
     const foreign = await notifications.list(user.id, { unread: false, limit: 2, before: `2026-12-04T12:00:00.100004Z|${ids[4]}` });
     assert.deepEqual(foreign.notifications.map((n) => n.id), [ids[3], ids[2]], 'strictly older than the cursor, newest first');
     assert.equal(foreign.notifications.length, 2);
