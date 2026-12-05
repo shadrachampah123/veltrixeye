@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import {
   monitoringReportSchema,
+  notificationReplayRequestSchema,
   notificationRunRequestSchema,
   phoneVerificationRequestSchema,
   phoneVerificationVerifyRequestSchema,
@@ -31,6 +32,7 @@ import { recordWorkerFailure, recordWorkerStart, recordWorkerSuccess } from '../
  * | `DELETE /api/notifications/phone` | session | Removes the number and all consent bound to it. |
  * | `POST /api/notifications/whatsapp/opt-in` · `opt-out` · `marketing/opt-in` · `marketing/opt-out` | session | Explicit consent. Opt-in requires a verified number. |
  * | `POST /api/internal/notifications/messages/run` · `…/maintenance` | worker token | Drains the shared outbox (user + admin) alongside the in-process ticker. |
+ * | `POST /api/internal/notifications/messages/replay` | worker token | Operator replay of dead-lettered rows with a recoverable failure (never `permanent`); bounded, filterable by scope/channel, audited. |
  * | `POST /api/internal/monitoring/report` | worker token | Applies a prober report (website/API/backup) to alert state. |
  * | `GET /api/internal/monitoring/status` | worker token | Alert states + recent checks (no recipients, no secrets). |
  * | `POST /api/internal/notifications/broadcast` | worker token | Operator announcements / service status to all users. |
@@ -237,6 +239,17 @@ export async function userNotificationRoutes(
       recordWorkerFailure('messages', err);
       throw err;
     }
+  });
+
+  app.post('/api/internal/notifications/messages/replay', adminRateLimit, async (req, reply) => {
+    if (!hasWorkerToken(config)) return notFound(reply);
+    if (!tokenMatches(req, config)) return unauthorized(reply);
+    const parsed = notificationReplayRequestSchema.safeParse(req.body ?? {});
+    if (!parsed.success) { sendZodError(reply, parsed.error, 'body'); return; }
+    const { scope, channel, limit } = parsed.data;
+    const result = await ctx.messageDispatcher.replayFailed({ scope, channel, limit });
+    await ctx.audit.log({ action: 'notification.replay', metadata: { scope: scope ?? null, channel: channel ?? null, limit: limit ?? null, replayed: result.replayed } });
+    return result;
   });
 
   app.post('/api/internal/monitoring/report', adminRateLimit, async (req, reply) => {

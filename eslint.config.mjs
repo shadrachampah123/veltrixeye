@@ -9,6 +9,7 @@ export default tseslint.config(
       '**/dist/**',
       '**/.next/**',
       '**/coverage/**',
+      '**/.test/**',
       '**/*.d.ts'
     ]
   },

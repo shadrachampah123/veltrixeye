@@ -22,9 +22,16 @@ import type { UserNotificationService } from './user-notifications.js';
  *
  * Recipients come from the deployment environment (ADMIN_ALERT_EMAIL /
  * ADMIN_ALERT_WHATSAPP) and are never exposed through any endpoint.
+ *
+ * Atomicity: the state change (including `last_notified_at`) and the outbox
+ * rows for the notification it triggers are written in the SAME transaction,
+ * so the service never records "notified" without a committed delivery job —
+ * the first page of an incident cannot be lost to a crash between the two.
  */
 
 export type AdminAlertQueryable = Pick<pg.Pool, 'connect' | 'query'>;
+/** A transaction-owned connection (the state row is locked on it). */
+export type AdminAlertTxQueryable = Pick<pg.PoolClient, 'query'>;
 
 export interface AdminAlertRecipients {
   email: string | null;
@@ -39,11 +46,16 @@ export interface AdminAlertChannelAvailability {
 export interface AdminAlertPolicy {
   /** Minimum spacing between two notifications for one still-firing alert. */
   reminderMs: number;
-  /** Consecutive failing reports before an alert is labelled "repeated". */
+  /**
+   * Consecutive failing reports — or ok→firing incidents inside `flapWindowMs`
+   * — before an alert is labelled "repeated". Incidents older than the window
+   * no longer count, so a healthy service is not branded a flapper forever.
+   */
   escalationThreshold: number;
+  flapWindowMs: number;
 }
 
-export const DEFAULT_ADMIN_ALERT_POLICY: AdminAlertPolicy = { reminderMs: 6 * 3_600_000, escalationThreshold: 3 };
+export const DEFAULT_ADMIN_ALERT_POLICY: AdminAlertPolicy = { reminderMs: 6 * 3_600_000, escalationThreshold: 3, flapWindowMs: 24 * 3_600_000 };
 
 export interface ApplyCheckResult {
   action: 'fired' | 'suppressed' | 'resolved' | 'unchanged' | 'ignored';
@@ -62,6 +74,7 @@ interface StateRow {
   first_failed_at: Date | null;
   last_failed_at: Date | null;
   last_ok_at: Date | null;
+  last_resolved_at: Date | null;
   last_notified_at: Date | null;
   consecutive_failures: number;
   incident_count: number;
@@ -131,12 +144,10 @@ export class AdminAlertService {
             WHERE key = $1`,
           [check.key, check.severity, check.title, check.link, now],
         );
+        const notified = resolved && Boolean(state.last_notified_at);
+        const deliveries = notified ? await this.enqueue(check, state, 'resolved', now, sourceUrl, client) : 0;
         await client.query('COMMIT');
-        if (resolved && state.last_notified_at) {
-          const deliveries = await this.enqueue(check, state, 'resolved', now, sourceUrl);
-          return { action: 'resolved', deliveries, severity: state.severity };
-        }
-        return { action: 'unchanged', deliveries: 0, severity: null };
+        return notified ? { action: 'resolved', deliveries, severity: state.severity } : { action: 'unchanged', deliveries: 0, severity: null };
       }
 
       if (!FAILING.has(check.status)) {
@@ -149,8 +160,13 @@ export class AdminAlertService {
       const consecutive = state.consecutive_failures + 1;
       const isNew = state.status !== 'firing';
       // "Repeated": either it keeps failing across many probes, or it has
-      // broken again after recovering (flapping) at least N times.
-      const incidents = state.incident_count + (isNew ? 1 : 0);
+      // broken again after recovering (flapping) at least N times within the
+      // flap window. Incidents that predate the window are forgotten.
+      const previousIncidents =
+        state.last_resolved_at && now.getTime() - state.last_resolved_at.getTime() > this.policy.flapWindowMs
+          ? 0
+          : state.incident_count;
+      const incidents = previousIncidents + (isNew ? 1 : 0);
       const repeated = consecutive >= this.policy.escalationThreshold || incidents >= this.policy.escalationThreshold;
       const severity: UserNotificationSeverity = repeated ? 'critical' : check.severity === 'info' ? 'warning' : check.severity;
       const isNewIncident = isNew;
@@ -168,11 +184,12 @@ export class AdminAlertService {
           WHERE key = $1`,
         [check.key, severity, check.title, check.detail.slice(0, 1000), check.link, now, consecutive, shouldNotify, isNew, incidents],
       );
+      const deliveries = shouldNotify
+        ? await this.enqueue(check, { ...state, consecutive_failures: consecutive, incident_count: incidents }, repeated ? 'repeated' : 'fired', now, sourceUrl, client)
+        : 0;
       await client.query('COMMIT');
 
-      if (!shouldNotify) return { action: 'suppressed', deliveries: 0, severity };
-      const deliveries = await this.enqueue(check, { ...state, consecutive_failures: consecutive, incident_count: incidents }, repeated ? 'repeated' : 'fired', now, sourceUrl);
-      return { action: 'fired', deliveries, severity };
+      return shouldNotify ? { action: 'fired', deliveries, severity } : { action: 'suppressed', deliveries: 0, severity };
     } catch (err) {
       await client.query('ROLLBACK').catch(() => {});
       throw err;
@@ -200,7 +217,7 @@ export class AdminAlertService {
     }));
   }
 
-  private async enqueue(check: MonitoringCheck, state: StateRow, kind: 'fired' | 'repeated' | 'resolved', now: Date, sourceUrl: string | null = null): Promise<number> {
+  private async enqueue(check: MonitoringCheck, state: StateRow, kind: 'fired' | 'repeated' | 'resolved', now: Date, sourceUrl: string | null, q: AdminAlertTxQueryable): Promise<number> {
     const status = kind === 'resolved' ? 'RESOLVED' : kind === 'repeated' ? 'REPEATED INTERRUPTION' : check.status === 'missed' ? 'MISSED' : 'DOWN';
     const severity = kind === 'resolved' ? 'info' : state.severity;
     const since = state.first_failed_at ? new Date(state.first_failed_at).toISOString() : now.toISOString();
@@ -238,7 +255,7 @@ export class AdminAlertService {
         recipient: this.deps.recipients.email,
         payload,
         nonce,
-      }, this.pool);
+      }, q);
       if (ok) count += 1;
     }
     if (this.deps.recipients.whatsapp && this.deps.availability.whatsapp) {
@@ -252,7 +269,7 @@ export class AdminAlertService {
         recipient: this.deps.recipients.whatsapp,
         payload,
         nonce,
-      }, this.pool);
+      }, q);
       if (ok) count += 1;
     }
     return count;

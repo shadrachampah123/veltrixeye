@@ -161,6 +161,9 @@ export const userNotificationItemSchema = z
   .strict();
 export type UserNotificationItem = z.infer<typeof userNotificationItemSchema>;
 
+export const USER_NOTIFICATION_CURSOR_RE =
+  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z\|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+export const userNotificationCursorSchema = z.string().regex(USER_NOTIFICATION_CURSOR_RE, 'invalid notification cursor');
 export const userNotificationListQuerySchema = z
   .object({
     unread: z
@@ -168,7 +171,12 @@ export const userNotificationListQuerySchema = z
       .optional()
       .transform((value) => value === 'true'),
     limit: z.coerce.number().int().min(1).max(MAX_USER_NOTIFICATION_PAGE_SIZE).default(DEFAULT_USER_NOTIFICATION_PAGE_SIZE),
-    before: z.string().datetime().optional(),
+    /**
+     * Opaque keyset cursor returned as `nextBefore`: `<created_at with
+     * microseconds>Z|<id>`. Millisecond precision would skip or repeat rows
+     * created within the same millisecond, so clients must pass it back verbatim.
+     */
+    before: userNotificationCursorSchema.optional(),
     category: userNotificationCategorySchema.optional(),
   })
   .strict();
@@ -178,7 +186,7 @@ export const userNotificationListResponseSchema = z
   .object({
     notifications: z.array(userNotificationItemSchema),
     unreadCount: z.number().int().min(0),
-    nextBefore: z.string().datetime().nullable(),
+    nextBefore: userNotificationCursorSchema.nullable(),
   })
   .strict();
 export type UserNotificationListResponse = z.infer<typeof userNotificationListResponseSchema>;

@@ -15,11 +15,17 @@ import type { MessageSendRequest } from './message-types.js';
  *                     configured the destination), same retries and ledger.
  *
  * Reliability rules (mirrors the M7.3 alert outbox):
- *   - claim with `FOR UPDATE SKIP LOCKED` under a lease, so the in-process
- *     ticker and the token-protected internal endpoint never double-send;
+ *   - claim with ONE atomic `UPDATE … FROM (SELECT … FOR UPDATE SKIP LOCKED)`
+ *     statement, so the in-process ticker, the token-protected internal
+ *     endpoint and sibling API instances can never double-send: a row is only
+ *     returned as claimed if THIS call moved it to `processing`;
+ *   - the lease is re-asserted immediately before every send and the send is
+ *     skipped if the lease was lost, so a slow batch (or a slow provider) can
+ *     never race a stale-row recovery into a second delivery;
  *   - a crashed worker's stale `processing` rows return to `pending`;
  *   - transient failures retry with the same bounded exponential backoff and
- *     deterministic jitter; permanent failures and exhausted budgets dead-letter;
+ *     deterministic jitter; permanent failures and exhausted budgets dead-letter
+ *     and can be replayed explicitly (`replayFailed`) by an operator;
  *   - a job whose channel has no configured provider is `unavailable` (honest,
  *     never `delivered`) and is re-queued once a provider exists;
  *   - every attempt records provider, upstream id, HTTP code and a redacted,
@@ -63,6 +69,20 @@ export interface MessageRunResult {
   skipped: number;
   recovered: number;
   requeued: number;
+  /** Claimed rows whose lease had already been taken over by another worker. */
+  leaseLost: number;
+}
+
+export interface MessageReplayOptions {
+  /** Only rows of this scope/channel (default: both). */
+  scope?: 'user' | 'admin';
+  channel?: 'email' | 'whatsapp';
+  limit?: number;
+}
+
+export interface MessageReplayResult {
+  /** Dead-lettered rows reset to `pending` with a fresh attempt budget. */
+  replayed: number;
 }
 
 export interface MessageMaintenanceResult {
@@ -98,7 +118,7 @@ export class MessageDispatcher {
   async runOnce(batchSize?: number): Promise<MessageRunResult> {
     const limit = Math.max(1, Math.min(200, Math.trunc(batchSize ?? this.options.policy.batchSize)));
     const result: MessageRunResult = {
-      claimed: 0, delivered: 0, retried: 0, failed: 0, unavailable: 0, skipped: 0, recovered: 0, requeued: 0,
+      claimed: 0, delivered: 0, retried: 0, failed: 0, unavailable: 0, skipped: 0, recovered: 0, requeued: 0, leaseLost: 0,
     };
     result.recovered = await this.recoverStale();
     result.requeued = await this.requeueUnavailable();
@@ -108,8 +128,7 @@ export class MessageDispatcher {
     for (const job of jobs) {
       const provider = this.providers.get(job.channel);
       if (!provider || !provider.configured) {
-        await this.finish(job, { status: 'unavailable', category: 'configuration', error: provider ? 'provider not configured' : 'no provider registered' });
-        result.unavailable += 1;
+        await this.settle(job, result, { status: 'unavailable', category: 'configuration', error: provider ? 'provider not configured' : 'no provider registered' }, 'unavailable');
         continue;
       }
       if (job.scope === 'user' && job.channel === 'whatsapp' && this.options.maySendUserWhatsApp) {
@@ -117,10 +136,16 @@ export class MessageDispatcher {
           .maySendUserWhatsApp(job)
           .catch(() => false); // fail closed: a consent lookup error never sends
         if (!allowed) {
-          await this.finish(job, { status: 'skipped', category: 'consent', error: 'recipient consent withdrawn or number unverified' });
-          result.skipped += 1;
+          await this.settle(job, result, { status: 'skipped', category: 'consent', error: 'recipient consent withdrawn or number unverified' }, 'skipped');
           continue;
         }
+      }
+      // Re-assert the lease immediately before the (potentially slow) send. The
+      // per-job timeout is far shorter than the lease, so once this succeeds no
+      // other worker can recover the row while the provider call is in flight.
+      if (!(await this.renewLease(job))) {
+        result.leaseLost += 1;
+        continue;
       }
       const request: MessageSendRequest = {
         jobId: job.id,
@@ -149,27 +174,22 @@ export class MessageDispatcher {
       const error = outcome.error ? this.scrub(outcome.error) : null;
       switch (outcome.outcome) {
         case 'delivered':
-          await this.finish(job, { status: 'delivered', category: 'none', error: null, provider, outcome, delivered: true });
-          result.delivered += 1;
+          await this.settle(job, result, { status: 'delivered', category: 'none', error: null, provider, outcome, delivered: true }, 'delivered');
           break;
         case 'permanent':
-          await this.finish(job, { status: 'failed', category: outcome.failureCategory ?? 'permanent', error, provider, outcome });
-          result.failed += 1;
+          await this.settle(job, result, { status: 'failed', category: outcome.failureCategory ?? 'permanent', error, provider, outcome }, 'failed');
           break;
         case 'unavailable':
-          await this.finish(job, { status: 'unavailable', category: 'configuration', error, provider, outcome });
-          result.unavailable += 1;
+          await this.settle(job, result, { status: 'unavailable', category: 'configuration', error, provider, outcome }, 'unavailable');
           break;
         default: {
           // retryable / timeout / unknown — `job.attempts` includes this try.
           const attempts = job.attempts;
           if (attempts >= job.max_attempts) {
-            await this.finish(job, { status: 'failed', category: outcome.failureCategory ?? 'unknown', error, provider, outcome });
-            result.failed += 1;
+            await this.settle(job, result, { status: 'failed', category: outcome.failureCategory ?? 'unknown', error, provider, outcome }, 'failed');
           } else {
             const delay = backoffDelayMs({ attempts, policy: this.options.policy, idempotencyKey: job.idempotency_key });
-            await this.finish(job, { status: 'pending', category: outcome.failureCategory ?? 'unknown', error, provider, outcome, nextAttemptInMs: delay });
-            result.retried += 1;
+            await this.settle(job, result, { status: 'pending', category: outcome.failureCategory ?? 'unknown', error, provider, outcome, nextAttemptInMs: delay }, 'retried');
           }
         }
       }
@@ -194,6 +214,32 @@ export class MessageDispatcher {
       ])
       .then((r) => r.rowCount ?? 0);
     return { recovered, requeued, deleted, monitoringDeleted, depth: await this.depth() };
+  }
+
+  /**
+   * Operator replay for dead-lettered rows whose failure is recoverable
+   * (timeout, transient, unknown, stale, configuration — e.g. after a provider
+   * credential rotation). Permanent rejections (bad recipient, unapproved
+   * template) are NOT replayed: the same request would fail again.
+   */
+  async replayFailed(options: MessageReplayOptions = {}): Promise<MessageReplayResult> {
+    const limit = Math.max(1, Math.min(1000, Math.trunc(options.limit ?? 500)));
+    const params: unknown[] = [];
+    const where = ["status = 'failed'", "failure_category IN ('timeout', 'transient', 'unknown', 'stale', 'configuration')"];
+    if (options.scope) { params.push(options.scope); where.push(`scope = $${params.length}`); }
+    if (options.channel) { params.push(options.channel); where.push(`channel = $${params.length}`); }
+    params.push(limit);
+    const { rowCount } = await this.pool.query(
+      `UPDATE message_deliveries
+          SET status = 'pending', attempts = 0, failure_category = 'none', last_error = NULL,
+              next_attempt_at = now(), locked_at = NULL, locked_by = NULL
+        WHERE id IN (
+          SELECT id FROM message_deliveries WHERE ${where.join(' AND ')}
+          ORDER BY created_at ASC LIMIT $${params.length}
+        )`,
+      params,
+    );
+    return { replayed: rowCount ?? 0 };
   }
 
   async depth(): Promise<MessageMaintenanceResult['depth']> {
@@ -235,25 +281,53 @@ export class MessageDispatcher {
   }
 
   private async claim(limit: number): Promise<MessageJobRow[]> {
+    // ONE statement: the rows the CTE locks are the rows this UPDATE moves to
+    // `processing`, and RETURNING only yields rows THIS call claimed. A second
+    // worker running the same statement concurrently either skips the locked
+    // rows or finds them already `processing` — it never receives them.
     const { rows } = await this.pool.query<MessageJobRow>(
-      `SELECT id, scope, user_id, notification_id, alert_key, channel, template, idempotency_key,
-              payload, recipient, status, attempts, max_attempts, locked_by, created_at
-         FROM message_deliveries
-        WHERE status = 'pending' AND next_attempt_at <= now()
-        ORDER BY next_attempt_at ASC, created_at ASC
-        LIMIT $1
-        FOR UPDATE SKIP LOCKED`,
-      [limit],
+      `WITH picked AS (
+         SELECT id FROM message_deliveries
+          WHERE status = 'pending' AND next_attempt_at <= now()
+          ORDER BY next_attempt_at ASC, created_at ASC
+          LIMIT $1
+          FOR UPDATE SKIP LOCKED
+       )
+       UPDATE message_deliveries m
+          SET status = 'processing', locked_at = now(), locked_by = $2, attempts = m.attempts + 1
+         FROM picked
+        WHERE m.id = picked.id
+       RETURNING m.id, m.scope, m.user_id, m.notification_id, m.alert_key, m.channel, m.template,
+                 m.idempotency_key, m.payload, m.recipient, m.status, m.attempts, m.max_attempts,
+                 m.locked_by, m.created_at`,
+      [limit, this.workerId],
     );
-    if (rows.length === 0) return [];
-    const ids = rows.map((row) => row.id);
-    await this.pool.query(
-      `UPDATE message_deliveries
-          SET status = 'processing', locked_at = now(), locked_by = $2, attempts = attempts + 1
-        WHERE id = ANY($1::uuid[]) AND status = 'pending'`,
-      [ids, this.workerId],
+    return rows;
+  }
+
+  /** Lease re-assertion: true only while this worker still owns the row. */
+  private async renewLease(job: MessageJobRow): Promise<boolean> {
+    const { rowCount } = await this.pool.query(
+      `UPDATE message_deliveries SET locked_at = now()
+        WHERE id = $1 AND locked_by = $2 AND status = 'processing'`,
+      [job.id, this.workerId],
     );
-    return rows.map((row) => ({ ...row, attempts: row.attempts + 1 }));
+    return rowCount === 1;
+  }
+
+  /**
+   * Write the outcome and count it — but only if this worker still owns the
+   * row. A finish that lost its lease is a no-op and is counted as `leaseLost`
+   * so worker metrics never report an outcome that was not recorded.
+   */
+  private async settle(
+    job: MessageJobRow,
+    result: MessageRunResult,
+    args: Parameters<MessageDispatcher['finish']>[1],
+    counter: 'delivered' | 'retried' | 'failed' | 'unavailable' | 'skipped',
+  ): Promise<void> {
+    if (await this.finish(job, args)) result[counter] += 1;
+    else result.leaseLost += 1;
   }
 
   private async finish(
@@ -267,7 +341,7 @@ export class MessageDispatcher {
       nextAttemptInMs?: number;
       delivered?: boolean;
     },
-  ): Promise<void> {
+  ): Promise<boolean> {
     // `attempts` was already incremented by the claim; the lease owner check
     // makes a lost lease a no-op instead of overwriting another worker's result.
     const { rowCount } = await this.pool.query(
@@ -280,6 +354,16 @@ export class MessageDispatcher {
               provider_response_code = COALESCE($7, provider_response_code),
               next_attempt_at = CASE WHEN $2 = 'pending' THEN now() + ($8 || ' milliseconds')::interval ELSE next_attempt_at END,
               delivered_at = CASE WHEN $9 THEN now() ELSE delivered_at END,
+              -- Verification codes are useless once the job is terminal: never
+              -- keep the plaintext code (template parameters AND body text) in
+              -- the outbox payload for retention.
+              payload = CASE
+                WHEN $2 IN ('delivered', 'failed', 'skipped', 'unavailable')
+                 AND payload->'whatsapp'->>'templateRole' = 'verification'
+                THEN jsonb_set(
+                       jsonb_set(payload, '{whatsapp,parameters}', '["[redacted]"]'::jsonb, true),
+                       '{text}', '"[redacted]"'::jsonb, true)
+                ELSE payload END,
               locked_at = NULL,
               locked_by = NULL
         WHERE id = $1 AND locked_by = $10`,
@@ -296,7 +380,7 @@ export class MessageDispatcher {
         this.workerId,
       ],
     );
-    if (rowCount === 0) return; // lease lost: another worker recovered and owns this job
+    if (rowCount === 0) return false; // lease lost: another worker recovered and owns this job
     if (args.status === 'failed') {
       this.logger().warn('message delivery dead-lettered', {
         jobId: job.id,
@@ -306,6 +390,7 @@ export class MessageDispatcher {
         category: args.category,
       });
     }
+    return true;
   }
 
   private scrub(text: string): string {

@@ -86,6 +86,7 @@ import { backtestRoutes } from './routes/backtests.js';
 import { alertRoutes } from './routes/alerts.js';
 import { notificationRoutes } from './routes/notifications.js';
 import { userNotificationRoutes } from './routes/user-notifications.js';
+import { registerWhatsAppWebhookRoutes } from './routes/whatsapp-webhook.js';
 import { billingRoutes } from './routes/billing.js';
 import {
   composeBillingProvider,
@@ -291,17 +292,23 @@ export function createAppContext(
   const whatsappProvider = notificationProviders.get('whatsapp');
   const emailProviderRegistered = notificationProviders.get('email');
 
+  // User-facing WhatsApp requires BOTH the Cloud API credentials and the
+  // inbound webhook secret: Meta requires STOP opt-outs to be honoured, which
+  // is only possible with the verified webhook. Until then no WhatsApp copy is
+  // queued for users and phone verification answers 503 (the UI says why).
+  const userWhatsappReady = () => Boolean(whatsappProvider?.configured) && Boolean(config.notification.whatsapp.appSecret);
   const userNotifications = new UserNotificationService(pool, {
     channels: {
       email: { enabled: true, configured: Boolean(emailProviderRegistered?.configured) },
-      whatsapp: { enabled: true, configured: Boolean(whatsappProvider?.configured) },
+      whatsapp: { enabled: config.notification.whatsapp.enabled, configured: userWhatsappReady() },
     },
+    appOrigin: config.PUBLIC_APPLICATION_ORIGIN || undefined,
   });
   const phoneVerification = new PhoneVerificationService({
     pool,
     pepper: config.notification.phoneVerification.pepper,
     notifications: userNotifications,
-    whatsappConfigured: () => Boolean(whatsappProvider?.configured),
+    whatsappConfigured: userWhatsappReady,
     emailConfigured: () => Boolean(emailProviderRegistered?.configured),
     exposeCodesInDev: config.notification.phoneVerification.exposeCodesInDev,
   });
@@ -309,7 +316,7 @@ export function createAppContext(
     pool,
     phoneVerification,
     {
-      whatsapp: () => Boolean(whatsappProvider?.configured),
+      whatsapp: userWhatsappReady,
       email: () => Boolean(emailProviderRegistered?.configured),
     },
   );
@@ -319,7 +326,15 @@ export function createAppContext(
     // opts out (or whose number is no longer verified) between the two never
     // receives the queued message. Lookup failures fail closed.
     maySendUserWhatsApp: async (job) =>
-      job.user_id !== null && (await phoneVerification.maySendWhatsApp(job.user_id, job.template, job.recipient)),
+      job.user_id !== null &&
+      // The code digest travels with the job so a superseded verification code
+      // is refused at send time (L6).
+      (await phoneVerification.maySendWhatsApp(
+        job.user_id,
+        job.template,
+        job.recipient,
+        job.payload.whatsapp?.kind === 'template' ? job.payload.whatsapp.codeHash ?? null : null,
+      )),
     redact: (text) =>
       redactSecrets(text, [
         config.notification.email.pass,
@@ -860,6 +875,7 @@ export async function buildApp(
   await alertRoutes(app, ctx, config);
   await notificationRoutes(app, ctx, config);
   await userNotificationRoutes(app, ctx, config);
+  await registerWhatsAppWebhookRoutes(app, ctx, config);
   await billingRoutes(app, ctx, config);
   await scannerRoutes(app, ctx, config);
   await fxSourceRoutes(app, ctx, config);

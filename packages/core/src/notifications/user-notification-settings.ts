@@ -53,7 +53,18 @@ export type SettingsQueryable = Pick<pg.Pool, 'query'>;
 
 export class PhoneVerificationError extends Error {
   constructor(
-    readonly code: 'invalid_phone' | 'phone_unavailable' | 'cooldown' | 'rate_limited' | 'no_pending' | 'expired' | 'wrong_code' | 'too_many_attempts' | 'not_verified' | 'unavailable',
+    readonly code:
+      | 'invalid_phone'
+      | 'invalid_request'
+      | 'phone_unavailable'
+      | 'cooldown'
+      | 'rate_limited'
+      | 'no_pending'
+      | 'expired'
+      | 'wrong_code'
+      | 'too_many_attempts'
+      | 'not_verified'
+      | 'unavailable',
     message: string,
     readonly status: number = 400,
   ) {
@@ -161,7 +172,7 @@ export class PhoneVerificationService {
     if (owner.rows[0] && owner.rows[0].user_id !== userId) {
       // Same answer as a success-shaped flow would give away nothing more:
       // a number already attached to another account cannot be claimed.
-      throw new PhoneVerificationError('phone_unavailable', 'This phone number is already in use');
+      throw new PhoneVerificationError('phone_unavailable', 'This phone number is already in use', 409);
     }
 
     const now = this.now();
@@ -184,28 +195,50 @@ export class PhoneVerificationService {
     const count = existing && existing.code_requests_window_start && now.getTime() - existing.code_requests_window_start.getTime() < 3_600_000 ? existing.code_requests_count + 1 : 1;
     const windowStart = existing && existing.code_requests_window_start && now.getTime() - existing.code_requests_window_start.getTime() < 3_600_000 ? existing.code_requests_window_start : now;
 
+    try {
+      await this.deps.pool.query(
+        `INSERT INTO user_phone_contacts
+           (user_id, phone_e164, verification_code_hash, verification_expires_at, verification_attempts,
+            last_code_sent_at, code_requests_count, code_requests_window_start)
+         VALUES ($1, $2, $3, $4, 0, $5, $6, $7)
+         ON CONFLICT (user_id) DO UPDATE SET
+           phone_e164 = EXCLUDED.phone_e164,
+           verified_at = NULL,
+           verification_code_hash = EXCLUDED.verification_code_hash,
+           verification_expires_at = EXCLUDED.verification_expires_at,
+           verification_attempts = 0,
+           last_code_sent_at = EXCLUDED.last_code_sent_at,
+           code_requests_count = EXCLUDED.code_requests_count,
+           code_requests_window_start = EXCLUDED.code_requests_window_start,
+           -- Changing the number withdraws WhatsApp/marketing consent: consent is
+           -- bound to a verified number, and this one is not verified (yet).
+           whatsapp_opted_in = false,
+           whatsapp_opted_in_at = NULL,
+           whatsapp_opted_out_at = NULL,
+           marketing_opted_in = false,
+           marketing_opted_in_at = NULL`,
+        [userId, phone, hash, expiresAt, now, count, windowStart],
+      );
+    } catch (err) {
+      // Another account claimed this number between the ownership check and
+      // this write (unique index on phone_e164): same answer as the check.
+      if ((err as { code?: string }).code === '23505') {
+        throw new PhoneVerificationError('phone_unavailable', 'This phone number is already in use', 409);
+      }
+      throw err;
+    }
+    // A new code supersedes every queued one for this user: strip the plaintext
+    // (template parameters AND body text) from those payloads now; the
+    // send-time gate also refuses them.
     await this.deps.pool.query(
-      `INSERT INTO user_phone_contacts
-         (user_id, phone_e164, verification_code_hash, verification_expires_at, verification_attempts,
-          last_code_sent_at, code_requests_count, code_requests_window_start)
-       VALUES ($1, $2, $3, $4, 0, $5, $6, $7)
-       ON CONFLICT (user_id) DO UPDATE SET
-         phone_e164 = EXCLUDED.phone_e164,
-         verified_at = NULL,
-         verification_code_hash = EXCLUDED.verification_code_hash,
-         verification_expires_at = EXCLUDED.verification_expires_at,
-         verification_attempts = 0,
-         last_code_sent_at = EXCLUDED.last_code_sent_at,
-         code_requests_count = EXCLUDED.code_requests_count,
-         code_requests_window_start = EXCLUDED.code_requests_window_start,
-         -- Changing the number withdraws WhatsApp/marketing consent: consent is
-         -- bound to a verified number, and this one is not verified (yet).
-         whatsapp_opted_in = false,
-         whatsapp_opted_in_at = NULL,
-         whatsapp_opted_out_at = NULL,
-         marketing_opted_in = false,
-         marketing_opted_in_at = NULL`,
-      [userId, phone, hash, expiresAt, now, count, windowStart],
+      `UPDATE message_deliveries
+          SET payload = jsonb_set(
+                jsonb_set(payload, '{whatsapp,parameters}', '["[redacted]"]'::jsonb, true),
+                '{text}', '"[redacted]"'::jsonb, true)
+        WHERE user_id = $1 AND template = $2
+          AND status IN ('pending', 'processing', 'unavailable')
+          AND payload->'whatsapp'->>'templateRole' = 'verification'`,
+      [userId, PHONE_VERIFICATION_TEMPLATE],
     );
 
     const payload: MessagePayloadJson = {
@@ -213,7 +246,7 @@ export class PhoneVerificationService {
       subject: 'VeltrixEye verification code',
       text: `${code} is your VeltrixEye verification code. It expires in 10 minutes. Never share it.`,
       data: {},
-      whatsapp: { kind: 'template', templateRole: 'verification', parameters: [code] },
+      whatsapp: { kind: 'template', templateRole: 'verification', parameters: [code], codeHash: hash },
     };
     const enqueued = await this.deps.notifications.enqueueDelivery({
       scope: 'user',
@@ -340,12 +373,16 @@ export class PhoneVerificationService {
   }
 
   /** Consent check used by the dispatcher at SEND time (fail-closed). */
-  async maySendWhatsApp(userId: string, template: string, recipient: string): Promise<boolean> {
+  async maySendWhatsApp(userId: string, template: string, recipient: string, codeHash?: string | null): Promise<boolean> {
     const row = await this.contact(userId);
     if (!row || row.phone_e164 !== recipient) return false;
     if (template === PHONE_VERIFICATION_TEMPLATE) {
-      // A code the user just requested; bound to the stored, unexpired digest.
-      return Boolean(row.verification_code_hash && row.verification_expires_at && row.verification_expires_at.getTime() > this.now().getTime());
+      // Only the user's CURRENT, unexpired code may be sent: the job's digest
+      // must match the stored one, so a superseded code is never delivered.
+      if (!row.verification_code_hash || !row.verification_expires_at) return false;
+      if (row.verification_expires_at.getTime() <= this.now().getTime()) return false;
+      if (typeof codeHash !== 'string' || !/^[0-9a-f]{64}$/.test(codeHash)) return false;
+      return safeEqualHex(codeHash, row.verification_code_hash);
     }
     return Boolean(row.verified_at && row.whatsapp_opted_in);
   }
@@ -362,6 +399,12 @@ export class PhoneVerificationService {
     const { rows } = await this.deps.pool.query<ContactRow>(`SELECT * FROM user_phone_contacts WHERE user_id = $1`, [userId]);
     return rows[0] ?? null;
   }
+}
+
+function safeEqualHex(a: string, b: string): boolean {
+  const bufA = Buffer.from(a, 'hex');
+  const bufB = Buffer.from(b, 'hex');
+  return bufA.length === bufB.length && timingSafeEqual(bufA, bufB);
 }
 
 function defaultRandomCode(): string {
@@ -423,7 +466,7 @@ export class UserNotificationSettingsService {
     const categories = input.categories ?? {};
     for (const key of Object.keys(categories)) {
       if (isEssentialUserNotificationCategory(key as UserNotificationCategory)) {
-        throw new PhoneVerificationError('invalid_phone', 'Essential categories cannot be changed', 400);
+        throw new PhoneVerificationError('invalid_request', 'Essential categories cannot be changed', 400);
       }
     }
     await this.pool.query(

@@ -37,6 +37,11 @@ import type { MessagePayloadJson } from './message-dispatcher.js';
  */
 
 export type UserNotificationQueryable = Pick<pg.Pool, 'query'>;
+/** The service's own pool: used for a per-notification transaction when present. */
+export type UserNotificationPool = Pick<pg.Pool, 'query'> & Partial<Pick<pg.Pool, 'connect'>>;
+
+/** Default deep-link origin when the deployment does not configure one. */
+export const DEFAULT_APP_ORIGIN = 'https://www.veltrixeye.com';
 
 export interface NotifyInput {
   userId: string;
@@ -68,6 +73,11 @@ export interface UserNotificationChannels {
 
 export interface UserNotificationServiceOptions {
   channels: UserNotificationChannels;
+  /**
+   * Public web origin used for deep links in e-mail/WhatsApp text
+   * (`PUBLIC_APPLICATION_ORIGIN`). Never inferred from a request.
+   */
+  appOrigin?: string;
   /** When in-app is switched off, items are recorded already-read (no unread badge). */
   now?: () => Date;
 }
@@ -93,16 +103,43 @@ const DEFAULT_PREFERENCE: PreferenceRow = {
 const HISTORY_PER_USER = 500;
 
 export class UserNotificationService {
+  private readonly appOrigin: string;
+
   constructor(
-    private readonly pool: UserNotificationQueryable,
+    private readonly pool: UserNotificationPool,
     private readonly options: UserNotificationServiceOptions,
-  ) {}
+  ) {
+    const origin = (options.appOrigin ?? DEFAULT_APP_ORIGIN).trim().replace(/\/+$/, '');
+    this.appOrigin = /^https:\/\/[^\s/]+$/.test(origin) ? origin : DEFAULT_APP_ORIGIN;
+  }
 
   /**
    * Create one notification for one user (idempotent on `dedupeKey`) and queue
    * its outbound copies. Safe to call repeatedly; returns what was enqueued.
    */
   async notify(input: NotifyInput, q: UserNotificationQueryable = this.pool): Promise<NotifyResult> {
+    // Crash-safe by construction: the inbox row and every outbound job are
+    // written in ONE transaction, so a replay that finds the inbox row already
+    // present knows its outbound copies were committed with it. Callers that
+    // pass their own queryable (already transaction-owned) skip the wrapper.
+    if (q === this.pool && typeof this.pool.connect === 'function') {
+      const client = await this.pool.connect();
+      try {
+        await client.query('BEGIN');
+        const result = await this.createAndEnqueue(input, client);
+        await client.query('COMMIT');
+        return result;
+      } catch (err) {
+        await client.query('ROLLBACK').catch(() => {});
+        throw err;
+      } finally {
+        client.release();
+      }
+    }
+    return this.createAndEnqueue(input, q);
+  }
+
+  private async createAndEnqueue(input: NotifyInput, q: UserNotificationQueryable): Promise<NotifyResult> {
     // `data` is server-supplied only; still refuse anything outside the strict,
     // bounded shape (and the declared byte cap) rather than storing it blindly.
     if (input.data) {
@@ -116,7 +153,7 @@ export class UserNotificationService {
     }
     const category = userNotificationCategoryOf(input.eventType);
     const severity = input.severity ?? userNotificationSeverityOf(input.eventType);
-    const rendered = renderUserNotification(input);
+    const rendered = renderUserNotification(input, this.appOrigin);
     const dedupeKey = input.dedupeKey ?? null;
 
     const inserted = await q.query<{ id: string; created_at: Date }>(
@@ -169,7 +206,7 @@ export class UserNotificationService {
     };
 
     const wanted = input.channels ?? ['email', 'whatsapp'];
-    if (wanted.includes('email') && categoryEnabled(preferences, category, 'email') && email) {
+    if (wanted.includes('email') && this.options.channels.email.enabled && categoryEnabled(preferences, category, 'email') && email) {
       await this.enqueue(q, {
         scope: 'user',
         userId: input.userId,
@@ -183,7 +220,14 @@ export class UserNotificationService {
       channels.push('email');
     }
 
-    if (wanted.includes('whatsapp') && categoryEnabled(preferences, category, 'whatsapp')) {
+    // A deployment without a ready WhatsApp channel (provider or its opt-out
+    // webhook prerequisite missing) queues NO WhatsApp copy at all.
+    if (
+      wanted.includes('whatsapp') &&
+      this.options.channels.whatsapp.enabled &&
+      this.options.channels.whatsapp.configured &&
+      categoryEnabled(preferences, category, 'whatsapp')
+    ) {
       const phone = await q.query<{ phone_e164: string }>(
         `SELECT phone_e164 FROM user_phone_contacts
           WHERE user_id = $1 AND verified_at IS NOT NULL AND whatsapp_opted_in = true`,
@@ -260,12 +304,17 @@ export class UserNotificationService {
       where.push(`n.category = $${params.length}`);
     }
     if (query.before) {
-      params.push(query.before);
-      where.push(`(n.created_at, n.id) < ($${params.length}::timestamptz, 'ffffffff-ffff-ffff-ffff-ffffffffffff')`);
+      // Composite keyset cursor with full microsecond precision (see the
+      // contract): strictly "older than (created_at, id)", never a truncated
+      // timestamp — that would skip or repeat same-millisecond rows.
+      const [cursorAt, cursorId] = query.before.split('|');
+      params.push(cursorAt, cursorId);
+      where.push(`(n.created_at, n.id) < ($${params.length - 1}::timestamptz, $${params.length}::uuid)`);
     }
     params.push(limit + 1);
     const { rows } = await q.query<NotificationRow>(
-      `SELECT n.* FROM notifications n WHERE ${where.join(' AND ')}
+      `SELECT n.*, to_char(n.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS created_at_us
+         FROM notifications n WHERE ${where.join(' AND ')}
         ORDER BY n.created_at DESC, n.id DESC LIMIT $${params.length}`,
       params,
     );
@@ -277,7 +326,7 @@ export class UserNotificationService {
     return {
       notifications: items,
       unreadCount: Number(unread.rows[0]?.n ?? 0),
-      nextBefore: hasMore && last ? last.created_at.toISOString() : null,
+      nextBefore: hasMore && last ? `${last.created_at_us}|${last.id}` : null,
     };
   }
 
@@ -410,6 +459,8 @@ export class UserNotificationService {
 
 interface NotificationRow {
   id: string;
+  /** Microsecond-precise UTC rendering of `created_at` (cursor material). */
+  created_at_us: string;
   category: string;
   event_type: string;
   severity: string;
@@ -457,9 +508,12 @@ function categoryPreferenceColumn(category: UserNotificationCategory): keyof Pre
  * the `template` field (`user.<event>.v1`) so the idempotency key changes if
  * the wording ever changes in a way that should re-deliver.
  */
-export function renderUserNotification(input: NotifyInput): { template: string; title: string; body: string; subject: string; text: string } {
+export function renderUserNotification(
+  input: NotifyInput,
+  appOrigin: string = DEFAULT_APP_ORIGIN,
+): { template: string; title: string; body: string; subject: string; text: string } {
   const data = input.data ?? {};
-  const link = data.link ? ` Open: https://www.veltrixeye.com${data.link}` : '';
+  const link = data.link ? ` Open: ${appOrigin}${data.link}` : '';
   const base = `user.${input.eventType}.v1`;
   const text = (title: string, body: string, subject = `${title} — VeltrixEye`) => ({ template: base, title, subject, body, text: `${title}\n\n${body}${link}` });
 

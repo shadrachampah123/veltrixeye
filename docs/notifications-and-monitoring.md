@@ -115,7 +115,7 @@ through the strategy engine's own access-controlled path.
 | `routes/alerts.ts` (strategy alert) | `strategy_alert` | **WhatsApp only** here — e-mail stays with the alert outbox, which already owns it |
 | `scanner-worker.ts` (`onRunCompleted`) | `scan_completed` | |
 | `scripts/billing/activate.ts` | `subscription_activated`, `payment_receipt` | only when `outcome === 'activated'`; dedupe per activation id; a notification failure never unwinds the activation |
-| message maintenance (ticker ≈ hourly, or `POST /api/internal/notifications/messages/maintenance`) | `subscription_expiring` | active paid subscriptions ending within 7 days; one reminder per subscription per UTC day |
+| message maintenance (ticker ≈ hourly, or `POST /api/internal/notifications/messages/maintenance`) | `subscription_expiring` | active paid subscriptions ending within 7 days; **at most three reminders per subscription period** (7, 3 and 1 day(s) before `current_period_end`), idempotent per tier — a skipped day still gets the next tier, a renewed period starts over |
 
 ## 5. Channels, preferences and the inbox
 
@@ -197,6 +197,23 @@ for Meta's WhatsApp Business Platform (Cloud API):
   chars). Free-form `text` messages are only built when explicitly requested —
   they are subject to the 24-hour customer-service window and are not used by
   the current event catalogue.
+- **Inbound webhook** (`packages/core/src/notifications/whatsapp-webhook.ts`,
+  `apps/api/src/routes/whatsapp-webhook.ts`) — registered only when
+  `WHATSAPP_APP_SECRET` is set:
+  `GET /api/webhooks/whatsapp` answers Meta's subscription handshake
+  (`hub.mode=subscribe`, `hub.verify_token` = `WHATSAPP_WEBHOOK_VERIFY_TOKEN`
+  → echoes `hub.challenge` as `text/plain`, otherwise 403);
+  `POST /api/webhooks/whatsapp` requires `X-Hub-Signature-256: sha256=<HMAC-
+  SHA256 of the raw body with the app secret>` (constant-time compare → 401
+  otherwise, 400 for a signed non-JSON body). A whole-message opt-out keyword
+  (`STOP`, `UNSUBSCRIBE`, `CANCEL`, `END`, `QUIT`, `OPT OUT`, … — never a
+  partial match, text messages only) withdraws WhatsApp **and** marketing
+  consent for the owner of that number and switches the channel off; consent
+  is never re-granted by a message. Delivery statuses annotate the outbox row
+  (`provider_response_code`); only `failed` changes its status, and no status
+  can ever mark a row `delivered`. Events for another sender phone-number id
+  are ignored. No phone number is logged or audited — the audit entry stores
+  counts (`optOuts`, `statuses`, `ignored`) only.
 - Outcome mapping: 2xx → `delivered` (provider message id kept); 400/404 →
   `permanent`; 401/403 → `permanent` + `configuration` (bad token — operator
   action); 429 and 5xx → `retryable`; abort → `timeout`; non-E.164 recipient →
@@ -281,9 +298,28 @@ records the recovery. Message content: `[SEVERITY][DOWN|MISSED|REPEATED INTERRUP
 
 ## 9. Delivery engine semantics (`MessageDispatcher`)
 
-- **Claim**: `FOR UPDATE SKIP LOCKED`, lease `locked_by`/`locked_at`; rows stuck
-  in `processing` past the lease are recovered to `pending` at the start of
-  every run.
+- **Claim**: ONE statement — `WITH picked AS (SELECT … FOR UPDATE SKIP LOCKED)
+  UPDATE … FROM picked … RETURNING` — so two dispatchers can never both receive
+  a row; the rows `RETURNING` yields are exactly the rows this call moved to
+  `processing`. Lease `locked_by`/`locked_at`; rows stuck in `processing` past
+  the lease are recovered to `pending` at the start of every run.
+- **Lease during a batch**: the lease is re-asserted immediately before every
+  send; a row that another worker recovered in the meantime is counted as
+  `leaseLost` and skipped. Every outcome write is owner-scoped
+  (`WHERE locked_by = <worker>`), so a worker whose send outlived its lease
+  can never overwrite the recovering worker's result (at-least-once: the
+  provider may see such a row twice, the outbox records one outcome).
+- **Verification codes**: the plaintext code lives in the job payload only while
+  the job is pending; it is redacted (template parameters *and* body text) when
+  the job reaches a terminal state and as soon as a newer code supersedes it.
+- **Operator replay**: `POST /api/internal/notifications/messages/replay`
+  (worker token; body `{ scope?, channel?, limit ≤ 1000 }`, audited as
+  `notification.replay`) resets dead-lettered rows whose failure is
+  recoverable (`timeout`, `transient`, `unknown`, `stale`, `configuration` —
+  e.g. after a credential rotation) to `pending` with a fresh attempt budget,
+  oldest first. `permanent` rejections are never replayed and rows can never
+  be named individually. Use it after fixing the cause; the next
+  `messages/run` (or the ticker) delivers the replayed rows.
 - **Retry**: `retryable` / `timeout` / thrown provider → `pending` with a
   jittered exponential backoff; dead-letter (`failed`) after exactly
   `max_attempts` (5) tries. `permanent` → `failed` immediately.
@@ -311,6 +347,8 @@ records the recovery. Message content: `[SEVERITY][DOWN|MISSED|REPEATED INTERRUP
 | `WHATSAPP_ENABLED` | `true` | register the WhatsApp adapter (still needs token + id) |
 | `WHATSAPP_TOKEN` | *(empty)* | Meta permanent token (`whatsapp_business_messaging`, `whatsapp_business_management`) |
 | `WHATSAPP_PHONE_NUMBER_ID` | *(empty)* | sender's phone-number **id** (not the display number) |
+| `WHATSAPP_APP_SECRET` | *(empty)* | Meta **app secret** — verifies inbound webhook signatures. Empty = the webhook routes do not exist (404) **and user-facing WhatsApp (incl. phone verification) stays disabled**: Meta requires STOP opt-outs to be honoured, which needs the webhook. Administrative alerts are not affected. |
+| `WHATSAPP_WEBHOOK_VERIFY_TOKEN` | *(empty)* | shared secret for Meta's webhook subscription handshake (`hub.verify_token`); any long random string |
 | `WHATSAPP_API_VERSION` | `v20.0` | Graph API version |
 | `WHATSAPP_TEMPLATE_NAME` / `_LANGUAGE` | `veltrixeye_notification` / `en` | approved **Utility** template, body `{{1}}: {{2}}` |
 | `WHATSAPP_VERIFICATION_TEMPLATE_NAME` / `_LANGUAGE` | `veltrixeye_verification_code` / `en` | approved **Authentication** template, body `{{1}}` |
@@ -370,6 +408,15 @@ with `WEBSITE_URL`, `API_READY_URL`, `BACKUP_WORKFLOW_FILE` in the workflow's
    require Meta's additional verification (e.g. the business's ownership of
    the sender) — allow for that review time.
 6. Set `WHATSAPP_PHONE_NUMBER_ID`, `ADMIN_ALERT_WHATSAPP` (E.164) on the API.
+6b. Copy the app secret (App settings → Basic → App secret) into
+   `WHATSAPP_APP_SECRET`, generate a random `WHATSAPP_WEBHOOK_VERIFY_TOKEN`,
+   and in the Meta dashboard set the **Callback URL** to
+   `https://<api-host>/api/webhooks/whatsapp` with that verify token,
+   subscribing to the `messages` field. Until this is done the API keeps
+   user-facing WhatsApp (and phone verification) disabled on purpose — STOP
+   opt-outs could not be honoured.
+6c. Set `PUBLIC_APPLICATION_ORIGIN` per environment (e.g. the preview/staging
+   host): notification links use it; it must be `https://` and a bare origin.
 7. Generate `PHONE_VERIFICATION_PEPPER` (`openssl rand -hex 32`) and set it.
    Rotating it later invalidates pending codes only.
 8. Verify end-to-end with your own handset: request a code in Settings →
@@ -409,7 +456,8 @@ with `WEBSITE_URL`, `API_READY_URL`, `BACKUP_WORKFLOW_FILE` in the workflow's
 | inbox shows e-mail `unavailable` | `message_deliveries.failure_category = 'configuration'` | `RESEND_API_KEY` / `NOTIFICATION_FROM` unset; fix env, the next run re-queues automatically |
 | e-mail `failed`, `permanent` | `provider_response_code`, `last_error` | provider rejected (bad address, suppressed recipient) — see notification-delivery.md |
 | e-mail `failed`, `timeout`, `attempts = 5` | same | outbound network egress blocked on the host |
-| WhatsApp `unavailable` | — | `WHATSAPP_TOKEN`/`WHATSAPP_PHONE_NUMBER_ID` unset on the API |
+| WhatsApp `unavailable` | — | `WHATSAPP_TOKEN`/`WHATSAPP_PHONE_NUMBER_ID` unset on the API (administrative alerts), or `WHATSAPP_APP_SECRET` unset (user-facing copies are never queued without the opt-out webhook) |
+| no WhatsApp copy queued at all, `channels: []` | — | `WHATSAPP_APP_SECRET` unset, `WHATSAPP_ENABLED=false`, or the user has no verified + opted-in number |
 | WhatsApp `failed`, `configuration` | `provider_response_code` 401/403 | token expired or lacks scopes — rotate the system-user token |
 | WhatsApp `failed`, `permanent` with 400/404 | — | template not approved / name or language mismatch; the recipient is not on WhatsApp |
 | WhatsApp `skipped`, `consent` | — | expected: user opted out (or number changed) between enqueue and send |

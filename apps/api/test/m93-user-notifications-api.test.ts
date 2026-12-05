@@ -87,6 +87,8 @@ describe('Central notification system — HTTP surface', () => {
     const full = config(db.dbUrl, {
       NOTIFICATION_WORKER_TOKEN: WORKER_TOKEN,
       WHATSAPP_TOKEN: 'EAAG-fake-token-for-tests-only', WHATSAPP_PHONE_NUMBER_ID: '107700000000000',
+      // User-facing WhatsApp also needs the opt-out webhook secret (see app.ts).
+      WHATSAPP_APP_SECRET: 'test-app-secret-not-a-real-one',
     });
     app = await buildApp(full, createAppContext(pool, full));
     await app.ready();
@@ -200,6 +202,33 @@ describe('Central notification system — HTTP surface', () => {
     assert.equal(m.requeued, 0, 'still no e-mail provider → nothing re-queued');
     assert.ok(m.depth && typeof m.depth.pending === 'number');
     assert.equal((await app.inject({ method: 'POST', url: '/api/internal/notifications/messages/run', headers: worker, payload: { batchSize: 100000 } })).statusCode, 400);
+
+    // Operator replay: only recoverable failures, bounded, worker-token only.
+    const insertFailed = (userId: string, category: string, channel: 'email' | 'whatsapp') =>
+      pool.query(
+        `INSERT INTO message_deliveries (scope, user_id, alert_key, channel, template, idempotency_key, payload, recipient, status, attempts, max_attempts, failure_category)
+         VALUES ('user', $1, 'replay-test', $2, 'user.announcement.v1', $3, '{"template":"t","subject":"s","text":"b","data":{}}'::jsonb, $4, 'failed', 5, 5, $5)`,
+        [userId, channel, randomBytes(32).toString('hex'), `${randomBytes(4).toString('hex')}@example.test`, category],
+      );
+    await insertFailed(alice.id, 'timeout', 'email');
+    await insertFailed(alice.id, 'configuration', 'email');
+    await insertFailed(alice.id, 'permanent', 'email');
+    await insertFailed(bob.id, 'timeout', 'whatsapp');
+    const replayUrl = '/api/internal/notifications/messages/replay';
+    assert.equal((await appBare.inject({ method: 'POST', url: replayUrl, headers: { 'x-veltrixeye-worker-token': 'anything' }, payload: {} })).statusCode, 404);
+    assert.equal((await app.inject({ method: 'POST', url: replayUrl, payload: {} })).statusCode, 401);
+    assert.equal((await app.inject({ method: 'POST', url: replayUrl, headers: worker, payload: { limit: 5000 } })).statusCode, 400);
+    assert.equal((await app.inject({ method: 'POST', url: replayUrl, headers: worker, payload: { id: 'x' } })).statusCode, 400, 'rows can never be named');
+    const replayed = await app.inject({ method: 'POST', url: replayUrl, headers: worker, payload: { scope: 'user', channel: 'email', limit: 1 } });
+    assert.equal(replayed.statusCode, 200, replayed.body);
+    assert.deepEqual(replayed.json(), { replayed: 1 });
+    const statuses = await pool.query<{ failure_category: string; status: string; attempts: number }>(`SELECT failure_category, status, attempts FROM message_deliveries WHERE user_id = $1 AND alert_key = 'replay-test' ORDER BY created_at`, [alice.id]);
+    // Oldest recoverable first (timeout), then the configuration failure, never the permanent one.
+    assert.deepEqual(statuses.rows.map((r) => `${r.failure_category}:${r.status}:${r.attempts}`), ['none:pending:0', 'configuration:failed:5', 'permanent:failed:5']);
+    const rest = await app.inject({ method: 'POST', url: replayUrl, headers: worker, payload: {} });
+    assert.deepEqual(rest.json(), { replayed: 2 }, 'the remaining configuration failure + bob\'s WhatsApp timeout');
+    const audit = await pool.query<{ metadata: { replayed: number; channel: string | null } }>(`SELECT metadata FROM audit_events WHERE action = 'notification.replay' ORDER BY id DESC LIMIT 1`);
+    assert.deepEqual(audit.rows[0]!.metadata, { scope: null, channel: null, limit: null, replayed: 2 });
   });
 
   test('settings: defaults, strict schema, essential categories immutable, no user id can be supplied, WhatsApp channel needs consent', async () => {
@@ -287,9 +316,10 @@ describe('Central notification system — HTTP surface', () => {
     assert.equal(afterOut.json().channels.whatsapp, false, 'the channel switch falls back when consent is withdrawn');
     assert.equal(afterOut.json().whatsapp.verified, true, 'the number itself stays verified');
 
-    // Another account cannot claim Alice's number (phone request #2)
+    // Another account cannot claim Alice's number (phone request #2) — 409, the
+    // same answer a concurrent claim gets (never a 500, never a 200).
     const stolen = await app.inject({ method: 'POST', url: '/api/notifications/phone', headers: { cookie: mallory.cookie }, payload: { phone: '+233 20 555 0101' } });
-    assert.equal(stolen.statusCode, 400);
+    assert.equal(stolen.statusCode, 409);
     assert.equal(stolen.json().error.code, 'phone_unavailable');
     const malloryJobs = await pool.query(`SELECT count(*)::int AS n FROM message_deliveries WHERE user_id = $1 AND template = 'phone.verification.whatsapp.v1'`, [mallory.id]);
     assert.equal(malloryJobs.rows[0]!.n, 0, 'no code was sent anywhere on the attacker\'s request');

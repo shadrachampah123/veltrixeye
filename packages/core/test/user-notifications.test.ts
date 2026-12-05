@@ -25,6 +25,7 @@ import {
   PhoneVerificationService,
   PhoneVerificationError,
   runSubscriptionExpiryReminders,
+  subscriptionReminderTier,
   UserNotificationService,
   UserNotificationSettingsService,
   createPool,
@@ -708,13 +709,23 @@ describe('0041 — database-backed behaviour', () => {
     assert.equal((await quiet.states()).find((s) => s.key === 'api_ready')?.status, 'firing');
   });
 
-  test('subscription expiry reminders: one per subscription per day, only for active paid plans inside the window', async () => {
+  test('subscription expiry reminders: tiers 7/3/1 days, idempotent per tier and period, only for active paid plans inside the window', async () => {
     // subscriptions.user_id is unique → one account per scenario row.
     const user = await makeUser('Expiring');
-    await pool.query(
-      `INSERT INTO subscriptions (user_id, plan, status, provider, current_period_start, current_period_end) VALUES ($1, 'pro', 'active', 'paystack', now(), now() + interval '3 days')`,
-      [user.id],
-    );
+    const now = new Date('2026-12-04T09:00:00Z');
+    const run = (dayOffset: number) => runSubscriptionExpiryReminders({ pool, notifications, now: () => new Date(now.getTime() + dayOffset * 86_400_000) });
+    const insertSub = (id: string, days: number) =>
+      pool.query(
+        `INSERT INTO subscriptions (user_id, plan, status, provider, current_period_start, current_period_end) VALUES ($1, 'pro', 'active', 'paystack', now(), $2)`,
+        [id, new Date(now.getTime() + days * 86_400_000).toISOString()],
+      );
+    // A ends in 2.5 days: 3-day tier today (2.5 ≤ 3), final-day tier on day 2
+    // (0.5 days left); day 1 (1.5 days) is still the 3-day tier → deduplicated.
+    await insertSub(user.id, 2.5);
+    // B ends in 6.5 days: 7-day tier today, 3-day tier on day 4 (2.5 left),
+    // final-day tier on day 6 (0.5 left); every other day deduplicates.
+    const week = await makeUser('ExpiringWeek');
+    await insertSub(week.id, 6.5);
     for (const [plan, status, provider, days] of [['premium', 'canceled', 'paystack', 3], ['pro', 'active', 'paystack', 30], ['free', 'active', null, 3]] as const) {
       const other = await makeUser();
       await pool.query(
@@ -722,15 +733,33 @@ describe('0041 — database-backed behaviour', () => {
         [other.id, plan, status, provider, String(days)],
       );
     }
-    const now = new Date('2026-12-04T09:00:00Z');
-    const first = await runSubscriptionExpiryReminders({ pool, notifications, now: () => now });
-    assert.deepEqual(first, { scanned: 1, notified: 1 });
-    const again = await runSubscriptionExpiryReminders({ pool, notifications, now: () => now });
-    assert.equal(again.notified, 0, 'same UTC day → deduplicated');
-    const nextDay = await runSubscriptionExpiryReminders({ pool, notifications, now: () => new Date(now.getTime() + 86_400_000) });
-    assert.equal(nextDay.notified, 1, 'next UTC day → one more reminder');
+    assert.equal(subscriptionReminderTier(6.5), 7);
+    assert.equal(subscriptionReminderTier(7), 7);
+    assert.equal(subscriptionReminderTier(7.01), null);
+    assert.equal(subscriptionReminderTier(3), 3);
+    assert.equal(subscriptionReminderTier(2.9), 3);
+    assert.equal(subscriptionReminderTier(1), 1);
+    assert.equal(subscriptionReminderTier(0.5), 1);
+    assert.equal(subscriptionReminderTier(5, 2), null, 'a narrower window suppresses the 7-day tier');
+    assert.equal(subscriptionReminderTier(Number.NaN), null);
+
+    const perDay: number[] = [];
+    for (let day = 0; day < 7; day += 1) {
+      const result = await run(day);
+      perDay.push(result.notified);
+      // A second pass on the same day never sends anything.
+      assert.equal((await run(day)).notified, 0, `day ${day}: same tier twice → deduplicated`);
+    }
+    assert.deepEqual(perDay, [2, 0, 1, 0, 1, 0, 1], 'A: days 0, 2 · B: days 0, 4, 6');
+    const count = async (id: string) => Number((await pool.query(`SELECT count(*)::text AS n FROM notifications WHERE user_id = $1 AND event_type = 'subscription_expiring'`, [id])).rows[0].n);
+    assert.equal(await count(user.id), 2, 'at most one per tier');
+    assert.equal(await count(week.id), 3, '7-day + 3-day + final-day tiers — never seven');
+    // A renewed period (new current_period_end) starts the cadence over: the
+    // same tier is NOT deduplicated against the previous period.
+    await pool.query(`UPDATE subscriptions SET current_period_end = $2 WHERE user_id = $1`, [user.id, new Date(now.getTime() + 6 * 86_400_000 + 5 * 86_400_000).toISOString()]);
+    assert.equal((await run(6)).notified, 1, 'new period, 5 days left → the 7-day tier fires again');
+    assert.equal(await count(user.id), 3);
     const rows = await pool.query<{ data: { plan?: string; expiresAt?: string } | null }>(`SELECT data FROM notifications WHERE user_id = $1 AND event_type = 'subscription_expiring'`, [user.id]);
-    assert.equal(rows.rows.length, 2);
     assert.equal(rows.rows[0]!.data?.plan, 'pro');
     assert.ok(rows.rows[0]!.data?.expiresAt);
   });

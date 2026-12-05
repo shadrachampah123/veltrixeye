@@ -252,12 +252,24 @@ export {
   type MessageQueryable,
 } from './notifications/message-dispatcher.js';
 export {
+  WhatsAppWebhookHandler,
+  classifyWhatsAppWebhook,
+  verifyWhatsAppSignature,
+  WHATSAPP_OPT_OUT_KEYWORDS,
+  WHATSAPP_SIGNATURE_HEADER,
+  type WhatsAppDeliveryStatus,
+  type WhatsAppWebhookFacts,
+  type WhatsAppWebhookResult,
+} from './notifications/whatsapp-webhook.js';
+export {
   UserNotificationService,
   renderUserNotification,
   type NotifyInput,
   type NotifyResult,
   type UserNotificationServiceOptions,
   type UserNotificationChannels,
+  type UserNotificationPool,
+  DEFAULT_APP_ORIGIN,
 } from './notifications/user-notifications.js';
 export {
   PhoneVerificationService,
@@ -285,6 +297,8 @@ export {
 export { MonitoringService } from './monitoring/service.js';
 export {
   runSubscriptionExpiryReminders,
+  subscriptionReminderTier,
+  SUBSCRIPTION_EXPIRY_REMINDER_DAYS,
   type SubscriptionExpiryReminderDeps,
   type SubscriptionExpiryReminderResult,
 } from './billing/expiry-reminders.js';

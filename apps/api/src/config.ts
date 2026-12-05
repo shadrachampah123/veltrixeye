@@ -261,6 +261,16 @@ const baseEnvSchema = z.object({
   /** Master switch for registering the WhatsApp adapter (default on; still needs token + id). */
   WHATSAPP_ENABLED: boolEnv(true),
   /**
+   * Meta app secret used to verify inbound WhatsApp webhooks
+   * (`X-Hub-Signature-256`). EMPTY = the webhook routes do not exist (404) AND
+   * user-facing WhatsApp messaging stays disabled: Meta requires STOP opt-outs
+   * to be honoured, which is only possible with the webhook. Administrative
+   * alerts to the operator's own number are not affected.
+   */
+  WHATSAPP_APP_SECRET: z.string().max(512).default(''),
+  /** Shared secret for Meta's webhook subscription handshake (`hub.verify_token`). */
+  WHATSAPP_WEBHOOK_VERIFY_TOKEN: z.string().max(256).default(''),
+  /**
    * Server-side secret that salts verification-code digests (generate with
    * `openssl rand -hex 32`). EMPTY = phone verification endpoint unavailable.
    */
@@ -532,6 +542,9 @@ export interface NotificationConfig {
     templateLanguage: string;
     verificationTemplateName: string;
     verificationTemplateLanguage: string;
+    /** EMPTY = inbound webhook (STOP opt-out, delivery status) not available. */
+    appSecret: string;
+    webhookVerifyToken: string;
   };
   phoneVerification: {
     /** Empty ⇒ the phone verification endpoint is unavailable (503). */
@@ -744,6 +757,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
         templateLanguage: values.WHATSAPP_TEMPLATE_LANGUAGE,
         verificationTemplateName: values.WHATSAPP_VERIFICATION_TEMPLATE_NAME,
         verificationTemplateLanguage: values.WHATSAPP_VERIFICATION_TEMPLATE_LANGUAGE,
+        appSecret: values.WHATSAPP_APP_SECRET,
+        webhookVerifyToken: values.WHATSAPP_WEBHOOK_VERIFY_TOKEN,
       },
       phoneVerification: {
         pepper: values.PHONE_VERIFICATION_PEPPER,

@@ -20,6 +20,12 @@ export interface MessagePayload {
         /** `verification` selects the deployment's Authentication-category template. */
         templateRole?: 'default' | 'verification';
         parameters?: string[];
+        /**
+         * Verification codes only: the digest of the code in `parameters`. The
+         * send-time consent gate compares it with the user's CURRENT pending
+         * code, so a job for a superseded code is never sent.
+         */
+        codeHash?: string;
       }
     | { kind: 'text' };
 }
