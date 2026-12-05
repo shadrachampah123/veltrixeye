@@ -498,23 +498,31 @@ describe('Setup-alert e-mail — positive detections only', () => {
     const now = nowMs();
     const instrumentId = await seedStore('commodity', 'XAUUSD', now);
 
-    // The detector "finds" a fresh setup on every scan (different anchor →
-    // a new setup row), as a new market structure would in production.
+    // Real detection semantics (migration 0009): the setup identity is
+    // (version, instrument, direction, anchor). The stub keeps one setup per
+    // anchor — a new anchor is a NEW setup, the same anchor replays the old one.
+    const byAnchor = new Map<number, string>();
     const scanner = makeHarness({
       detect: async ({ direction, asOf }) => {
         if (direction !== 'long') return null;
+        const existing = byAnchor.get(asOf);
+        if (existing) return { setupId: existing, created: false };
         const setupId = await insertSetup({ versionId, instrumentId, direction: 'long', asOf });
+        byAnchor.set(asOf, setupId);
         return { setupId, created: true };
       },
     });
 
     const first = await scanner.triggerScan({ strategyId, force: true, initiatedBy: owner.id, nowMs: now });
-    // Advance the clock past the 15m entry bar so the scan anchor moves.
-    const later = now + MIN15_MS * 3;
+    // Advance the clock by two full setup-timeframe (1h) bars so the second
+    // scan is anchored on a different, later bar — deterministic at any
+    // wall-clock time the suite happens to start.
+    const later = now + 2 * HOUR_MS;
     await seedStore('commodity', 'XAUUSD', later);
     const second = await scanner.triggerScan({ strategyId, force: true, initiatedBy: owner.id, nowMs: later });
 
     assert.equal(first.run.alertsCreated, 1);
+    assert.equal(byAnchor.size, 2, 'the second scan was anchored on a new bar → a new setup');
     assert.equal(second.run.alertsCreated, 1, 'a materially new setup is alerted');
     const jobs = await emailJobs(owner.id);
     assert.equal(jobs.length, 2, 'two distinct setups → two e-mails');
