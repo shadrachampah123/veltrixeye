@@ -30,3 +30,17 @@ export const Errors = {
 export function isDomainError(err: unknown): err is DomainError {
   return err instanceof DomainError;
 }
+
+/**
+ * PostgreSQL SQLSTATEs for a date/time value the database refuses
+ * (`22007` invalid datetime format, `22008` datetime field overflow,
+ * `2200E` datetime value out of range). When the value came from a client
+ * (e.g. a pagination cursor) this is a client error, never a 500.
+ */
+const POSTGRES_DATETIME_SQLSTATES: ReadonlySet<string> = new Set(['22007', '22008', '2200E']);
+
+export function isPostgresDateTimeError(err: unknown): boolean {
+  if (typeof err !== 'object' || err === null) return false;
+  const code = (err as { code?: unknown }).code;
+  return typeof code === 'string' && POSTGRES_DATETIME_SQLSTATES.has(code);
+}

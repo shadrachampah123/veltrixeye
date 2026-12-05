@@ -18,6 +18,12 @@
  *     gate (digest mismatch), never delivered.
  * L10 `replayFailed` re-enqueues recoverable failures only, honouring the
  *     scope/channel/limit filters; permanent rejections are left alone.
+ * R1  (second review) A row whose lease expires on its FINAL attempt must not
+ *     return to `pending`: the claim would push `attempts` past
+ *     `max_attempts`, the table CHECK rejects the whole statement and every
+ *     later batch fails. Such rows dead-letter as `failed`/`stale`, the claim
+ *     only takes rows with attempts left, and one exhausted job can never
+ *     block the queue.
  */
 import { test, before, after, describe } from 'node:test';
 import assert from 'node:assert/strict';
@@ -126,8 +132,8 @@ async function makeUser(): Promise<string> {
 }
 
 async function row(id: string) {
-  const { rows } = await pool.query<{ status: string; attempts: number; locked_by: string | null; failure_category: string; payload: { whatsapp?: { parameters?: string[]; templateRole?: string } } }>(
-    `SELECT status, attempts, locked_by, failure_category, payload FROM message_deliveries WHERE id = $1`,
+  const { rows } = await pool.query<{ status: string; attempts: number; locked_by: string | null; failure_category: string; last_error: string | null; payload: { whatsapp?: { parameters?: string[]; templateRole?: string } } }>(
+    `SELECT status, attempts, locked_by, failure_category, last_error, payload FROM message_deliveries WHERE id = $1`,
     [id],
   );
   return rows[0]!;
@@ -297,6 +303,118 @@ describe('review follow-up — outbox concurrency and atomicity', () => {
     assert.equal(final.locked_by, null);
   });
 
+  test('R1: a lease lost on the final attempt dead-letters instead of blocking the queue; the dispatcher keeps working and the row stays replayable', async () => {
+    await drainQueue();
+    // A worker claimed this row on its last attempt (attempts 4 → 5) and died
+    // before recording an outcome; its lease has long expired.
+    const exhausted = await enqueueRaw({ status: 'processing', attempts: 5, lockedBy: 'dead-worker' });
+    await pool.query(`UPDATE message_deliveries SET locked_at = now() - interval '1 hour' WHERE id = $1`, [exhausted]);
+    // An unrelated, perfectly healthy notification.
+    const healthy = await enqueueRaw();
+    const provider = fakeProvider('email', () => ({ outcome: 'delivered' }));
+    const registry = createNotificationProviderRegistry();
+    registry.register(provider);
+    const d = dispatcher(registry);
+
+    // Before the fix this call threw 23514 (attempts <= max_attempts) on every run.
+    const first = await d.runOnce(25);
+    assert.deepEqual(first, { claimed: 1, delivered: 1, retried: 0, failed: 0, unavailable: 0, skipped: 0, recovered: 0, requeued: 0, deadLettered: 1, leaseLost: 0 });
+    const dead = await row(exhausted);
+    assert.equal(dead.status, 'failed');
+    assert.equal(dead.failure_category, 'stale');
+    assert.equal(dead.attempts, 5, 'the budget is not exceeded');
+    assert.equal(dead.locked_by, null);
+    assert.match(dead.last_error ?? '', /Lease expired with no attempts left/);
+    assert.equal(JSON.stringify(dead).includes('dead-worker'), false, 'no worker id in the ledger');
+    assert.equal((await row(healthy)).status, 'delivered', 'the healthy notification is delivered in the same run');
+    assert.equal(provider.sent.length, 1);
+
+    // The queue keeps working: nothing to do, and nothing throws.
+    const second = await d.runOnce(25);
+    assert.equal(second.claimed, 0);
+    assert.equal(second.deadLettered, 0);
+    assert.equal(second.recovered, 0);
+    const depth = await d.depth();
+    assert.equal(depth.pending + depth.processing + depth.unavailable, 0, 'nothing is left in flight');
+    assert.equal(depth.delivered >= 1 && depth.failed >= 1, true);
+
+    // The dead-lettered row is not lost: an operator can replay it (category
+    // `stale` is recoverable) and the next batch delivers it.
+    assert.deepEqual(await d.replayFailed({ scope: 'admin', channel: 'email' }), { replayed: 1 });
+    const third = await d.runOnce(25);
+    assert.equal(third.claimed, 1);
+    assert.equal(third.delivered, 1);
+    assert.equal((await row(exhausted)).status, 'delivered');
+    assert.equal((await row(exhausted)).attempts, 1, 'fresh budget after the replay');
+  });
+
+  test('R1: an expired row with attempts left is still recovered to pending and delivered (ordinary stale recovery unchanged)', async () => {
+    await drainQueue();
+    const stale = await enqueueRaw({ status: 'processing', attempts: 2, lockedBy: 'slow-worker' });
+    await pool.query(`UPDATE message_deliveries SET locked_at = now() - interval '1 hour' WHERE id = $1`, [stale]);
+    const healthy = await enqueueRaw();
+    const registry = createNotificationProviderRegistry();
+    registry.register(fakeProvider('email', () => ({ outcome: 'delivered' })));
+    const result = await dispatcher(registry).runOnce(25);
+    assert.equal(result.recovered, 1, 'back to pending, then claimed in the same run');
+    assert.equal(result.deadLettered, 0);
+    assert.equal(result.claimed, 2);
+    assert.equal(result.delivered, 2);
+    const r = await row(stale);
+    assert.equal(r.status, 'delivered');
+    assert.equal(r.attempts, 3, 'the lost attempt still counts');
+    assert.equal(r.failure_category, 'none');
+    assert.equal((await row(healthy)).status, 'delivered');
+  });
+
+  test('R1: a pending row with no attempts left (legacy data) is swept to failed/stale and never claimed; the claim guard alone never aborts a batch', async () => {
+    await drainQueue();
+    // Only older code could leave this state; the guard in claim() skips it and
+    // the recovery pass gives it a terminal, replayable status.
+    const lingering = await enqueueRaw({ status: 'pending', attempts: 5 });
+    const healthy = await enqueueRaw();
+    const registry = createNotificationProviderRegistry();
+    registry.register(fakeProvider('email', () => ({ outcome: 'delivered' })));
+    const result = await dispatcher(registry).runOnce(25);
+    assert.equal(result.claimed, 1, 'the exhausted row is not claimable');
+    assert.equal(result.delivered, 1);
+    assert.equal(result.deadLettered, 1);
+    const r = await row(lingering);
+    assert.equal(r.status, 'failed');
+    assert.equal(r.failure_category, 'stale');
+    assert.equal(r.attempts, 5);
+    assert.match(r.last_error ?? '', /exhausted while pending/);
+    assert.equal((await row(healthy)).status, 'delivered');
+  });
+
+  test('R1: requeueUnavailable only re-queues rows with attempts left; an unavailable row that spent its budget dead-letters as configuration', async () => {
+    await drainQueue();
+    const exhausted = await enqueueRaw({ status: 'unavailable', attempts: 5, failureCategory: 'configuration' });
+    const waiting = await enqueueRaw({ status: 'unavailable', attempts: 1, failureCategory: 'configuration' });
+    const healthy = await enqueueRaw();
+    const registry = createNotificationProviderRegistry();
+    registry.register(fakeProvider('email', () => ({ outcome: 'delivered' })));
+    const result = await dispatcher(registry).runOnce(25);
+    assert.equal(result.requeued, 1, 'the row with attempts left goes back to pending');
+    assert.equal(result.deadLettered, 1);
+    assert.equal(result.claimed, 2, 're-queued row + healthy row');
+    assert.equal(result.delivered, 2);
+    const dead = await row(exhausted);
+    assert.equal(dead.status, 'failed');
+    assert.equal(dead.failure_category, 'configuration', 'replayable once the provider exists');
+    assert.equal(dead.attempts, 5);
+    assert.match(dead.last_error ?? '', /unavailable on every attempt/);
+    assert.equal((await row(waiting)).status, 'delivered');
+    assert.equal((await row(healthy)).status, 'delivered');
+    const again = await dispatcher(registry).runOnce(25);
+    assert.equal(again.claimed, 0);
+    assert.equal(again.requeued, 0);
+    assert.equal(again.deadLettered, 0);
+    const maintenance = await dispatcher(registry).runMaintenance({ retentionDays: 30, monitoringRetentionDays: 30 });
+    assert.equal(maintenance.deadLettered, 0);
+    assert.equal(maintenance.recovered, 0);
+  });
+
   test('L1: the plaintext verification code is redacted from the payload on terminal states but kept for a retry', async () => {
     const verificationPayload = {
       template: 'phone.verification.whatsapp.v1',
@@ -402,6 +520,10 @@ describe('review follow-up — outbox concurrency and atomicity', () => {
   });
 
   test('L10: replayFailed re-enqueues only recoverable failures, oldest first, honouring scope/channel/limit', async () => {
+    // Earlier tests deliberately leave dead-lettered rows behind (that is their
+    // point): replay + drain them so the counts below are exact.
+    await drainQueue();
+    await dispatcher(drain).replayFailed();
     await drainQueue();
     const old = new Date('2026-12-01T00:00:00Z');
     const newer = new Date('2026-12-02T00:00:00Z');

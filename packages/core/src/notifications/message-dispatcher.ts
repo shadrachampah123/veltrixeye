@@ -22,7 +22,11 @@ import type { MessageSendRequest } from './message-types.js';
  *   - the lease is re-asserted immediately before every send and the send is
  *     skipped if the lease was lost, so a slow batch (or a slow provider) can
  *     never race a stale-row recovery into a second delivery;
- *   - a crashed worker's stale `processing` rows return to `pending`;
+ *   - a crashed worker's stale `processing` rows return to `pending` — unless
+ *     their attempt budget is exhausted, in which case they dead-letter as
+ *     `failed`/`stale`: the claim only ever takes rows with attempts left, so
+ *     the `attempts <= max_attempts` CHECK can never abort a batch and one
+ *     exhausted job can never block the queue;
  *   - transient failures retry with the same bounded exponential backoff and
  *     deterministic jitter; permanent failures and exhausted budgets dead-letter
  *     and can be replayed explicitly (`replayFailed`) by an operator;
@@ -69,6 +73,11 @@ export interface MessageRunResult {
   skipped: number;
   recovered: number;
   requeued: number;
+  /**
+   * Expired / exhausted rows moved straight to `failed` by the recovery pass
+   * (lease lost on the final attempt, or channel unavailable on every attempt).
+   */
+  deadLettered: number;
   /** Claimed rows whose lease had already been taken over by another worker. */
   leaseLost: number;
 }
@@ -88,6 +97,7 @@ export interface MessageReplayResult {
 export interface MessageMaintenanceResult {
   recovered: number;
   requeued: number;
+  deadLettered: number;
   deleted: number;
   monitoringDeleted: number;
   depth: Record<'pending' | 'processing' | 'delivered' | 'failed' | 'unavailable' | 'skipped', number>;
@@ -105,6 +115,14 @@ export interface MessageDispatcherOptions {
 
 const NOOP_LOGGER: DeliveryWorkerLogger = { info() {}, warn() {}, error() {} };
 
+/** Operator-facing, PII-free explanations for rows dead-lettered by recovery. */
+const STALE_EXHAUSTED_ERROR =
+  'Lease expired with no attempts left: the worker that held this job never recorded an outcome. Dead-lettered; replay after fixing the cause.';
+const LINGERING_EXHAUSTED_ERROR =
+  'Attempt budget already exhausted while pending. Dead-lettered; replay after fixing the cause.';
+const UNAVAILABLE_EXHAUSTED_ERROR =
+  'Channel unavailable on every attempt (no configured provider at send time). Dead-lettered; replay once the provider is configured.';
+
 export class MessageDispatcher {
   private readonly workerId = `msg-${process.pid}-${Math.random().toString(36).slice(2, 10)}`;
 
@@ -118,10 +136,14 @@ export class MessageDispatcher {
   async runOnce(batchSize?: number): Promise<MessageRunResult> {
     const limit = Math.max(1, Math.min(200, Math.trunc(batchSize ?? this.options.policy.batchSize)));
     const result: MessageRunResult = {
-      claimed: 0, delivered: 0, retried: 0, failed: 0, unavailable: 0, skipped: 0, recovered: 0, requeued: 0, leaseLost: 0,
+      claimed: 0, delivered: 0, retried: 0, failed: 0, unavailable: 0, skipped: 0, recovered: 0, requeued: 0, deadLettered: 0, leaseLost: 0,
     };
-    result.recovered = await this.recoverStale();
-    result.requeued = await this.requeueUnavailable();
+    const recovery = await this.recoverStale();
+    result.recovered = recovery.recovered;
+    result.deadLettered += recovery.deadLettered;
+    const requeue = await this.requeueUnavailable();
+    result.requeued = requeue.requeued;
+    result.deadLettered += requeue.deadLettered;
 
     const jobs = await this.claim(limit);
     result.claimed = jobs.length;
@@ -198,8 +220,8 @@ export class MessageDispatcher {
   }
 
   async runMaintenance(options: { retentionDays: number; monitoringRetentionDays: number }): Promise<MessageMaintenanceResult> {
-    const recovered = await this.recoverStale();
-    const requeued = await this.requeueUnavailable();
+    const recovery = await this.recoverStale();
+    const requeue = await this.requeueUnavailable();
     const deleted = await this.pool
       .query(
         `DELETE FROM message_deliveries
@@ -213,7 +235,14 @@ export class MessageDispatcher {
         String(Math.max(1, Math.trunc(options.monitoringRetentionDays))),
       ])
       .then((r) => r.rowCount ?? 0);
-    return { recovered, requeued, deleted, monitoringDeleted, depth: await this.depth() };
+    return {
+      recovered: recovery.recovered,
+      requeued: requeue.requeued,
+      deadLettered: recovery.deadLettered + requeue.deadLettered,
+      deleted,
+      monitoringDeleted,
+      depth: await this.depth(),
+    };
   }
 
   /**
@@ -253,7 +282,19 @@ export class MessageDispatcher {
     return depth;
   }
 
-  private async recoverStale(): Promise<number> {
+  /**
+   * Lease expiry, for any worker's stale rows:
+   *  1. `processing` past the lease with attempts left → back to `pending`;
+   *  2. `processing` past the lease with NO attempts left → `failed`/`stale`.
+   *     Returning these to `pending` would make the next claim write
+   *     `attempts + 1 > max_attempts`, which the table CHECK rejects — and that
+   *     one row would abort every subsequent batch (reproduced in review);
+   *  3. `pending` with no attempts left (only older code could leave these) →
+   *     `failed`/`stale`, so they cannot linger unclaimable forever.
+   * Dead-lettered rows keep a `stale` category and are replayable.
+   */
+  private async recoverStale(): Promise<{ recovered: number; deadLettered: number }> {
+    const lease = String(Math.max(1_000, Math.trunc(this.options.policy.leaseMs)));
     const { rowCount } = await this.pool.query(
       `UPDATE message_deliveries
           SET status = 'pending',
@@ -262,22 +303,70 @@ export class MessageDispatcher {
               failure_category = 'stale',
               next_attempt_at = now()
         WHERE status = 'processing'
-          AND locked_at < now() - ($1 || ' milliseconds')::interval`,
-      [String(Math.max(1_000, Math.trunc(this.options.policy.leaseMs)))],
+          AND locked_at < now() - ($1 || ' milliseconds')::interval
+          AND attempts < max_attempts`,
+      [lease],
     );
-    return rowCount ?? 0;
+    const expired = await this.pool.query(
+      `UPDATE message_deliveries
+          SET status = 'failed',
+              failure_category = 'stale',
+              last_error = $2,
+              locked_at = NULL,
+              locked_by = NULL
+        WHERE status = 'processing'
+          AND locked_at < now() - ($1 || ' milliseconds')::interval
+          AND attempts >= max_attempts`,
+      [lease, STALE_EXHAUSTED_ERROR],
+    );
+    const lingering = await this.pool.query(
+      `UPDATE message_deliveries
+          SET status = 'failed',
+              failure_category = 'stale',
+              last_error = $1,
+              locked_at = NULL,
+              locked_by = NULL
+        WHERE status = 'pending'
+          AND attempts >= max_attempts`,
+      [LINGERING_EXHAUSTED_ERROR],
+    );
+    const deadLettered = (expired.rowCount ?? 0) + (lingering.rowCount ?? 0);
+    if (deadLettered > 0) {
+      this.logger().warn('message delivery dead-lettered (attempt budget exhausted before an outcome was recorded)', {
+        expired: expired.rowCount ?? 0,
+        lingering: lingering.rowCount ?? 0,
+      });
+    }
+    return { recovered: rowCount ?? 0, deadLettered };
   }
 
-  private async requeueUnavailable(): Promise<number> {
+  /**
+   * A channel that was missing at send time (`unavailable`) is store-and-
+   * forward: once a provider exists the rows go back to `pending` — but only
+   * while they have attempts left. Rows that spent their whole budget finding
+   * no provider dead-letter as `failed`/`configuration` (replayable) instead of
+   * becoming unclaimable `pending` rows.
+   */
+  private async requeueUnavailable(): Promise<{ requeued: number; deadLettered: number }> {
     const configured = this.providers.configuredChannels().filter((c): c is 'email' | 'whatsapp' => c === 'email' || c === 'whatsapp');
-    if (configured.length === 0) return 0;
+    if (configured.length === 0) return { requeued: 0, deadLettered: 0 };
     const { rowCount } = await this.pool.query(
       `UPDATE message_deliveries
           SET status = 'pending', next_attempt_at = now()
-        WHERE status = 'unavailable' AND channel = ANY($1::text[])`,
+        WHERE status = 'unavailable' AND channel = ANY($1::text[]) AND attempts < max_attempts`,
       [configured],
     );
-    return rowCount ?? 0;
+    const exhausted = await this.pool.query(
+      `UPDATE message_deliveries
+          SET status = 'failed',
+              failure_category = 'configuration',
+              last_error = $2,
+              locked_at = NULL,
+              locked_by = NULL
+        WHERE status = 'unavailable' AND channel = ANY($1::text[]) AND attempts >= max_attempts`,
+      [configured, UNAVAILABLE_EXHAUSTED_ERROR],
+    );
+    return { requeued: rowCount ?? 0, deadLettered: exhausted.rowCount ?? 0 };
   }
 
   private async claim(limit: number): Promise<MessageJobRow[]> {
@@ -289,6 +378,9 @@ export class MessageDispatcher {
       `WITH picked AS (
          SELECT id FROM message_deliveries
           WHERE status = 'pending' AND next_attempt_at <= now()
+            -- Never push attempts past max_attempts (table CHECK): an
+            -- exhausted row would abort this whole statement.
+            AND attempts < max_attempts
           ORDER BY next_attempt_at ASC, created_at ASC
           LIMIT $1
           FOR UPDATE SKIP LOCKED

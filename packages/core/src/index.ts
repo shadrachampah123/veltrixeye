@@ -32,7 +32,7 @@ export {
 } from './db/migrate.js';
 
 // Errors
-export { DomainError, Errors, isDomainError } from './errors.js';
+export { DomainError, Errors, isDomainError, isPostgresDateTimeError } from './errors.js';
 
 // Auth
 export { hashPassword, verifyPassword } from './auth/passwords.js';

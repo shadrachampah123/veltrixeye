@@ -124,7 +124,11 @@ through the strategy engine's own access-controlled path.
   `category`), `GET /api/notifications/unread-count`,
   `POST /api/notifications/:id/read`, `POST /api/notifications/read-all`.
   Every query is scoped by the session user; a foreign or unknown id answers
-  **404**, so ids cannot be probed. The response never contains the recipient
+  **404**, so ids cannot be probed. `before` is validated as a real calendar
+  date-time plus UUID (the regex alone would accept `9999-99-99T99:99:99…`):
+  a malformed or impossible cursor is **400 `invalid_input`** naming the
+  field, never a 500 — a PostgreSQL date/time rejection is translated the
+  same way. The response never contains the recipient
   address or phone number, but does include per-channel delivery status
   (`pending / processing / delivered / failed / unavailable / skipped` and the
   failure category) so the UI can say "e-mail could not be delivered".
@@ -301,8 +305,16 @@ records the recovery. Message content: `[SEVERITY][DOWN|MISSED|REPEATED INTERRUP
 - **Claim**: ONE statement — `WITH picked AS (SELECT … FOR UPDATE SKIP LOCKED)
   UPDATE … FROM picked … RETURNING` — so two dispatchers can never both receive
   a row; the rows `RETURNING` yields are exactly the rows this call moved to
-  `processing`. Lease `locked_by`/`locked_at`; rows stuck in `processing` past
-  the lease are recovered to `pending` at the start of every run.
+  `processing`. Only rows with attempts left are claimable
+  (`attempts < max_attempts`): the table CHECK `attempts <= max_attempts` would
+  otherwise reject the whole statement and one exhausted row would block every
+  later batch. Lease `locked_by`/`locked_at`; rows stuck in `processing` past
+  the lease are recovered to `pending` at the start of every run — **unless
+  their attempt budget is exhausted**, in which case they dead-letter as
+  `failed`/`stale` with an explanatory `last_error` (replayable). The run result
+  reports them as `deadLettered`; `recovered` counts only rows returned to
+  `pending`. `unavailable` rows are re-queued once their channel is configured,
+  again only while they have attempts left (otherwise `failed`/`configuration`).
 - **Lease during a batch**: the lease is re-asserted immediately before every
   send; a row that another worker recovered in the meantime is counted as
   `leaseLost` and skipped. Every outcome write is owner-scoped

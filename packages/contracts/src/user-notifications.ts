@@ -163,7 +163,30 @@ export type UserNotificationItem = z.infer<typeof userNotificationItemSchema>;
 
 export const USER_NOTIFICATION_CURSOR_RE =
   /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z\|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-export const userNotificationCursorSchema = z.string().regex(USER_NOTIFICATION_CURSOR_RE, 'invalid notification cursor');
+
+/**
+ * True for a REAL calendar date-time in the cursor's fixed shape. The regex
+ * only checks digit classes, so `9999-99-99T99:99:99.999999Z` or February 30
+ * would pass it and PostgreSQL would reject the cast — that must be a client
+ * error (400), never a 500. Server-issued cursors come from `to_char` of a
+ * real timestamp and always satisfy this.
+ */
+export function isValidNotificationCursorTimestamp(value: string): boolean {
+  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})\.\d{6}Z$/.exec(value);
+  if (!match) return false;
+  // Six captures are guaranteed by the regex; the defaults only satisfy the
+  // compiler's unchecked-index access.
+  const [year = 0, month = 0, day = 0, hour = 0, minute = 0, second = 0] = match.slice(1, 7).map(Number);
+  if (year < 1 || month < 1 || month > 12 || day < 1 || hour > 23 || minute > 59 || second > 59) return false;
+  const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+  const daysInMonth = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1] ?? 0;
+  return day <= daysInMonth;
+}
+
+export const userNotificationCursorSchema = z
+  .string()
+  .regex(USER_NOTIFICATION_CURSOR_RE, 'invalid notification cursor')
+  .refine((value) => isValidNotificationCursorTimestamp(value.split('|')[0] ?? ''), { message: 'invalid notification cursor' });
 export const userNotificationListQuerySchema = z
   .object({
     unread: z

@@ -10,7 +10,7 @@ import {
   userNotificationSettingsRequestSchema,
   type WhatsappStatus,
 } from '@veltrixeye/contracts';
-import { Errors, PhoneVerificationError, runSubscriptionExpiryReminders } from '@veltrixeye/core';
+import { Errors, PhoneVerificationError, isPostgresDateTimeError, runSubscriptionExpiryReminders } from '@veltrixeye/core';
 import type { AppContext } from '../app.js';
 import type { AppConfig } from '../config.js';
 import { sendZodError } from '../errors.js';
@@ -80,7 +80,14 @@ export async function userNotificationRoutes(
     if (!ok) return;
     const parsed = userNotificationListQuerySchema.safeParse(req.query ?? {});
     if (!parsed.success) { sendZodError(reply, parsed.error, 'query'); return; }
-    return ctx.userNotifications.list((req as AuthenticatedRequest).user.id, parsed.data);
+    try {
+      return await ctx.userNotifications.list((req as AuthenticatedRequest).user.id, parsed.data);
+    } catch (err) {
+      // Defence in depth: a cursor that passed the contract but not
+      // PostgreSQL's own calendar rules is a client error, never a 500.
+      if (isPostgresDateTimeError(err)) throw Errors.invalidInput('Invalid query: before');
+      throw err;
+    }
   });
 
   app.get('/api/notifications/unread-count', async (req, reply) => {
