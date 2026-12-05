@@ -230,6 +230,36 @@ jobs:
             echo "Expired backup removed: $key"
           done
 
+      # Optional dead-man's switch (e.g. a healthchecks.io check). The ping URLs
+      # are capability URLs, so they live in repository SECRETS; both steps are
+      # no-ops while the secret is unset. A missing success ping by the check's
+      # deadline is what tells an operator that the backup did not run — the
+      # only signal that does not depend on GitHub's schedule or the Monitoring
+      # workflow itself having run.
+      - name: Dead-man's switch — success ping (optional)
+        if: success()
+        shell: bash
+        run: |
+          set -eu
+          if [[ -n "${{ secrets.BACKUP_DEAD_MANS_SWITCH_URL }}" ]]; then
+            curl -fsS --retry 3 --max-time 20 "${{ secrets.BACKUP_DEAD_MANS_SWITCH_URL }}"
+            echo "success ping sent"
+          else
+            echo "BACKUP_DEAD_MANS_SWITCH_URL not set — no ping"
+          fi
+
+      - name: Dead-man's switch — failure ping (optional)
+        if: failure()
+        shell: bash
+        run: |
+          set -eu
+          if [[ -n "${{ secrets.BACKUP_DEAD_MANS_SWITCH_FAIL_URL }}" ]]; then
+            curl -fsS --retry 3 --max-time 20 "${{ secrets.BACKUP_DEAD_MANS_SWITCH_FAIL_URL }}"
+            echo "failure ping sent"
+          else
+            echo "BACKUP_DEAD_MANS_SWITCH_FAIL_URL not set — no ping"
+          fi
+
       - name: Remove temporary backup files and the rehearsal container
         if: always()
         shell: bash

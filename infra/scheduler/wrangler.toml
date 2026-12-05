@@ -1,0 +1,30 @@
+# VeltrixEye external scheduler — Cloudflare Worker (Free plan).
+#
+# Copy to wrangler.toml (this example is committed WITHOUT secrets). Deploy with:
+#   npx wrangler deploy                      # from infra/scheduler/
+# Secrets are set separately and are never written to this file:
+#   npx wrangler secret put GITHUB_TOKEN                  # fine-grained PAT, Actions: RW on this repo
+#   npx wrangler secret put DEAD_MANS_SWITCH_FAIL_URL     # optional (healthchecks.io "/fail" URL)
+#
+# Cron Triggers count against the account quota (5 on Workers Free); the three
+# below are all this Worker needs. Changes take up to ~15 minutes to propagate.
+
+name = "veltrixeye-scheduler"
+main = "worker.mjs"
+compatibility_date = "2026-11-01"
+workers_dev = true            # the fetch() handler only answers a static health document
+
+[triggers]
+crons = ["*/10 * * * *", "0 2 * * *", "0 4 * * *"]
+
+[vars]
+OWNER = "shadrachampah123"
+REPO = "veltrixeye"
+REF = "main"
+API_HEALTH_URL = "https://veltrixeye-api.onrender.com/api/health"
+MONITORING_WORKFLOW = "monitoring.yml"        # file name, or the numeric workflow id if the API 404s
+BACKUP_WORKFLOW = "neon-r2-backup.yml"
+BACKUP_MAX_AGE_HOURS = "26"                   # 02:00 UTC job + 2 h grace, checked at 04:00 UTC
+
+[observability]
+enabled = true
