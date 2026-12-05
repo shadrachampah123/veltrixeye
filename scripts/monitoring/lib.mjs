@@ -76,6 +76,28 @@ export async function checkHttp(url, options = {}) {
   }
 }
 
+/**
+ * Readiness contract of `GET /api/health/ready` (apps/api/src/routes/health.ts):
+ * the ONLY healthy answer is HTTP 200 `{ status: 'ready', database: 'up', … }`;
+ * every unhealthy path answers HTTP 503 `{ status: 'unavailable', … }`.
+ * The liveness route `/api/health` answers `status: 'ok'` — a different
+ * contract that must never satisfy the readiness probe.
+ */
+export const READINESS_OK_STATUS = 'ready';
+
+/**
+ * Body validator for `checkHttp({ validate })`: returns `true` when the payload
+ * is the API's readiness success contract, otherwise a short reason (never the
+ * body itself). A 503 is already rejected by `checkHttp` as `http_status`; this
+ * guard also rejects a wrong `status` that arrives with HTTP 200 (e.g. behind a
+ * proxy or a mis-pointed `API_READY_URL`).
+ */
+export function validateReadiness(body) {
+  if (!body || typeof body !== 'object') return 'readiness payload was not a JSON object';
+  if (body.status !== READINESS_OK_STATUS) return `readiness payload did not report status=${READINESS_OK_STATUS}`;
+  return true;
+}
+
 /** The most recent 02:00 UTC schedule point at or before `now`. */
 export function lastScheduledAt(now, scheduleHourUtc = BACKUP_SCHEDULE_HOUR_UTC) {
   const point = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), scheduleHourUtc, 0, 0, 0));
