@@ -9,6 +9,7 @@
  */
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import {
   BACKUP_GRACE_MINUTES,
   BACKUP_SCHEDULE_HOUR_UTC,
@@ -20,6 +21,7 @@ import {
   httpCheck,
   lastScheduledAt,
   renderSummary,
+  validateReadiness,
 } from './lib.mjs';
 
 const FILE = '.github/workflows/neon-r2-backup.yml';
@@ -222,18 +224,68 @@ describe('HTTP checks', () => {
     assert.equal(httpCheck({ key: 'website', service: 'Website', url: 'https://w', result: refused, title: 'Site' }).title, 'Site is unreachable');
   });
 
-  test('readiness validation: HTTP 200 without status=ok is unhealthy, never ok', async () => {
-    const bad = await checkHttp('https://api.test/api/health/ready', {
-      fetchImpl: fakeFetch(async () => new Response(JSON.stringify({ status: 'unavailable', database: 'down' }), { status: 503 })),
-      validate: (body) => (body && body.status === 'ok' ? true : 'readiness payload did not report status=ok'),
-    });
-    assert.equal(bad.ok, false);
-    assert.equal(bad.errorCategory, 'http_status');
+  test('readiness validation: the API success contract status="ready" passes', async () => {
     const good = await checkHttp('https://api.test/api/health/ready', {
-      fetchImpl: fakeFetch(async () => new Response(JSON.stringify({ status: 'ok' }), { status: 200 })),
-      validate: (body) => (body && body.status === 'ok' ? true : 'readiness payload did not report status=ok'),
+      fetchImpl: fakeFetch(async () => new Response(JSON.stringify({ status: 'ready', database: 'up', schema: { applied: 41, expected: 41, checksumsMatch: true } }), { status: 200 })),
+      validate: validateReadiness,
     });
     assert.equal(good.ok, true);
+    assert.equal(good.errorCategory, null);
+    assert.equal(validateReadiness({ status: 'ready', database: 'up' }), true);
+  });
+
+  test('readiness validation: status="ok" (the liveness contract) is NOT accepted as ready', async () => {
+    // `/api/health` (liveness) answers status:"ok"; `/api/health/ready` never does.
+    // Accepting it here would let a mis-pointed API_READY_URL report "ready" from
+    // a process whose database and migration state were never verified.
+    const liveness = await checkHttp('https://api.test/api/health', {
+      fetchImpl: fakeFetch(async () => new Response(JSON.stringify({ status: 'ok' }), { status: 200 })),
+      validate: validateReadiness,
+    });
+    assert.equal(liveness.ok, false);
+    assert.equal(liveness.status, 200);
+    assert.equal(liveness.errorCategory, 'validation');
+    assert.match(liveness.detail, /status=ready/);
+    const check = httpCheck({ key: 'api_ready', service: 'API', url: 'https://api.test/api/health/ready', result: liveness, title: 'API readiness' });
+    assert.equal(check.status, 'fail');
+    assert.equal(check.severity, 'warning');
+    assert.equal(check.title, 'API readiness is unhealthy');
+  });
+
+  test('readiness validation: unhealthy payloads fail (503 unavailable, 200 unavailable, missing/wrong status, non-JSON, empty)', async () => {
+    const probe = async (body, status) => checkHttp('https://api.test/api/health/ready', {
+      fetchImpl: fakeFetch(async () => new Response(body, { status })),
+      validate: validateReadiness,
+    });
+    // The API's real unhealthy shape: HTTP 503 { status: 'unavailable', … }.
+    const unavailable503 = await probe(JSON.stringify({ status: 'unavailable', database: 'down' }), 503);
+    assert.equal(unavailable503.ok, false);
+    assert.equal(unavailable503.errorCategory, 'http_status');
+    // Defensive: a proxy rewriting 503 → 200 must still not pass.
+    const unavailable200 = await probe(JSON.stringify({ status: 'unavailable', database: 'up', reason: 'pending migrations' }), 200);
+    assert.equal(unavailable200.ok, false);
+    assert.equal(unavailable200.errorCategory, 'validation');
+    // Missing status, wrong casing, wrong key, non-JSON, empty body.
+    for (const body of ['{}', JSON.stringify({ status: 'OK' }), JSON.stringify({ ready: true }), 'not json', '']) {
+      const result = await probe(body, 200);
+      assert.equal(result.ok, false, `body ${JSON.stringify(body)} must not pass readiness`);
+      assert.equal(result.errorCategory, 'validation');
+    }
+    assert.equal(validateReadiness(null), 'readiness payload was not a JSON object');
+    assert.equal(validateReadiness('ready'), 'readiness payload was not a JSON object');
+    assert.equal(validateReadiness({ status: 'ok' }), 'readiness payload did not report status=ready');
+    // An unreachable API is critical, not a mere "unhealthy" warning.
+    const down = httpCheck({ key: 'api_ready', service: 'API', url: 'https://api.test/api/health/ready', result: { ok: false, status: null, latencyMs: 15000, errorCategory: 'timeout', detail: 'no response within 15000 ms' }, title: 'API readiness' });
+    assert.equal(down.status, 'fail');
+    assert.equal(down.severity, 'critical');
+    assert.equal(down.title, 'API readiness is unreachable');
+  });
+
+  test('wiring pin: run-checks.mjs probes readiness through validateReadiness, not an inline status literal', () => {
+    const source = readFileSync(new URL('./run-checks.mjs', import.meta.url), 'utf8');
+    assert.match(source, /checkHttp\(apiUrl, \{ validate: validateReadiness \}\)/);
+    assert.doesNotMatch(source, /status === 'ok'/);
+    assert.doesNotMatch(source, /status=ok/);
   });
 
   test('report + summary carry every check and no secret-shaped values', () => {

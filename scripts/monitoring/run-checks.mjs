@@ -43,6 +43,7 @@ import {
   evaluateBackup,
   httpCheck,
   renderSummary,
+  validateReadiness,
 } from './lib.mjs';
 
 const DEFAULT_WEBSITE_URL = 'https://www.veltrixeye.com';
@@ -216,9 +217,7 @@ async function main() {
 
   const [websiteResult, apiResult] = await Promise.all([
     checkHttp(websiteUrl),
-    checkHttp(apiUrl, {
-      validate: (body) => (body && body.status === 'ok' ? true : 'readiness payload did not report status=ok'),
-    }),
+    checkHttp(apiUrl, { validate: validateReadiness }),
   ]);
   const website = httpCheck({ key: 'website', service: 'Website', url: websiteUrl, result: websiteResult, title: 'www.veltrixeye.com' });
   const api = httpCheck({ key: 'api_ready', service: 'API', url: apiUrl, result: apiResult, title: 'API readiness' });

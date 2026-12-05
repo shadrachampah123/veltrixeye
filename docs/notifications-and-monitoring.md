@@ -244,7 +244,12 @@ for Meta's WhatsApp Business Platform (Cloud API):
    (`WEBSITE_URL`, default `https://www.veltrixeye.com`) and the API readiness
    endpoint (`API_READY_URL`, default
    `https://veltrixeye-api.onrender.com/api/health/ready`, which must answer
-   `status === "ok"` in the body — HTTP 200 alone is not enough).
+   HTTP 200 with `status === "ready"` in the body — the readiness route's
+   success contract; every unhealthy path answers HTTP 503 with
+   `status: "unavailable"`. HTTP 200 alone is not enough, and the liveness
+   route's `status: "ok"` (`/api/health`) is deliberately **not** accepted as
+   readiness.) The predicate is `validateReadiness` in
+   `scripts/monitoring/lib.mjs`.
 2. It lists the runs and jobs of `BACKUP_WORKFLOW_FILE`
    (default `.github/workflows/neon-r2-backup.yml`) through the GitHub REST
    API with the automatic `GITHUB_TOKEN` (`actions: read`).
@@ -274,7 +279,7 @@ itself subject to that rule.
 | check key | `ok` | `fail` / `missed` | `pending` | `unknown` |
 |---|---|---|---|---|
 | `website` | HTTP 2xx/3xx | timeout, DNS, connection, TLS → **critical** "unreachable"; 4xx/5xx or a body failing validation → **warning** "unhealthy" | — | — |
-| `api_ready` | as above, body must report `status: "ok"` | as above | — | — |
+| `api_ready` | as above, body must report `status: "ready"` (`validateReadiness` in `lib.mjs`; `status: "ok"` — the liveness contract — is rejected as "unhealthy") | as above | — | — |
 | `backup_schedule` | a run was created since the last 02:00 UTC schedule point | no run in the window **and** the 60-minute grace has passed → `missed` (critical) | grace not yet over | the run list itself could not be read |
 | `backup_workflow` | newest run in the window (else newest overall) concluded `success` | concluded `failure`/`cancelled` → `fail` (critical), failed step names listed | — | run in progress, no runs, or runs unreadable |
 | `backup_r2_upload` | that run's upload/verification step concluded `success` | a failed step classified as upload → `fail` (critical) | — | step not reached / no run / unreadable |
@@ -541,3 +546,43 @@ scanner → real `AlertService` → real outbox; cases 1–8 plus the quality ga
 `apps/api/test/scanner.test.ts` ("a completed scan creates NO user
 notification"), `apps/api/test/alerts.test.ts` ("setup e-mail — positive alerts
 only": one e-mail with link, replay silent, new setup e-mailed, 0041 switches).
+
+## 16. Checkpoint — 2026-12-05: readiness-probe contract fix (`status: "ready"`)
+
+**Symptom (found during the Monitoring workflow pre-flight, before any run).**
+The prober validated `GET /api/health/ready` with `body.status === "ok"`, but
+the readiness route answers `status: "ready"` on success (HTTP 200) and
+`status: "unavailable"` on every failure path (HTTP 503) — `"ok"` is the
+*liveness* route `/api/health`. A healthy production API would therefore have
+been reported as `api_ready = fail` (warning, "API readiness is unhealthy") on
+every tick: a permanent false failure, one admin alert on the first tick and a
+"resolved" notice on every cooldown cycle, plus a red job whenever the report
+could not be delivered.
+
+**Root cause.** The predicate was written from the liveness payload and inlined
+in `run-checks.mjs`; the unit test in `lib.test.mjs` copied the same inline
+lambda and fed it a synthetic `{ status: "ok" }` body, so it pinned the wrong
+contract instead of catching it. Nothing compared the prober with the actual
+route (`apps/api/src/routes/health.ts`).
+
+**Fix (smallest safe change — probe only; the API, its routes, the workflow
+file, delivery logic and all settings are untouched).**
+
+| layer | change |
+|---|---|
+| `scripts/monitoring/lib.mjs` | new exported `READINESS_OK_STATUS = 'ready'` and `validateReadiness(body)` — the single readiness predicate (rejects non-object bodies and any `status` other than `"ready"` with a short reason that never echoes the body) |
+| `scripts/monitoring/run-checks.mjs` | probes readiness with `checkHttp(apiUrl, { validate: validateReadiness })`; the inline `=== 'ok'` lambda is removed |
+| `scripts/monitoring/lib.test.mjs` | readiness tests now drive the production predicate: `status: "ready"` → pass; `status: "ok"` (liveness) → `fail`/warning "unhealthy"; HTTP 503 `unavailable` → `http_status`; HTTP 200 `unavailable` (proxy-rewritten), missing/wrong-cased/wrong-key status, non-JSON and empty bodies → `validation` failure; timeout → `fail`/critical "unreachable"; plus a wiring pin asserting `run-checks.mjs` uses `validateReadiness` and contains no inline `status === 'ok'` |
+| §8.1 / §8.2 (this document) | the documented rule now states the real contract |
+
+**Semantics preserved.** A 503 is still rejected first as `http_status`; the
+body check additionally rejects a wrong `status` that arrives with HTTP 200
+(e.g. behind a proxy or a mis-pointed `API_READY_URL`). Downstream evaluation,
+the report schema, `AdminAlertService`, delivery and the workflow's read-only
+permissions are unchanged.
+
+**Verification.** `npm run test:monitoring-scripts` (all prober tests) and the
+wiring pin pass; typecheck and lint pass. The Monitoring workflow was **not**
+dispatched and production was not touched while preparing this change; the
+first live confirmation is the first scheduled or manually approved run after
+merge, which should report `api_ready=ok` against the healthy production API.
