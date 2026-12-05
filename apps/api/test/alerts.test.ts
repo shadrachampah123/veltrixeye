@@ -1606,3 +1606,95 @@ describe('m6 alerts api (phase 3)', () => {
     assert.equal(orphans.rows[0]?.n, '0');
   });
 });
+
+describe('setup e-mail — positive alerts only (notification noise fix)', () => {
+  interface EmailJob {
+    channel: string;
+    recipient: string;
+    status: string;
+    template: string;
+    payload: { subject: string; text: string; data: Record<string, unknown> };
+  }
+  const emailJobsFor = async (userId: string): Promise<EmailJob[]> =>
+    (await pool.query(`SELECT channel, recipient, status, template, payload FROM notification_deliveries WHERE user_id = $1 ORDER BY id`, [userId])).rows as EmailJob[];
+  const emailOf = async (userId: string): Promise<string> =>
+    (await pool.query<{ email: string }>(`SELECT email FROM users WHERE id = $1`, [userId])).rows[0]!.email;
+
+  /** The real HTTP pipeline: detect → score → generate (on a new or an existing strategy). */
+  async function detectScoreGenerate(cookie: string, anchor: number, existing?: { strategyId: string; versionId: string }) {
+    // The detection identity is (version, instrument, direction, anchor): a
+    // later anchor is a NEW setup on the same strategy (migration 0009).
+    const { strategyId, versionId } = existing ?? (await createPublishedVersion(cookie, engulfConfig('EURUSD', RISK_LOW)));
+    await seedCandles('EURUSD', BULLISH_SHAPES, anchor);
+    const setupId = await detectSetup(cookie, strategyId, versionId, 'EURUSD', anchor);
+    const score = await scoreSetup(cookie, setupId);
+    const res = await generate(cookie, setupId);
+    assert.equal(res.statusCode, 201, res.body);
+    return { setupId, score, strategyId, versionId, body: res.json() as { created: boolean; notificationCreated: boolean } };
+  }
+
+  test('a valid setup e-mails its owner exactly once, with the setup facts and a View-setup link; a replay e-mails nothing', async () => {
+    const owner = await registerUser();
+    const stranger = await registerUser();
+    const first = await detectScoreGenerate(owner.cookie, AS_OF + 170 * HOUR);
+    const { setupId, score, body } = first;
+    assert.equal(body.created, true);
+
+    const jobs = await emailJobsFor(owner.userId);
+    assert.equal(jobs.length, 1, 'exactly one e-mail job for the owner');
+    const job = jobs[0]!;
+    assert.equal(job.channel, 'email');
+    assert.equal(job.recipient, await emailOf(owner.userId), 'addressed to the owner only');
+    assert.equal(job.status, 'pending', 'queued — the worker, not the request, talks to the provider');
+    assert.equal(job.template, 'alert.email.v1');
+    assert.ok(job.payload.subject.includes('EURUSD'), job.payload.subject);
+    assert.ok(job.payload.subject.includes(`quality ${score.total}/100`), job.payload.subject);
+    assert.ok(job.payload.text.includes('Timeframe'), 'timeframe is rendered');
+    assert.ok(job.payload.text.includes('Direction'), 'direction is rendered');
+    assert.ok(job.payload.text.includes('Entry'), 'entry is rendered');
+    assert.ok(job.payload.text.includes('Stop loss'), 'stop loss is rendered');
+    assert.ok(job.payload.text.includes('Take profit 1'), 'take profit is rendered');
+    // Only fields the setup actually has: the rendered levels equal the persisted setup levels.
+    const setup = (await pool.query<{ entry_price: string | null; stop_loss_price: string | null; direction: string; as_of_ms: string }>(
+      `SELECT entry_price, stop_loss_price, direction, as_of_ms FROM setups WHERE id = $1`,
+      [setupId],
+    )).rows[0]!;
+    assert.equal(job.payload.data.direction, setup.direction);
+    assert.equal(job.payload.data.entryPrice, setup.entry_price === null ? null : Number(setup.entry_price), 'entry level is the setup’s own, never fabricated');
+    assert.equal(job.payload.data.stopLossPrice, setup.stop_loss_price === null ? null : Number(setup.stop_loss_price));
+    assert.ok(job.payload.text.includes(`View setup: https://www.veltrixeye.com/setups/${setupId}`), 'a link to view the setup in VeltrixEye (default origin)');
+    assert.ok(!/scan/i.test(job.payload.subject), 'nothing about a scan');
+
+    assert.deepEqual(await emailJobsFor(stranger.userId), [], 'an unrelated user is never e-mailed');
+
+    // Replay (same setup, same trigger state): idempotent, no second e-mail.
+    const replay = await generate(owner.cookie, setupId);
+    assert.equal(replay.statusCode, 200, replay.body);
+    assert.equal(replay.json().created, false);
+    assert.equal((await emailJobsFor(owner.userId)).length, 1, 'still exactly one e-mail job');
+
+    // A second, NEW setup from the same strategy gets its own e-mail.
+    const second = await detectScoreGenerate(owner.cookie, AS_OF + 190 * HOUR, { strategyId: first.strategyId, versionId: first.versionId });
+    assert.notEqual(second.setupId, setupId);
+    assert.equal((await emailJobsFor(owner.userId)).length, 2, 'a new valid setup is e-mailed too');
+  });
+
+  test('the Notification Centre switches (migration 0041) gate the setup e-mail but never the alert history', async () => {
+    const strategyOff = await registerUser();
+    const emailOff = await registerUser();
+    await pool.query(`INSERT INTO user_notification_preferences (user_id, strategy_enabled, email_enabled) VALUES ($1, false, true)`, [strategyOff.userId]);
+    await pool.query(`INSERT INTO user_notification_preferences (user_id, strategy_enabled, email_enabled) VALUES ($1, true, false)`, [emailOff.userId]);
+
+    const a = await detectScoreGenerate(strategyOff.cookie, AS_OF + 210 * HOUR);
+    const b = await detectScoreGenerate(emailOff.cookie, AS_OF + 230 * HOUR);
+    assert.equal(a.body.created, true);
+    assert.equal(b.body.created, true);
+
+    assert.deepEqual(await emailJobsFor(strategyOff.userId), [], 'strategy category off → no setup e-mail');
+    assert.deepEqual(await emailJobsFor(emailOff.userId), [], 'e-mail channel off → no setup e-mail');
+    for (const user of [strategyOff, emailOff]) {
+      const alerts = await pool.query<{ n: string }>(`SELECT count(*)::text AS n FROM alerts WHERE user_id = $1`, [user.userId]);
+      assert.equal(alerts.rows[0]?.n, '1', 'the alert itself is still recorded');
+    }
+  });
+});

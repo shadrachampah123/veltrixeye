@@ -254,7 +254,7 @@ export class UserNotificationService {
 
   /**
    * Fan-out to every user whose category switch is on (announcements, service
-   * status, scan completion). Batched; each user's row is idempotent on
+   * status). Batched; each user's row is idempotent on
    * `${eventType}:${dedupeSuffix}`. Returns the number created.
    */
   async notifyAll(
@@ -529,8 +529,6 @@ export function renderUserNotification(
       return text('Your password was changed', 'Your VeltrixEye password was changed just now. If this was not you, reset it immediately and review your active sessions.');
     case 'phone_changed':
       return text('Phone number for WhatsApp updated', data.link ? `Your WhatsApp notification number was updated.${link}` : 'Your WhatsApp notification number was updated.');
-    case 'scan_completed':
-      return text('Strategy scan completed', `A market scan finished${typeof data.setupsDetected === 'number' ? ` and detected ${data.setupsDetected} setup(s)` : ''}. Open the scanner for the full results.`);
     case 'strategy_alert':
       return text('Strategy alert', `A strategy produced an alert${data.strategyId ? ` (${data.strategyId})` : ''}. Review the setup, levels and quality score before acting.`);
     case 'strategy_update':

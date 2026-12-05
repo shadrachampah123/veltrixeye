@@ -287,7 +287,7 @@ describe('0041 — database-backed behaviour', () => {
   test('category switches are honoured for user-controlled categories and ignored for essential ones', async () => {
     const user = await makeUser();
     await pool.query(`INSERT INTO user_notification_preferences (user_id, strategy_enabled, billing_enabled, email_enabled, in_app_enabled) VALUES ($1, false, true, false, false)`, [user.id]);
-    await notifications.notify({ userId: user.id, eventType: 'scan_completed', dedupeKey: 'scan:1' });
+    await notifications.notify({ userId: user.id, eventType: 'strategy_update', dedupeKey: 'scan:1' });
     await notifications.notify({ userId: user.id, eventType: 'payment_receipt', dedupeKey: 'receipt:1' });
     await notifications.notify({ userId: user.id, eventType: 'password_changed', dedupeKey: 'pw:1' });
     const jobs = await deliveries(user.id);

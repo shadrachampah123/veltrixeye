@@ -57,7 +57,7 @@ describe('Inbox cursor validation — HTTP surface', () => {
     userId = res.json().user.id as string;
 
     const notifications = new UserNotificationService(pool, { channels: { email: { enabled: true, configured: true }, whatsapp: { enabled: true, configured: true } } });
-    for (const key of ['a', 'b', 'c']) await notifications.notify({ userId, eventType: 'scan_completed', dedupeKey: `cursor:${userId}:${key}`, channels: [] });
+    for (const key of ['a', 'b', 'c']) await notifications.notify({ userId, eventType: 'strategy_update', dedupeKey: `cursor:${userId}:${key}`, channels: [] });
 
     // Same database, but `list()` is replaced by a stub that fails the way
     // PostgreSQL does for an impossible timestamp — proves the translation

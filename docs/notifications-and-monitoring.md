@@ -27,7 +27,7 @@ outbox/worker pattern of [notification-delivery.md](./notification-delivery.md)
 ```
                  ┌──────────── user plane (per account) ────────────┐
  register ──► welcome        password change ──► password_changed   │
- scan done ──► scan_completed  strategy alert ──► strategy_alert    │
+ strategy alert ──► strategy_alert (WhatsApp copy; e-mail: outbox)  │
  billing activate (CLI) ──► subscription_activated / payment_receipt│
  maintenance pass ──► subscription_expiring   operator ──► broadcast│
                  └──────────────┬───────────────────────────────────┘
@@ -86,7 +86,7 @@ migration applies in order.
 |---|---|---|
 | `account` | **yes — cannot be switched off** | `welcome`, `account_verified` |
 | `security` | **yes — cannot be switched off** | `security_alert`, `password_changed`, `phone_changed` |
-| `strategy` | user-controlled | `scan_completed`, `strategy_alert`, `strategy_update`, `strategy_notice` |
+| `strategy` | user-controlled | `strategy_alert`, `strategy_update`, `strategy_notice` — **no scan-completion event** (see §15) |
 | `billing` | user-controlled | `subscription_activated`, `subscription_status_changed`, `payment_receipt`, `subscription_expiring` |
 | `platform` | user-controlled | `announcement`, `service_status` |
 
@@ -113,7 +113,8 @@ through the strategy engine's own access-controlled path.
 | `routes/auth.ts` (register) | `welcome` | after the user row is committed; failure logged, never fails registration |
 | `routes/users.ts` (password change) | `password_changed` | after the password + session rotation transaction; message contains no IP/user agent/password |
 | `routes/alerts.ts` (strategy alert) | `strategy_alert` | **WhatsApp only** here — e-mail stays with the alert outbox, which already owns it |
-| `scanner-worker.ts` (`onRunCompleted`) | `scan_completed` | |
+| `alerts/service.ts` (`AlertService.generateAlert`, M7.3 outbox) | *(not a 0041 event)* the **setup e-mail** | enqueued in the alert transaction, one job per (setup, trigger state, channel), only when a qualified setup passed the quality gate; honours M7.3 routing **and** the Notification Centre strategy/e-mail switches (§15) |
+| scanner completion | — | **no hook** — a finished scan is internal telemetry (`scanner_runs`, dashboard, `/api/scanner/*`), never a user notification (§15) |
 | `scripts/billing/activate.ts` | `subscription_activated`, `payment_receipt` | only when `outcome === 'activated'`; dedupe per activation id; a notification failure never unwinds the activation |
 | message maintenance (ticker ≈ hourly, or `POST /api/internal/notifications/messages/maintenance`) | `subscription_expiring` | active paid subscriptions ending within 7 days; **at most three reminders per subscription period** (7, 3 and 1 day(s) before `current_period_end`), idempotent per tier — a skipped day still gets the next tier, a renewed period starts over |
 
@@ -497,3 +498,46 @@ with `WEBSITE_URL`, `API_READY_URL`, `BACKUP_WORKFLOW_FILE` in the workflow's
   the natural follow-up.
 - The direct-send fallback dedupes through the Actions cache; if the cache is
   evicted, a repeat direct alert is possible within the cooldown window.
+
+## 15. Checkpoint — 2026-12-05: e-mail noise fix (positive setup alerts only)
+
+**Symptom.** Every completed scanner run broadcast `scan_completed`
+("Strategy scan completed — A market scan finished and detected 0 setup(s)")
+to every user with the strategy category on — i.e. users were e-mailed because
+a *search finished*, not because anything tradeable was found.
+
+**Fix (smallest safe change, no migration).**
+
+| layer | change |
+|---|---|
+| emission | the `onRunCompleted` fan-out hook was removed from `server.ts` and `scanner-worker.ts`; no code path emits a scan-completion event any more |
+| contract | `scan_completed` removed from `USER_NOTIFICATION_EVENT_TYPES` (zod now rejects it) and from the renderer; the `notifications` CHECK in migration 0041 is a superset, so **existing inbox rows stay valid and readable** |
+| positive path | unchanged in substance: qualified setup → M5 score → `AlertService.generateAlert` (quality gate, monthly entitlement gate, `ON CONFLICT (setup_id, trigger_state)` de-duplication) → one outbox job per (setup, trigger state, channel), idempotency key `sha256(template|channel|alert_id)` → worker → provider |
+| gap closed | the setup e-mail now also honours the **Notification Centre** switches (`user_notification_preferences.strategy_enabled` / `email_enabled`, migration 0041) in addition to the M7.3 routing preferences; previously a user who switched strategy e-mails off in Settings still received setup e-mails. Alert history is kept regardless |
+| content | the e-mail text ends with `View setup: <PUBLIC_APPLICATION_ORIGIN>/setups/<setupId>` (default origin `https://www.veltrixeye.com`); all other fields unchanged and read only from the persisted alert/setup |
+
+**Rules now enforced** (all covered by automated tests — see §"Tests" below):
+
+| scan outcome | user e-mail |
+|---|---|
+| starts / running | none |
+| completes, 0 setups | none |
+| completes, 1 valid setup | one (to the owner only) |
+| completes, N valid setups | N, one per setup |
+| failed, lock-skipped, abandoned (recovered to `failed`) | none — note `scanner_runs.status` has no `cancelled`; an abandoned run is the equivalent |
+| same unchanged setup re-detected | none (idempotent on `(setup_id, trigger_state)` + outbox idempotency key) |
+| new setup (new anchor / materially new detection) | one |
+
+**Two preference surfaces, both honoured for setup e-mails.** Settings →
+*Notification preferences* (M7.3: per-channel opt-out, per-strategy mute and
+channel allow-list, quiet hours) and Settings → *Notification Centre* (0041:
+category and channel switches). The tables are not synchronised; for the setup
+e-mail they are AND-ed — switching strategy e-mails off on **either** surface
+suppresses it. Fail-open only in the sense that a user with *no* 0041 row keeps
+the default (on), exactly as the 0041 service itself resolves defaults.
+
+**Tests.** `packages/core/test/setup-alert-notifications.test.ts` (real
+scanner → real `AlertService` → real outbox; cases 1–8 plus the quality gate),
+`apps/api/test/scanner.test.ts` ("a completed scan creates NO user
+notification"), `apps/api/test/alerts.test.ts` ("setup e-mail — positive alerts
+only": one e-mail with link, replay silent, new setup e-mailed, 0041 switches).
