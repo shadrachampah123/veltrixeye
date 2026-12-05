@@ -78,6 +78,21 @@ export async function alertRoutes(app: FastifyInstance, ctx: AppContext, config:
         });
       }
 
+      if (result.created) {
+        // 0041: inbox copy (+ WhatsApp when consented). E-mail for strategy
+        // alerts keeps flowing through the M7.3 alert outbox, so it is
+        // deliberately excluded here to avoid a second e-mail per alert.
+        await ctx.userNotifications
+          .notify({
+            userId: user.id,
+            eventType: 'strategy_alert',
+            severity: result.alert.triggerState === 'confirmed' ? 'warning' : 'info',
+            data: { alertId: result.alert.id, strategyId: result.alert.strategyId, link: `/alerts/${result.alert.id}` },
+            dedupeKey: `strategy_alert:${result.alert.id}`,
+            channels: ['whatsapp'],
+          })
+          .catch(() => console.error('[user-notifications] strategy-alert notification failed'));
+      }
       await ctx.audit.log({
         userId: user.id,
         action: result.created ? 'alert.created' : 'alert.replayed',

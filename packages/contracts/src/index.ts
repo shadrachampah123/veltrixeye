@@ -34,3 +34,4 @@ export * from './safety.js';
 export * from './execution-transport.js';
 export * from './mt5-bridge-protocol.js';
 export * from './provider-mutations.js';
+export * from './user-notifications.js';

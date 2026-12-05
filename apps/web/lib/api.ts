@@ -17,6 +17,12 @@ import type {
   BackfillRequest,
   BackfillResponseDto,
   ProviderCapabilities,
+  // 0041 — central notification system
+  UserNotificationListResponse,
+  UserNotificationSettings,
+  UserNotificationSettingsRequest,
+  PhoneVerificationResponse,
+  WhatsappConsentResponse,
   // M6 Phase 4 — backtest + alert surfaces
   AlertDetailDto,
   AlertDto,
@@ -510,6 +516,35 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify(input),
     }),
+
+  // 0041 — central notification system (inbox, settings, WhatsApp verification & consent)
+  listNotifications: (query: { unread?: boolean; limit?: number; before?: string; category?: string } = {}) => {
+    const params = new URLSearchParams();
+    if (query.unread) params.set('unread', 'true');
+    if (query.limit) params.set('limit', String(query.limit));
+    if (query.before) params.set('before', query.before);
+    if (query.category) params.set('category', query.category);
+    const suffix = params.toString() ? `?${params.toString()}` : '';
+    return request<UserNotificationListResponse>(`/notifications${suffix}`);
+  },
+  unreadNotificationCount: () => request<{ unreadCount: number }>('/notifications/unread-count'),
+  markNotificationRead: (id: string) => request<{ updated: boolean }>(`/notifications/${encodeURIComponent(id)}/read`, { method: 'POST' }),
+  markAllNotificationsRead: () => request<{ updated: number }>('/notifications/read-all', { method: 'POST' }),
+  getNotificationSettings: () => request<UserNotificationSettings>('/notifications/settings'),
+  updateNotificationSettings: (input: UserNotificationSettingsRequest) =>
+    request<UserNotificationSettings>('/notifications/settings', { method: 'PUT', body: JSON.stringify(input) }),
+  requestPhoneVerification: (phone: string) =>
+    request<PhoneVerificationResponse>('/notifications/phone', { method: 'POST', body: JSON.stringify({ phone }) }),
+  verifyPhone: (code: string) =>
+    request<{ verified: boolean; maskedPhone: string | null; whatsappOptedIn: boolean }>('/notifications/phone/verify', {
+      method: 'POST',
+      body: JSON.stringify({ code }),
+    }),
+  removePhone: () => request<{ removed: boolean }>('/notifications/phone', { method: 'DELETE' }),
+  whatsappOptIn: () => request<WhatsappConsentResponse>('/notifications/whatsapp/opt-in', { method: 'POST' }),
+  whatsappOptOut: () => request<WhatsappConsentResponse>('/notifications/whatsapp/opt-out', { method: 'POST' }),
+  whatsappMarketingOptIn: () => request<WhatsappConsentResponse>('/notifications/whatsapp/marketing/opt-in', { method: 'POST' }),
+  whatsappMarketingOptOut: () => request<WhatsappConsentResponse>('/notifications/whatsapp/marketing/opt-out', { method: 'POST' }),
 
   /** GET /api/notifications/preferences/strategies — per-strategy routing */
   listStrategyNotificationPreferences: () => request<{ preferences: StrategyNotificationPreference[] }>('/notifications/preferences/strategies'),

@@ -38,6 +38,14 @@ export const NOTIFICATION_CHANNELS = ['email', 'webhook', 'push'] as const;
 export type NotificationChannel = (typeof NOTIFICATION_CHANNELS)[number];
 
 /**
+ * Channels a provider adapter can serve. Superset of `NotificationChannel`:
+ * `whatsapp` is served by the central notification system's outbox only and is
+ * deliberately NOT accepted by the legacy per-alert preference schemas.
+ */
+export const DELIVERY_CHANNELS = [...NOTIFICATION_CHANNELS, 'whatsapp'] as const;
+export type DeliveryChannel = (typeof DELIVERY_CHANNELS)[number];
+
+/**
  * The channel an alert is queued for. Alerts go to the owner's account email;
  * a second channel is an additive change (enum value + provider adapter),
  * never a rewrite of the outbox.
@@ -195,6 +203,21 @@ export const notificationRunRequestSchema = z
   })
   .strict();
 export type NotificationRunRequest = z.infer<typeof notificationRunRequestSchema>;
+
+/**
+ * Operator replay of dead-lettered outbox rows (recoverable failure categories
+ * only). Bounded; `scope`/`channel` narrow the selection. The server decides
+ * which rows are recoverable — the request never names rows.
+ */
+export const MAX_NOTIFICATION_REPLAY_BATCH_SIZE = 1000;
+export const notificationReplayRequestSchema = z
+  .object({
+    scope: z.enum(['user', 'admin']).optional(),
+    channel: z.enum(['email', 'whatsapp']).optional(),
+    limit: z.number().int().min(1).max(MAX_NOTIFICATION_REPLAY_BATCH_SIZE).optional(),
+  })
+  .strict();
+export type NotificationReplayRequest = z.infer<typeof notificationReplayRequestSchema>;
 
 /** Result of one worker batch — the numbers an operator/scheduler sees. */
 export const notificationRunResponseSchema = z

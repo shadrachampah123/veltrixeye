@@ -46,7 +46,7 @@
  *    cannot distinguish from success.
  */
 
-export type BackgroundWorker = 'scanner' | 'notifications' | 'fxSource';
+export type BackgroundWorker = 'scanner' | 'notifications' | 'fxSource' | 'messages';
 
 interface WorkerLivenessRecord {
   lastSuccessAtMs: number | null;
@@ -108,6 +108,7 @@ const records: Record<BackgroundWorker, WorkerLivenessRecord> = {
   scanner: emptyRecord(),
   notifications: emptyRecord(),
   fxSource: emptyRecord(),
+  messages: emptyRecord(),
 };
 
 /** Mark an invocation as started (visible as `inFlight: 1`). */

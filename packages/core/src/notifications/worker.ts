@@ -180,7 +180,9 @@ export class DeliveryWorker {
     }
 
     // 2. configuration appeared: give blocked jobs a bounded second chance.
-    const configured = this.registry.configuredChannels();
+    // The alert outbox tables only know email/webhook/push; the central
+    // system's `whatsapp` channel is drained by MessageDispatcher.
+    const configured = this.registry.configuredChannels().filter((channel): channel is NotificationChannel => channel !== 'whatsapp');
     if (configured.length > 0) {
       result.requeued = await this.outbox.requeueUnavailable(configured, limit);
       if (result.requeued > 0) {
@@ -216,7 +218,7 @@ export class DeliveryWorker {
     failedRetentionDays?: number;
   }): Promise<WorkerMaintenanceResult & { depth: Awaited<ReturnType<NotificationOutbox['depth']>> }> {
     const stale = await this.outbox.recoverStale(this.policy.leaseMs);
-    const configured = this.registry.configuredChannels();
+    const configured = this.registry.configuredChannels().filter((channel): channel is NotificationChannel => channel !== 'whatsapp');
     const requeued =
       configured.length > 0
         ? await this.outbox.requeueUnavailable(configured, MAX_NOTIFICATION_BATCH_SIZE)

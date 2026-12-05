@@ -1,8 +1,9 @@
 import type {
   AlertNotificationPayload,
-  NotificationChannel,
+  DeliveryChannel,
   NotificationFailureCategory,
 } from '@veltrixeye/contracts';
+import type { MessagePayload } from './message-types.js';
 
 /**
  * The provider/adapter boundary for alert delivery (M7.3).
@@ -47,13 +48,17 @@ export interface NotificationSendRequest {
    * caused by a timeout *after* the provider accepted the message.
    */
   idempotencyKey: string;
-  channel: NotificationChannel;
+  channel: DeliveryChannel;
   /** Destination for the channel (an email address for `email`). */
   recipient: string;
   /** Renderer identifier, e.g. `alert.email.v1`. */
   template: string;
-  /** Server-rendered content — never caller-supplied. */
-  payload: AlertNotificationPayload;
+  /**
+   * Server-rendered content — never caller-supplied. Either the alert
+   * renderer's output or a generic outbox message (same subject/text/data
+   * shape, so every adapter reads it the same way).
+   */
+  payload: AlertNotificationPayload | MessagePayload;
   /** 1-based attempt number (for logging / upstream hints). */
   attempt: number;
   /** Per-attempt budget; the adapter aborts and reports `timeout` past it. */
@@ -79,7 +84,7 @@ export interface NotificationSendResult {
 
 export interface NotificationProvider {
   /** The channel this adapter serves. */
-  readonly channel: NotificationChannel;
+  readonly channel: DeliveryChannel;
   /** Short adapter name for logs/rows (`smtp`). */
   readonly name: string;
   /** True only when the adapter has everything it needs to send. */
@@ -94,7 +99,7 @@ export interface NotificationProvider {
 }
 
 export interface RegisteredNotificationProviderInfo {
-  channel: NotificationChannel;
+  channel: DeliveryChannel;
   name: string;
   configured: boolean;
 }
@@ -105,7 +110,7 @@ export interface RegisteredNotificationProviderInfo {
  * no service ever imports a concrete adapter.
  */
 export class NotificationProviderRegistry {
-  private readonly providers = new Map<NotificationChannel, NotificationProvider>();
+  private readonly providers = new Map<DeliveryChannel, NotificationProvider>();
 
   register(provider: NotificationProvider): void {
     if (this.providers.has(provider.channel)) {
@@ -114,12 +119,12 @@ export class NotificationProviderRegistry {
     this.providers.set(provider.channel, provider);
   }
 
-  get(channel: NotificationChannel): NotificationProvider | undefined {
+  get(channel: DeliveryChannel): NotificationProvider | undefined {
     return this.providers.get(channel);
   }
 
   /** Channels that have a configured (credentialed) adapter right now. */
-  configuredChannels(): NotificationChannel[] {
+  configuredChannels(): DeliveryChannel[] {
     return [...this.providers.values()].filter((p) => p.configured).map((p) => p.channel);
   }
 

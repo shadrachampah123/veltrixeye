@@ -70,6 +70,12 @@ export interface ScannerWorkerCycleOptions {
   scheduledIngestion?: ScheduledIngestionTarget;
   logger?: ScannerLogger;
   redact?: (text: string) => string;
+  /**
+   * 0041: called after a run reaches a terminal `completed` status so the
+   * platform can notify users ("strategy scan completed"). Must never throw
+   * into the scanner; failures are logged with a sanitized code only.
+   */
+  onRunCompleted?: (run: { id: string; setupsDetected: number | null }) => Promise<void>;
 }
 
 export interface ScannerWorkerTickerOptions {
@@ -85,6 +91,8 @@ export interface ScannerWorkerTickerOptions {
   redact?: (text: string) => string;
   /** P1: optional scheduled ingestion target. Warms candle cache before each scan. */
   scheduledIngestion?: ScheduledIngestionTarget;
+  /** 0041: fan-out hook after a completed scan run. */
+  onRunCompleted?: (run: { id: string; setupsDetected: number | null }) => Promise<void>;
 }
 
 export interface ScannerWorkerTicker {
@@ -147,6 +155,13 @@ export async function runScannerWorkerCycle(
       reason: result.reason ?? null,
     });
   }
+  if (options.onRunCompleted && !result.skipped && result.run && result.run.status === 'completed') {
+    try {
+      await options.onRunCompleted({ id: result.run.id, setupsDetected: result.run.setupsDetected });
+    } catch (err) {
+      logger.warn('scanner run completion notification failed', { error: sanitizeScannerError(err, options.redact) });
+    }
+  }
   return result;
 }
 
@@ -189,6 +204,7 @@ export function startScannerWorkerTicker(
           scheduledIngestion: options.scheduledIngestion,
           logger,
           redact: options.redact,
+          onRunCompleted: options.onRunCompleted,
         });
       } catch (err) {
         logger.error('scanner worker tick failed', {

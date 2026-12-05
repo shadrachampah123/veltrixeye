@@ -46,7 +46,7 @@ git-ignored and never contain values you would commit.
 | `PAYSTACK_TIMEOUT_MS` | int 1000–60000 | `15000` | Per-request timeout for the single Paystack HTTP attempt. There is **no retry** (Paystack documents retries for webhooks, not for outbound calls) and no configurable base URL: the adapter talks to `https://api.paystack.co` and nothing else. |
 | `PAYSTACK_WEBHOOK_ALLOWED_IPS` | comma/whitespace-separated IPs/CIDRs | *(empty = documented provider IPs)* | Billing Step 5.2. Source-IP allow-list for `POST /api/billing/webhook`. Empty pins the provider's **documented** delivery addresses (`52.31.139.75`, `52.49.173.169`, `52.214.14.220` — same set in test and live). A `/0` entry is refused at boot. Defence in depth: the `x-paystack-signature` HMAC check remains the authority. The route itself exists **only** when `PAYSTACK_SECRET_KEY` is set. |
 | `PAYSTACK_WEBHOOK_RATE_LIMIT_MAX` | int 1–1000 | `30` | Billing Step 5.2. Deliveries per minute per IP accepted on the webhook route. Far above the provider's documented delivery/retry cadence, far below the global API limit — an unsigned flood stops here. |
-| `PUBLIC_APPLICATION_ORIGIN` | absolute **https** origin — no credentials, path, query or fragment | *(empty = checkout disabled)* | Billing PR-C, surfaced in the browser by Billing Step 9. The public origin of the web app (e.g. `https://app.example.com`) and the ONLY source of the checkout callback URL: the API derives `<origin>/settings` and never infers an origin from a request, so `Host` / `X-Forwarded-Host` / `X-Forwarded-Proto` cannot redirect a payment. Empty ⇒ `POST /api/billing/checkout` fails closed (`callback_not_configured`, 502) and the `/settings` checkout surface shows that refusal instead of a payment link — nothing else in the app changes. `npm run setup` and `.env.example` do **not** set it, so local development has no checkout until an operator adds it; a non-https value, a path, a query, a fragment or embedded credentials fail the boot. **Server-side only** — never a `NEXT_PUBLIC_*` variable, and Step 9 adds no new variable. |
+| `PUBLIC_APPLICATION_ORIGIN` | absolute **https** origin — no credentials, path, query or fragment | *(empty = checkout disabled)* | Billing PR-C, surfaced in the browser by Billing Step 9. The public origin of the web app (e.g. `https://app.example.com`) and the ONLY source of the checkout callback URL: the API derives `<origin>/settings` and never infers an origin from a request, so `Host` / `X-Forwarded-Host` / `X-Forwarded-Proto` cannot redirect a payment. Empty ⇒ `POST /api/billing/checkout` fails closed (`callback_not_configured`, 502) and the `/settings` checkout surface shows that refusal instead of a payment link — nothing else in the app changes. Also the origin used in notification links (in-app `data.link` stays relative; e-mail/WhatsApp bodies get `<origin><link>`; an empty or non-https value falls back to `https://www.veltrixeye.com`). `npm run setup` and `.env.example` do **not** set it, so local development has no checkout until an operator adds it; a non-https value, a path, a query, a fragment or embedded credentials fail the boot. **Server-side only** — never a `NEXT_PUBLIC_*` variable, and Step 9 adds no new variable. |
 | `RESEND_API_KEY` | secret, ≤512 chars | *(empty)* | Preferred email transport. When set with `NOTIFICATION_FROM`, uses Resend HTTPS (port 443); takes precedence over SMTP. |
 | `SMTP_HOST` | string | *(empty)* | Legacy SMTP fallback, used only when `RESEND_API_KEY` is empty. |
 | `SMTP_PORT` | int 1–65535 | `587` | 587 = submission + STARTTLS (required), 465 = implicit TLS. |
@@ -248,3 +248,41 @@ Do not add broker passwords to `.env`, the database, or client configuration.
 A later operational transport requires an approved external secret-management
 boundary and explicit validation; configuration must never imply health or
 enable live execution.
+
+## Central notifications and administrative monitoring (migration 0041)
+
+Adds the WhatsApp channel, phone verification, administrative alert recipients
+and retention knobs for the shared message outbox. Full reference:
+[notifications-and-monitoring.md](./notifications-and-monitoring.md). The
+dispatcher re-uses `notification.worker.*` — there is **no** separate
+`MESSAGE_DISPATCHER_ENABLED` / `MESSAGE_DISPATCHER_INTERVAL_MS` switch.
+
+| variable | type / values | default | notes |
+|---|---|---|---|
+| `WHATSAPP_ENABLED` | `true` \| `false` | `true` | Register the WhatsApp Cloud API adapter (still needs token + phone-number id). `false` = channel unavailable, phone verification answers 503. |
+| `WHATSAPP_TOKEN` | secret, ≤1024 chars | *(empty)* | Meta permanent system-user token (`whatsapp_business_messaging` + `whatsapp_business_management`). Server-side only; never logged, never returned. |
+| `WHATSAPP_PHONE_NUMBER_ID` | string ≤64 | *(empty)* | Sender phone-number **id** from the Meta app dashboard (not the display number). |
+| `WHATSAPP_APP_SECRET` | secret, ≤512 chars | *(empty)* | Meta app secret used to verify inbound WhatsApp webhook signatures (`X-Hub-Signature-256`). Empty = webhook routes not registered (404) **and user-facing WhatsApp disabled** (phone verification answers 503, no user WhatsApp copy is queued): Meta requires STOP opt-outs to be honoured. Administrative alerts are unaffected. |
+| `WHATSAPP_WEBHOOK_VERIFY_TOKEN` | string ≤256 | *(empty)* | Shared secret for Meta's webhook subscription handshake (`hub.verify_token`); any long random string. |
+| `WHATSAPP_API_VERSION` | string ≤16 | `v20.0` | Graph API version for the `messages` endpoint. |
+| `WHATSAPP_TEMPLATE_NAME` | string ≤120 | `veltrixeye_notification` | Approved **Utility** template, body `{{1}}: {{2}}` (title, body). |
+| `WHATSAPP_TEMPLATE_LANGUAGE` | string ≤16 | `en` | Template language code (`policy: deterministic`). |
+| `WHATSAPP_VERIFICATION_TEMPLATE_NAME` | string ≤120 | `veltrixeye_verification_code` | Approved **Authentication** template, body `{{1}}` = the 6-digit code. |
+| `WHATSAPP_VERIFICATION_TEMPLATE_LANGUAGE` | string ≤16 | `en` | |
+| `PHONE_VERIFICATION_PEPPER` | secret, ≤256 chars | *(empty)* | `openssl rand -hex 32`. Salts verification-code digests. Empty = `POST /api/notifications/phone` answers 503. |
+| `PHONE_VERIFICATION_EXPOSE_CODE_IN_DEV` | `true` \| `false` | `false` | Dev-only: include the code in the response. Ignored (refused) when `NODE_ENV=production`. |
+| `ADMIN_ALERT_EMAIL` | e-mail ≤320 | *(empty)* | Operator mailbox for administrative alerts (website/API/backup). Empty = no e-mail admin alerts. |
+| `ADMIN_ALERT_WHATSAPP` | E.164 ≤24 | *(empty)* | Operator WhatsApp number. Empty = no WhatsApp admin alerts. |
+| `ADMIN_ALERT_REMINDER_MINUTES` | int 5–1440 | `360` | Minimum minutes between reminders while an alert keeps firing. |
+| `ADMIN_ALERT_ESCALATION_AFTER` | int 1–100 | `3` | Consecutive failing reports (or ok→firing incidents) before an alert is labelled a repeated interruption. |
+| `MESSAGE_RETENTION_DAYS` | int 1–3650 | `30` | Retention of terminal rows in `message_deliveries` (user + admin). |
+| `MONITORING_RETENTION_DAYS` | int 1–365 | `14` | Retention of prober history in `monitoring_checks`. |
+| `NOTIFICATION_WORKER_TOKEN` | secret, ≤256 chars | *(empty)* | Existing variable, now also guards `/api/internal/notifications/messages/*`, `/api/internal/notifications/broadcast` and `/api/internal/monitoring/*` (404 when empty). Must equal the repository secret `MONITORING_REPORT_TOKEN`. |
+
+GitHub repository configuration used by `.github/workflows/monitoring.yml`:
+variables `MONITORING_API_URL`, `WHATSAPP_TEMPLATE_NAME`,
+`WHATSAPP_TEMPLATE_LANGUAGE`, `WHATSAPP_API_VERSION`; secrets
+`MONITORING_REPORT_TOKEN`, `MONITORING_DIRECT_ALERTS`, `RESEND_API_KEY`,
+`NOTIFICATION_FROM`, `ADMIN_ALERT_EMAIL`, `WHATSAPP_TOKEN`,
+`WHATSAPP_PHONE_NUMBER_ID`, `ADMIN_ALERT_WHATSAPP`. Nothing of this is set by
+this change; the workflow reports which paths are disabled.

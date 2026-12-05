@@ -1,0 +1,90 @@
+name: Monitoring
+
+# Administrative monitoring prober (docs/notifications-and-monitoring.md).
+#
+# Runs OUTSIDE the API's hosting platform on purpose: it must be able to
+# notice that the API — or the website — is down. Every 10 minutes it:
+#   1. probes the website and /api/health/ready,
+#   2. reads the neon-r2-backup.yml runs/steps from the GitHub API,
+#   3. evaluates facts (scripts/monitoring/lib.mjs: a run that is not yet due
+#      is `pending`, never a failure),
+#   4. POSTs the report to the API's token-protected internal endpoint, which
+#      owns alert state, flood control, retries and delivery (e-mail + WhatsApp),
+#   5. falls back to direct provider sends (30-minute window dedupe through the
+#      Actions cache) ONLY if the report could not reach the API.
+#
+# Secrets are referenced by name and never printed. Values that are not set
+# simply leave the corresponding path disabled — the job log says so.
+
+on:
+  schedule:
+    # Every 10 minutes. GitHub may delay scheduled runs under load and
+    # disables schedules after 60 days of repository inactivity.
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: monitoring
+  cancel-in-progress: true
+
+jobs:
+  probe:
+    name: Probe website, API readiness and backup workflow
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7.0.1
+        name: Check out repository
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7.1.0
+        name: Set up Node.js 22
+        with:
+          node-version: 22
+          # The prober has no dependencies (Node built-ins only).
+
+      - name: Restore alert-dedupe markers (direct-send fallback only)
+        uses: actions/cache/restore@v6.1.0
+        with:
+          path: ${{ runner.temp }}/monitoring-dedupe
+          key: monitoring-dedupe-${{ github.run_id }}
+          restore-keys: |
+            monitoring-dedupe-
+
+      - name: Probe and report
+        shell: bash
+        env:
+          WEBSITE_URL: https://www.veltrixeye.com
+          API_READY_URL: https://veltrixeye-api.onrender.com/api/health/ready
+          BACKUP_WORKFLOW_FILE: .github/workflows/neon-r2-backup.yml
+          # Where the report goes. Empty/unset ⇒ reported nowhere except the summary.
+          MONITORING_API_URL: ${{ vars.MONITORING_API_URL || 'https://veltrixeye-api.onrender.com' }}
+          MONITORING_REPORT_TOKEN: ${{ secrets.MONITORING_REPORT_TOKEN }}
+          # Direct-send fallback (used only when the API report could not be delivered).
+          MONITORING_DIRECT_ALERTS: ${{ secrets.MONITORING_DIRECT_ALERTS || 'true' }}
+          MONITORING_DEDUPE_DIR: ${{ runner.temp }}/monitoring-dedupe
+          RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
+          NOTIFICATION_FROM: ${{ secrets.NOTIFICATION_FROM }}
+          ADMIN_ALERT_EMAIL: ${{ secrets.ADMIN_ALERT_EMAIL }}
+          WHATSAPP_TOKEN: ${{ secrets.WHATSAPP_TOKEN }}
+          WHATSAPP_PHONE_NUMBER_ID: ${{ secrets.WHATSAPP_PHONE_NUMBER_ID }}
+          WHATSAPP_TEMPLATE_NAME: ${{ vars.WHATSAPP_TEMPLATE_NAME || 'veltrixeye_notification' }}
+          WHATSAPP_TEMPLATE_LANGUAGE: ${{ vars.WHATSAPP_TEMPLATE_LANGUAGE || 'en' }}
+          WHATSAPP_API_VERSION: ${{ vars.WHATSAPP_API_VERSION || 'v20.0' }}
+          ADMIN_ALERT_WHATSAPP: ${{ secrets.ADMIN_ALERT_WHATSAPP }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          node scripts/monitoring/run-checks.mjs
+
+      - name: Save alert-dedupe markers
+        if: always()
+        uses: actions/cache/save@v6.1.0
+        with:
+          path: ${{ runner.temp }}/monitoring-dedupe
+          key: monitoring-dedupe-${{ github.run_id }}

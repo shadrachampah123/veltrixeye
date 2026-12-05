@@ -153,6 +153,7 @@ Start here:
 - [Safety controls (M8.6)](docs/execution.md#safety-controls-m86)
 - [Advanced risk circuit breakers (M8.7)](docs/milestones.md#m87--delivered-advanced-risk-circuit-breakers--safety-completion)
 - [Notification delivery (M7.3/M9.1/M9.2)](docs/notification-delivery.md)
+- [Central notifications & administrative monitoring (migration 0041)](docs/notifications-and-monitoring.md)
 - [M10.0 / Gate 9 execution transport foundation](docs/m10-execution-transport.md)
 - [Billing (in progress)](docs/billing.md)
 - [Security model](docs/security.md)

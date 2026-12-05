@@ -65,6 +65,11 @@ export async function authRoutes(app: FastifyInstance, ctx: AppContext, config: 
       ip: req.ip,
       userAgent: req.headers['user-agent'] ?? null,
     });
+    // 0041: welcome + account-verification guidance. Idempotent per user and
+    // failure-isolated: registration succeeds even if the outbox write fails.
+    await ctx.userNotifications
+      .notify({ userId: user.id, eventType: 'welcome', data: { link: '/settings' }, dedupeKey: `welcome:${user.id}` })
+      .catch(() => console.error('[user-notifications] welcome notification failed'));
     return reply.code(201).send({ user });
   });
 

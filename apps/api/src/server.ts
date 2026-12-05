@@ -9,7 +9,7 @@ import {
 import { startDeliveryWorkerTicker, consoleDeliveryLogger } from './delivery-worker.js';
 import { startScannerWorkerTicker, consoleScannerLogger } from './scanner-worker.js';
 import { consoleFxSourceLogger, startFxSourceTicker } from './fx-source-runner.js';
-import { createPool, runMigrations, MIGRATIONS_DIR } from '@veltrixeye/core';
+import { createPool, runMigrations, runSubscriptionExpiryReminders, MIGRATIONS_DIR } from '@veltrixeye/core';
 import { createTwelveDataProvider } from '@veltrixeye/provider-twelve-data';
 import { waitForDatabase, timePhase, logFatalBootError, messageOf } from './startup.js';
 
@@ -141,6 +141,7 @@ async function main(): Promise<void> {
   // Drain the outbox on an interval. An external scheduler can do the same
   // through the token-protected internal endpoint; both are safe together.
   let workerTicker: Awaited<ReturnType<typeof startDeliveryWorkerTicker>> | null = null;
+  let messageTicker: Awaited<ReturnType<typeof startDeliveryWorkerTicker>> | null = null;
   if (config.notification.worker.enabled) {
     workerTicker = startDeliveryWorkerTicker(ctx.deliveryWorker, {
       intervalMs: config.notification.worker.intervalMs,
@@ -151,6 +152,36 @@ async function main(): Promise<void> {
       `[api] notification worker enabled (every ${config.notification.worker.intervalMs}ms, ` +
         `batch ${config.notification.worker.batchSize})`,
     );
+    // 0041 — the shared user/admin message outbox rides the same ticker
+    // semantics (overlap guard, liveness, never throws). Maintenance (stale
+    // recovery, retention, inbox cap, subscription expiry reminders) runs
+    // every ~60 batches ≈ hourly.
+    messageTicker = startDeliveryWorkerTicker(
+      {
+        runOnce: (batchSize) => ctx.messageDispatcher.runOnce(batchSize),
+        runMaintenance: () =>
+          ctx.messageDispatcher
+            .runMaintenance({
+              retentionDays: config.notification.messageRetentionDays,
+              monitoringRetentionDays: config.notification.monitoringRetentionDays,
+            })
+            .then(async (result) => ({
+              ...result,
+              historyCapped: await ctx.userNotifications.enforceHistoryCap(),
+              // Billing expiry reminders ride the same (≈ hourly) maintenance
+              // cadence; the pass is idempotent per subscription per UTC day.
+              reminders: await runSubscriptionExpiryReminders({ pool: ctx.pool, notifications: ctx.userNotifications }),
+            })),
+      },
+      {
+        intervalMs: config.notification.worker.intervalMs,
+        batchSize: config.notification.worker.batchSize,
+        maintenanceEveryRuns: 60,
+        livenessKey: 'messages',
+        logger: consoleDeliveryLogger('[messages]'),
+      },
+    );
+    console.info('[api] message dispatcher enabled (user + administrative email/WhatsApp outbox)');
   } else {
     console.warn(
       '[api] notification worker is disabled — the outbox drains only when the internal ' +
@@ -173,6 +204,16 @@ async function main(): Promise<void> {
       scheduledIngestion: config.scheduledIngestion.enabled
         ? ctx.scheduledIngestion
         : undefined,
+      // 0041: "strategy scan completed" for every user with the strategy
+      // category on. Idempotent per run id, so a replayed tick sends nothing.
+      onRunCompleted: (run) =>
+        ctx.userNotifications
+          .notifyAll({
+            eventType: 'scan_completed',
+            dedupeSuffix: run.id,
+            data: { scanRunId: run.id, setupsDetected: run.setupsDetected ?? undefined, link: '/scanner' },
+          })
+          .then(() => undefined),
     });
     console.info(
       `[api] live scanner enabled (every ${config.scanner.intervalMs}ms, lease ${config.scanner.leaseMs}ms)` +
@@ -219,6 +260,7 @@ async function main(): Promise<void> {
     await fxSourceTicker?.stop().catch(() => {});
     await scannerTicker?.stop().catch(() => {});
     await workerTicker?.stop().catch(() => {});
+    await messageTicker?.stop().catch(() => {});
     await ctx.scanner.waitForInFlight().catch(() => {});
     await app.close();
     await pool.end();

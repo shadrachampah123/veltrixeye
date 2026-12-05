@@ -18,6 +18,7 @@ import { BillingPortalPanel } from '@/components/billing-portal';
 import { BillingPaymentRecordsPanel } from '@/components/billing-payment-records';
 import { WatchlistPanel } from '@/components/watchlist';
 import { NotificationPreferencesPanel } from '@/components/notification-preferences';
+import { NotificationCenterPanel } from '@/components/notification-center';
 import { BRAND } from '@/lib/brand';
 
 function SettingsContent() {
@@ -224,6 +225,7 @@ function SettingsContent() {
           </div>
 
           {/* Notification Preferences M9.2 */}
+          <NotificationCenterPanel />
           <NotificationPreferencesPanel />
 
           {/*
