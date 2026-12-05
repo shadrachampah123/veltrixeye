@@ -124,6 +124,77 @@ jobs:
             /tmp/test-tail.log
           retention-days: 7
 
+  # Real-process user journey (`npm run e2e` → scripts/qa/e2e-journey.mjs):
+  # the production entry point, real provider adapter over real HTTP against a
+  # synthetic Twelve-Data-shaped stub, real cookies/rate limits and a database
+  # outage recovery — all on an isolated embedded PostgreSQL with synthetic
+  # data. The harness passes no payment, e-mail or messaging credentials and
+  # points market data at the local stub, so it cannot trigger a real payment,
+  # a live trade (execution is paper/demo-only by construction) or a real
+  # notification. Separate job so its result is visible on its own.
+  e2e:
+    name: e2e (real-process journey, Node 22, ubuntu, embedded-postgres)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7.0.1
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install PostgreSQL/libpq runtime for embedded-postgres
+        run: |
+          set -eux
+          sudo apt-get update
+          sudo apt-get install -y libpq-dev build-essential python3
+          locale -a
+          sudo locale-gen C.utf8 en_US.UTF-8 || true
+          sudo update-locale || true
+          locale -a
+
+      - name: Install dependencies (npm ci)
+        run: |
+          set -eux
+          npm ci
+          npx tsx --version
+
+      - name: Run the real-process e2e journey (isolated embedded PostgreSQL + synthetic market data)
+        run: |
+          set -euxo pipefail
+          rm -rf .test
+          status=0
+          npm run -s e2e 2>&1 | tee /tmp/e2e.log || status=$?
+          echo "=== SUMMARY ==="
+          grep -E "^\[e2e\] [0-9]+ passed|^  (✔|✘|•) " /tmp/e2e.log | tail -140 || true
+          exit $status
+
+      - name: E2E diagnostics (failed checks, API and stub log tails)
+        if: always()
+        run: |
+          set +e
+          echo "=== results.json: non-pass entries ==="
+          node -e "const fs=require('fs');try{const r=JSON.parse(fs.readFileSync('.test/e2e-journey/results.json','utf8'));const bad=r.filter(x=>x.status!=='pass');console.log(bad.length?bad.map(x=>'['+x.status+'] '+x.name+(x.detail?'\n    '+String(x.detail).slice(0,1500):'')).join('\n'):'(every recorded check passed)')}catch(e){console.log('no results.json: '+e.message)}"
+          echo "=== api.log (last 150 lines) ==="
+          tail -n 150 .test/e2e-journey/api.log 2>/dev/null || echo "(no api.log)"
+          echo "=== stub.log (last 40 lines) ==="
+          tail -n 40 .test/e2e-journey/stub.log 2>/dev/null || echo "(no stub.log)"
+
+      - name: Upload e2e log artifact (for debugging)
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: e2e-log
+          path: |
+            /tmp/e2e.log
+            .test/e2e-journey/api.log
+            .test/e2e-journey/stub.log
+            .test/e2e-journey/results.json
+          retention-days: 7
+
   report-test-failure:
     name: report test failure
     needs: [test]

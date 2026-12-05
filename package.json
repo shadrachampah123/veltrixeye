@@ -37,6 +37,7 @@
     "test:diagnostics": "node --import tsx --test scripts/diagnostics/test/*.test.ts",
     "test:backup-scripts": "node --test scripts/backup/*.test.mjs",
     "test:monitoring-scripts": "node --test scripts/monitoring/*.test.mjs",
+    "e2e": "node scripts/qa/e2e-journey.mjs",
     "typecheck:diagnostics": "tsc -p scripts/diagnostics/tsconfig.json --noEmit"
   },
   "devDependencies": {
