@@ -54,7 +54,8 @@ Cloudflare Worker "veltrixeye-scheduler" (infra/scheduler/worker.mjs, Free plan)
 * **Logs:** action names, HTTP statuses and durations only — never a token,
   capability URL or response body. A failed tick rejects its `waitUntil`
   promise so the Cloudflare dashboard shows the Cron Event in red.
-* **Cost:** $0. **Rollback:** `npx wrangler delete` — GitHub `schedule:` continues.
+* **Cost:** $0 — Cloudflare Workers Free, and GitHub Actions on standard runners is free for **public** repositories. Caveat: 144 Monitoring dispatches a day would not fit a private repository's Free-plan minutes; if visibility changes, drop the Monitoring trigger to hourly first. **Rollback:** `npx wrangler delete` — GitHub `schedule:` continues.
+* **Backup dead-man's-switch pings are non-fatal:** a ping service outage produces a `::warning::`, never a failed job, because the Monitoring prober classifies the backup by job conclusion (a failed ping must not turn a successful backup into `backup_workflow = fail`).
 
 Setup, verification and rotation: [`infra/scheduler/README.md`](../infra/scheduler/README.md).
 Tests: `npm run test:scheduler` (pure decision table with a fake `fetch`; also

@@ -236,14 +236,22 @@ jobs:
       # deadline is what tells an operator that the backup did not run — the
       # only signal that does not depend on GitHub's schedule or the Monitoring
       # workflow itself having run.
+      #
+      # A failed ping is a WARNING, never a job failure: the Monitoring prober
+      # classifies this backup by the job's conclusion, so failing the job
+      # because the ping service was down would report a successful backup as
+      # `backup_workflow = fail`. The ping's own failure is visible in the log.
       - name: Dead-man's switch — success ping (optional)
         if: success()
         shell: bash
         run: |
-          set -eu
+          set -u
           if [[ -n "${{ secrets.BACKUP_DEAD_MANS_SWITCH_URL }}" ]]; then
-            curl -fsS --retry 3 --max-time 20 "${{ secrets.BACKUP_DEAD_MANS_SWITCH_URL }}"
-            echo "success ping sent"
+            if curl -fsS --retry 3 --max-time 20 "${{ secrets.BACKUP_DEAD_MANS_SWITCH_URL }}"; then
+              echo "success ping sent"
+            else
+              echo "::warning::dead-man's switch success ping failed (ping service unreachable or rejecting); the backup itself succeeded"
+            fi
           else
             echo "BACKUP_DEAD_MANS_SWITCH_URL not set — no ping"
           fi
@@ -252,10 +260,13 @@ jobs:
         if: failure()
         shell: bash
         run: |
-          set -eu
+          set -u
           if [[ -n "${{ secrets.BACKUP_DEAD_MANS_SWITCH_FAIL_URL }}" ]]; then
-            curl -fsS --retry 3 --max-time 20 "${{ secrets.BACKUP_DEAD_MANS_SWITCH_FAIL_URL }}"
-            echo "failure ping sent"
+            if curl -fsS --retry 3 --max-time 20 "${{ secrets.BACKUP_DEAD_MANS_SWITCH_FAIL_URL }}"; then
+              echo "failure ping sent"
+            else
+              echo "::warning::dead-man's switch failure ping failed (ping service unreachable or rejecting); the job had already failed"
+            fi
           else
             echo "BACKUP_DEAD_MANS_SWITCH_FAIL_URL not set — no ping"
           fi

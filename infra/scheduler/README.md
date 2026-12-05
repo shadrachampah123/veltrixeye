@@ -50,6 +50,8 @@ Rotate the PAT before it expires (repeat step 3 and `npx wrangler secret put GIT
 ## Limitations
 
 * Cron Triggers are UTC, take up to 15 minutes to propagate, and do **not** retry a failed tick — the next one is the retry (10-minute cadence).
+* **GitHub Actions minutes:** 144 Monitoring dispatches a day are free because this repository is **public** (Actions is free on standard runners for public repositories). If the repository ever becomes private, that cadence would exceed the Free plan's monthly minutes — reduce the Monitoring trigger to hourly before flipping visibility.
+* Each Monitoring run saves a tiny Actions cache entry (`monitoring-dedupe-<run id>`); GitHub evicts the least-recently-used entries beyond the 10 GB repository limit, so no housekeeping is needed.
 * The free tier sleeps nothing on Cloudflare's side, but a Render outage or deploy restart still pauses scans/delivery until the instance is back (the next keep-alive wakes it).
 * Keep-alive counts as inbound traffic for Render's sleep timer only; it does not change the free plan's 750 instance-hours/month (one always-on instance ≈ 730 h).
 
