@@ -190,6 +190,11 @@ export function verifySignedClientIdentity(header: string | string[] | undefined
   // timingSafeEqual requires; the number of secrets is public configuration.
   const provided = Buffer.from(signature, 'base64url');
   if (provided.length !== SIGNATURE_BYTES) return { ok: false, reason: 'malformed' };
+  // Canonical encoding only. A 43-character base64url value carries 32 bytes
+  // plus 4 spare bits, and the decoder ignores those bits — so a token that
+  // differs only in them decodes to the SAME signature. Nothing can be forged
+  // that way, but one token must have exactly one spelling: refuse the rest.
+  if (provided.toString('base64url') !== signature) return { ok: false, reason: 'malformed' };
   const message = segments.slice(0, -1).join('.');
   let authentic = false;
   for (const secret of secrets) {

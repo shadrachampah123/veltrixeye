@@ -187,11 +187,28 @@ describe('client identity verifier (pure)', () => {
     assert.equal(createHmac('sha256', VECTOR_SECRET).update(message).digest('base64url'), signature);
   });
 
-  test('rejects an invalid (tampered) signature', () => {
+  test('rejects an invalid (tampered) signature, and the non-canonical spelling of a valid one', () => {
     const token = tokenFor('203.0.113.9');
-    const last = token.slice(-1);
-    const flipped = last === 'A' ? 'B' : 'A';
-    rejected(verify(token.slice(0, -1) + flipped), 'bad_signature');
+    // Flip a signature character in the middle: that always changes decoded bytes.
+    const sigStart = token.lastIndexOf('.') + 1;
+    const mid = sigStart + 20;
+    const tampered = token.slice(0, mid) + (token[mid] === 'A' ? 'B' : 'A') + token.slice(mid + 1);
+    assert.notEqual(tampered, token);
+    rejected(verify(tampered), 'bad_signature');
+    // 43 base64url chars = 42 data chars + a 3-char tail encoding 2 bytes, so the
+    // LAST character's low two bits are spare and the decoder ignores them: setting
+    // them yields a different string with identical bytes. It must not be accepted
+    // as a second spelling of the same signature (one token, one spelling).
+    const B64URL = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+    const lastIdx = B64URL.indexOf(token.slice(-1));
+    const nonCanonical = token.slice(0, -1) + B64URL[(lastIdx & 0b111100) | 0b0001];
+    assert.notEqual(nonCanonical, token);
+    assert.deepEqual(
+      Buffer.from(nonCanonical.slice(sigStart), 'base64url'),
+      Buffer.from(token.slice(sigStart), 'base64url'),
+      'same signature bytes, different spelling',
+    );
+    rejected(verify(nonCanonical), 'malformed');
     // Same shape, signed over a different address than the one on the wire.
     const original = tokenFor('203.0.113.9');
     const swapped = original.replace('.203.0.113.9.', '.203.0.113.10.');
