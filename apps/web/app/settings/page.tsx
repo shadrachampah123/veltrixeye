@@ -1,11 +1,13 @@
 'use client';
 
 import * as React from 'react';
+import Link from 'next/link';
 import { AppShell, PageHeader } from '@/components/app-shell';
 import { RequireAuth, useAuth } from '@/components/auth-context';
 import { EmailVerificationControl } from '@/components/account-recovery';
 import { api, ApiError } from '@/lib/api';
-import { Alert, Badge, Button, Card, CardHeader, Field, Input, Spinner } from '@/components/ui';
+import { PASSWORD_POLICY_HINT, newPasswordProblems } from '@/lib/account-recovery';
+import { Alert, Badge, Button, Card, CardHeader, Field, Input, Spinner, buttonClass } from '@/components/ui';
 import { formatDateTime } from '@/lib/formats';
 import type {
   SessionDto,
@@ -20,11 +22,49 @@ import { BillingPaymentRecordsPanel } from '@/components/billing-payment-records
 import { WatchlistPanel } from '@/components/watchlist';
 import { NotificationPreferencesPanel } from '@/components/notification-preferences';
 import { NotificationCenterPanel } from '@/components/notification-center';
-import { BRAND } from '@/lib/brand';
+import { commercialPlanName } from '@/lib/pricing-content';
+
+/**
+ * The sections of this page, in document order. Each has an anchor so the
+ * in-page navigation (and the help centre's "Settings → Subscription" style
+ * references) land on a real heading.
+ */
+const SECTIONS = [
+  { id: 'profile', label: 'Profile & security' },
+  { id: 'notifications', label: 'Notifications' },
+  { id: 'subscription', label: 'Subscription & billing' },
+  { id: 'watchlist', label: 'Watchlist' },
+] as const;
+
+function Section({ id, title, description, children }: { id: string; title: string; description?: string; children: React.ReactNode }) {
+  return (
+    <section id={id} aria-labelledby={`${id}-title`} className="scroll-mt-20 space-y-6">
+      <div>
+        <h2 id={`${id}-title`} className="text-base font-semibold text-ink-50">
+          {title}
+        </h2>
+        {description ? <p className="mt-0.5 text-sm text-ink-300">{description}</p> : null}
+      </div>
+      {children}
+    </section>
+  );
+}
+
+/** A "Learn more" line pointing at the matching help-centre guide. */
+function HelpLink({ href, children }: { href: string; children: React.ReactNode }) {
+  return (
+    <Link href={href} className="text-xs text-signal-400 hover:underline">
+      {children}
+    </Link>
+  );
+}
 
 function SettingsContent() {
   const { user, refresh } = useAuth();
+  /** `null` while the session list is being read; a failed read sets `sessionsError`. */
   const [sessions, setSessions] = React.useState<SessionDto[] | null>(null);
+  const [sessionsError, setSessionsError] = React.useState<string | null>(null);
+  const [revokeError, setRevokeError] = React.useState<string | null>(null);
   const [billing, setBilling] = React.useState<BillingStateDto | null>(null);
   /**
    * Billing Step 9 — `null` billing means "loading" only while this is false.
@@ -53,14 +93,20 @@ function SettingsContent() {
   const [profileMsg, setProfileMsg] = React.useState<{ tone: 'success' | 'danger'; text: string } | null>(null);
   const [cur, setCur] = React.useState('');
   const [next, setNext] = React.useState('');
+  const [confirm, setConfirm] = React.useState('');
   const [pwdMsg, setPwdMsg] = React.useState<{ tone: 'success' | 'danger'; text: string } | null>(null);
   const [busy, setBusy] = React.useState(false);
 
   const loadSessions = React.useCallback(() => {
+    setSessionsError(null);
     api
       .me()
       .then(({ sessions: s }) => setSessions(s))
-      .catch(() => setSessions([]));
+      .catch((err: unknown) => {
+        // A failed read is not "no sessions": say so and offer a retry.
+        setSessions(null);
+        setSessionsError(err instanceof ApiError ? err.message : 'Your sessions could not be loaded.');
+      });
   }, []);
 
   const loadBilling = React.useCallback(() => {
@@ -141,7 +187,7 @@ function SettingsContent() {
     loadPaymentRecords();
   }, [loadSessions, loadBilling, loadPortal, loadPaymentRecords]);
 
-  if (!user) return <Spinner />;
+  if (!user) return <Spinner label="Loading your account" />;
 
   const saveProfile = async () => {
     setBusy(true);
@@ -159,12 +205,20 @@ function SettingsContent() {
   };
 
   const changePassword = async () => {
+    // Same policy and confirmation check as the reset-password form, so the
+    // message is identical everywhere and nothing weak is ever sent.
+    const problems = newPasswordProblems(next, confirm);
+    if (problems.password || problems.confirm) {
+      setPwdMsg({ tone: 'danger', text: problems.password ?? problems.confirm ?? 'Check the new password.' });
+      return;
+    }
     setBusy(true);
     setPwdMsg(null);
     try {
       await api.changePassword({ currentPassword: cur, newPassword: next });
       setCur('');
       setNext('');
+      setConfirm('');
       setPwdMsg({ tone: 'success', text: 'Password changed. Your other sessions were signed out.' });
       loadSessions();
     } catch (err) {
@@ -177,178 +231,277 @@ function SettingsContent() {
     }
   };
 
+  const revokeSession = async (id: string) => {
+    setRevokeError(null);
+    try {
+      await api.deleteSession(id);
+      loadSessions();
+    } catch (err) {
+      setRevokeError(err instanceof ApiError ? err.message : 'That session could not be revoked. Try again.');
+    }
+  };
+
   return (
     <AppShell>
       <PageHeader
         title="Settings"
-        subtitle={`${BRAND.name} user settings — profile, security, watchlist, subscription & entitlement foundations · ${BRAND.stage} safety preserved`}
+        subtitle="Your profile, security, notifications, plan and billing."
+        actions={
+          <Link href="/help" className={buttonClass('ghost')}>
+            Help centre
+          </Link>
+        }
       />
 
+      <nav aria-label="Settings sections" className="mb-6 flex flex-wrap gap-2">
+        {SECTIONS.map((section) => (
+          <a
+            key={section.id}
+            href={`#${section.id}`}
+            className="rounded-md border border-ink-700 bg-ink-800 px-3 py-1.5 text-xs font-medium text-ink-200 transition-colors hover:bg-ink-750 hover:text-ink-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-signal-500"
+          >
+            {section.label}
+          </a>
+        ))}
+      </nav>
+
       <div className="grid gap-6 lg:grid-cols-3">
-        {/* Left: Profile & Security */}
-        <div className="space-y-6 lg:col-span-2">
-          <div className="grid gap-6 sm:grid-cols-2">
-            <Card>
-              <CardHeader title="Profile" subtitle="User settings — stored server-side" />
-              <div className="space-y-4 px-5 py-4">
-                {profileMsg && <Alert tone={profileMsg.tone}>{profileMsg.text}</Alert>}
-                <Field label="Email" hint="To change your address, contact support — the new address is verified before it is trusted">
-                  <Input value={user.email} disabled className="opacity-60" />
-                </Field>
-                <div className="rounded-md border border-ink-700 bg-ink-900 px-4 py-3">
-                  <EmailVerificationControl verified={user.emailVerified} />
-                </div>
-                <Field label="Display Name" hint="Shown in dashboard and session list">
-                  <Input value={name} onChange={(e) => setName(e.target.value)} minLength={1} maxLength={80} placeholder="Your name" />
-                </Field>
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <Badge tone={user.plan === 'free' ? 'neutral' : 'success'}>{user.plan} plan</Badge>
-                    <span className="text-[11px] text-ink-500">ID: {user.id.slice(0, 8)}…</span>
+        {/* Main column */}
+        <div className="space-y-10 lg:col-span-2">
+          <Section id="profile" title="Profile & security" description="Who you are, how you sign in, and where you are signed in.">
+            <div className="grid gap-6 sm:grid-cols-2">
+              <Card>
+                <CardHeader title="Profile" subtitle="Your account details" />
+                <div className="space-y-4 px-5 py-4">
+                  {profileMsg && <Alert tone={profileMsg.tone}>{profileMsg.text}</Alert>}
+                  <div>
+                    <Field label="Email" hint="Read-only. To change it, contact support — the new address is verified before it is trusted">
+                      <Input value={user.email} disabled readOnly className="opacity-70" />
+                    </Field>
+                    <HelpLink href="/help/change-account-email">How to change your e-mail address</HelpLink>
                   </div>
-                  <Button onClick={() => void saveProfile()} disabled={busy || name.trim().length < 1}>Save profile</Button>
-                </div>
-              </div>
-            </Card>
-
-            <Card>
-              <CardHeader title="Change Password" subtitle="Secure credential rotation — signs out other sessions" />
-              <div className="space-y-4 px-5 py-4">
-                {pwdMsg && <Alert tone={pwdMsg.tone}>{pwdMsg.text}</Alert>}
-                <Field label="Current Password">
-                  <Input type="password" value={cur} onChange={(e) => setCur(e.target.value)} autoComplete="current-password" placeholder="Current password" />
-                </Field>
-                <Field label="New Password" hint="At least 8 characters, with a letter and a number">
-                  <Input type="password" value={next} onChange={(e) => setNext(e.target.value)} autoComplete="new-password" minLength={8} placeholder="New password" />
-                </Field>
-                <div className="flex justify-end">
-                  <Button onClick={() => void changePassword()} disabled={busy || !cur || next.length < 8}>Change password</Button>
-                </div>
-              </div>
-            </Card>
-          </div>
-
-          {/* Notification Preferences M9.2 */}
-          <NotificationCenterPanel />
-          <NotificationPreferencesPanel />
-
-          {/*
-            Billing Portal v1 — the read-only billing overview: the six states
-            (free / awaiting verification / evidence awaiting activation /
-            activated / unknown / unavailable), the server-derived plan and
-            interval, the trusted persisted period end and the authoritative
-            cancellation state. Display only — no cancellation, invoice,
-            payment-method or plan-editing action is available.
-          */}
-          <BillingPortalPanel portal={portal} unavailable={portalUnavailable} />
-
-          {/* Billing Step 9b-R1 — bounded evidence records; no provider action or authority. */}
-          <BillingPaymentRecordsPanel records={paymentRecords} unavailable={paymentRecordsUnavailable} />
-
-          {/* Subscription & Entitlement Foundations */}
-          <SubscriptionPanel
-            billing={billing}
-            evidenceRecorded={evidenceRecorded}
-            unavailable={billingUnavailable}
-          />
-
-          {/*
-            Billing Step 9 — the sandbox checkout surface: four choices
-            (Pro/Elite × monthly/annual), the server-provided price and FX
-            disclosure, the provider's authorization URL used verbatim, and an
-            explicit "Verify payment" action. No polling, no activation, no
-            execution: it is suppressed once evidence is recorded here and once
-            the server confirms an activation.
-          */}
-          <BillingCheckoutPanel
-            billing={billing}
-            unavailable={billingUnavailable}
-            evidenceRecorded={evidenceRecorded}
-            onEvidenceRecorded={handleEvidenceRecorded}
-            onBillingChange={reloadBillingSurfaces}
-          />
-
-          <PlanComparison currentPlan={billing?.subscription.plan ?? user.plan} mode={billing?.mode ?? null} />
-
-          {/* Active sessions */}
-          <Card>
-            <CardHeader title="Active Sessions" subtitle="Where you are signed in — revoke to sign out elsewhere" />
-            <div className="divide-y divide-ink-750">
-              {sessions === null ? (
-                <div className="px-5 py-6"><Spinner /></div>
-              ) : sessions.length === 0 ? (
-                <p className="px-5 py-6 text-sm text-ink-400">No active sessions.</p>
-              ) : (
-                sessions.map((s) => (
-                  <div key={s.id} className="flex flex-col gap-2 px-5 py-3 sm:flex-row sm:items-center">
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-2 text-sm text-ink-100">
-                        {s.userAgent ? <span className="truncate">{s.userAgent}</span> : <span className="text-ink-400">Unknown device</span>}
-                        {s.current && <Badge tone="success">this device</Badge>}
-                      </div>
-                      <div className="mt-0.5 text-xs text-ink-400">{s.ip ?? 'unknown ip'} · since {formatDateTime(s.createdAt)} · expires {formatDateTime(s.expiresAt)}</div>
+                  <div className="rounded-md border border-ink-700 bg-ink-900 px-4 py-3">
+                    <EmailVerificationControl verified={user.emailVerified} />
+                  </div>
+                  <Field label="Display Name" hint="Optional. Shown in the sidebar; never used in e-mails">
+                    <Input
+                      value={name}
+                      onChange={(e) => setName(e.target.value)}
+                      minLength={1}
+                      maxLength={80}
+                      autoComplete="name"
+                      placeholder="Your name"
+                    />
+                  </Field>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Badge tone={user.plan === 'free' ? 'neutral' : 'success'}>{commercialPlanName(user.plan)} plan</Badge>
+                      <span className="text-xs text-ink-300">Account ID {user.id.slice(0, 8)}…</span>
                     </div>
-                    {!s.current && (
-                      <Button variant="ghost" onClick={() => api.deleteSession(s.id).then(() => loadSessions()).catch(() => {})}>Revoke</Button>
-                    )}
+                    <Button onClick={() => void saveProfile()} disabled={busy || name.trim().length < 1}>
+                      Save profile
+                    </Button>
                   </div>
-                ))
-              )}
+                </div>
+              </Card>
+
+              <Card>
+                <CardHeader title="Change Password" subtitle="Signs out your other devices" />
+                <div className="space-y-4 px-5 py-4">
+                  {pwdMsg && <Alert tone={pwdMsg.tone}>{pwdMsg.text}</Alert>}
+                  <Field label="Current Password">
+                    <Input
+                      type="password"
+                      value={cur}
+                      onChange={(e) => setCur(e.target.value)}
+                      autoComplete="current-password"
+                      placeholder="Current password"
+                    />
+                  </Field>
+                  <Field label="New Password" hint={PASSWORD_POLICY_HINT}>
+                    <Input
+                      type="password"
+                      value={next}
+                      onChange={(e) => setNext(e.target.value)}
+                      autoComplete="new-password"
+                      minLength={8}
+                      maxLength={128}
+                      placeholder="New password"
+                    />
+                  </Field>
+                  <Field label="Confirm New Password">
+                    <Input
+                      type="password"
+                      value={confirm}
+                      onChange={(e) => setConfirm(e.target.value)}
+                      autoComplete="new-password"
+                      placeholder="Repeat the new password"
+                    />
+                  </Field>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <HelpLink href="/help/change-your-password">About changing your password</HelpLink>
+                    <Button onClick={() => void changePassword()} disabled={busy || !cur || next.length < 8 || !confirm}>
+                      Change password
+                    </Button>
+                  </div>
+                </div>
+              </Card>
             </div>
-          </Card>
+
+            <Card>
+              <CardHeader
+                title="Active Sessions"
+                subtitle="Where you are signed in — revoke to sign out elsewhere"
+                actions={
+                  <HelpLink href="/help/sign-in-and-sessions">About sessions</HelpLink>
+                }
+              />
+              {revokeError ? (
+                <div className="px-5 pt-4">
+                  <Alert tone="danger">{revokeError}</Alert>
+                </div>
+              ) : null}
+              <div className="divide-y divide-ink-750">
+                {sessionsError ? (
+                  <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-6 text-sm text-ink-200">
+                    <span>Your sessions could not be loaded. This does not mean there are none.</span>
+                    <Button variant="secondary" onClick={loadSessions}>
+                      Try again
+                    </Button>
+                  </div>
+                ) : sessions === null ? (
+                  <div className="px-5 py-6">
+                    <Spinner label="Loading sessions" />
+                  </div>
+                ) : sessions.length === 0 ? (
+                  <p className="px-5 py-6 text-sm text-ink-300">No active sessions.</p>
+                ) : (
+                  sessions.map((s) => (
+                    <div key={s.id} className="flex flex-col gap-2 px-5 py-3 sm:flex-row sm:items-center">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-2 text-sm text-ink-100">
+                          {s.userAgent ? <span className="min-w-0 break-words">{s.userAgent}</span> : <span className="text-ink-300">Unknown device</span>}
+                          {s.current && <Badge tone="success">this device</Badge>}
+                        </div>
+                        <div className="mt-0.5 text-xs text-ink-300">
+                          {s.ip ?? 'unknown ip'} · since {formatDateTime(s.createdAt)} · expires {formatDateTime(s.expiresAt)}
+                        </div>
+                      </div>
+                      {!s.current && (
+                        <Button variant="ghost" className="shrink-0" onClick={() => void revokeSession(s.id)}>
+                          Revoke
+                        </Button>
+                      )}
+                    </div>
+                  ))
+                )}
+              </div>
+            </Card>
+          </Section>
+
+          <Section id="notifications" title="Notifications" description="Your inbox, which channels reach you, and how strategy alerts are delivered.">
+            <NotificationCenterPanel />
+            <NotificationPreferencesPanel />
+          </Section>
+
+          {/* Subscription & billing — five display-only cards; the checkout is the only action. */}
+          <Section id="subscription" title="Subscription & billing" description="Your plan and limits, the billing overview, checkout, payment records and the plan comparison.">
+            <SubscriptionPanel
+              billing={billing}
+              evidenceRecorded={evidenceRecorded}
+              unavailable={billingUnavailable}
+            />
+
+            {/*
+              Billing Portal v1 — the read-only billing overview: the six states
+              (free / awaiting verification / evidence awaiting activation /
+              activated / unknown / unavailable), the server-derived plan and
+              interval, the trusted persisted period end and the authoritative
+              cancellation state. Display only — no cancellation, invoice,
+              payment-method or plan-editing action is available.
+            */}
+            <BillingPortalPanel portal={portal} unavailable={portalUnavailable} />
+
+            {/*
+              Billing Step 9 — the sandbox checkout surface: four choices
+              (Pro/Elite × monthly/annual), the server-provided price and FX
+              disclosure, the provider's authorization URL used verbatim, and an
+              explicit "Verify payment" action. No polling, no activation, no
+              execution: it is suppressed once evidence is recorded here and once
+              the server confirms an activation.
+            */}
+            <BillingCheckoutPanel
+              billing={billing}
+              unavailable={billingUnavailable}
+              evidenceRecorded={evidenceRecorded}
+              onEvidenceRecorded={handleEvidenceRecorded}
+              onBillingChange={reloadBillingSurfaces}
+            />
+
+            {/* Billing Step 9b-R1 — bounded evidence records; no provider action or authority. */}
+            <BillingPaymentRecordsPanel records={paymentRecords} unavailable={paymentRecordsUnavailable} />
+
+            <PlanComparison currentPlan={billing?.subscription.plan ?? user.plan} mode={billing?.mode ?? null} />
+          </Section>
         </div>
 
-        {/* Right: Watchlist, Branding, Safety */}
+        {/* Side column */}
         <div className="space-y-6">
-          <WatchlistPanel />
+          <section id="watchlist" aria-labelledby="watchlist-title" className="scroll-mt-20 space-y-3">
+            <div>
+              <h2 id="watchlist-title" className="text-base font-semibold text-ink-50">
+                Watchlist
+              </h2>
+              <p className="mt-0.5 text-sm text-ink-300">
+                Kept in this browser.{' '}
+                <HelpLink href="/help/markets-and-watchlist">How the watchlist works</HelpLink>
+              </p>
+            </div>
+            <WatchlistPanel />
+          </section>
 
           <Card>
-            <CardHeader title="VeltrixEye Branding" subtitle="Centralized brand — single source of truth" />
-            <div className="p-5 space-y-4">
-              <div className="flex items-center gap-3">
-                <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-signal-600 font-mono text-sm font-bold text-white">{BRAND.short}</div>
-                <div>
-                  <div className="text-sm font-semibold text-ink-50">{BRAND.name}</div>
-                  <div className="text-xs text-ink-400">{BRAND.tagline}</div>
-                  <div className="text-[11px] text-ink-500">{BRAND.stage} · {BRAND.description}</div>
-                </div>
-              </div>
-              <div className="grid grid-cols-2 gap-2 text-[11px]">
-                <div className="rounded bg-ink-850 px-2 py-1.5 text-ink-400">Name: {BRAND.name}</div>
-                <div className="rounded bg-ink-850 px-2 py-1.5 text-ink-400">Short: {BRAND.short}</div>
-                <div className="rounded bg-ink-850 px-2 py-1.5 text-ink-400">Version: {BRAND.version}</div>
-                <div className="rounded bg-ink-850 px-2 py-1.5 text-ink-400">Stage: {BRAND.stage}</div>
-              </div>
-              <div className="rounded-md border border-ink-700 bg-ink-850/50 p-2.5 text-[11px] text-ink-400">
-                Branding is centralized in <span className="font-mono text-ink-200">lib/brand.ts</span> — all UI surfaces read from there. No hard-coded names elsewhere.
-              </div>
-            </div>
+            <CardHeader title="Help & support" subtitle="Guides for everything on this page" />
+            <ul className="divide-y divide-ink-750 text-sm">
+              {[
+                { href: '/help/plans-and-limits', label: 'Plans, limits and what the server enforces' },
+                { href: '/help/subscribe-and-pay', label: 'Subscribe: checkout, payment and activation' },
+                { href: '/help/billing-problems', label: 'Billing problems' },
+                { href: '/help/notification-preferences', label: 'Notification preferences and the inbox' },
+                { href: '/help/sign-in-and-sessions', label: 'Sign in, sign out and active sessions' },
+                { href: '/pricing', label: 'Plans and pricing' },
+              ].map((link) => (
+                <li key={link.href}>
+                  <Link href={link.href} className="flex items-center justify-between gap-3 px-5 py-3 text-ink-200 hover:bg-ink-750 hover:text-ink-50">
+                    <span>{link.label}</span>
+                    <span aria-hidden="true" className="text-ink-300">
+                      →
+                    </span>
+                  </Link>
+                </li>
+              ))}
+              <li>
+                <Link href="/support" className="flex items-center justify-between gap-3 px-5 py-3 text-ink-200 hover:bg-ink-750 hover:text-ink-50">
+                  <span>Contact support</span>
+                  <span aria-hidden="true" className="text-ink-300">
+                    →
+                  </span>
+                </Link>
+              </li>
+            </ul>
           </Card>
 
           <Card>
-            <CardHeader title="M8.7 Safety Status" subtitle="Execution-safety controls preserved" />
-            <div className="space-y-3 p-4 text-xs">
-              <div className="flex items-center justify-between rounded bg-ink-850 px-3 py-2"><span className="text-ink-300">Automation</span><Badge tone="neutral">OFF default</Badge></div>
-              <div className="flex items-center justify-between rounded bg-ink-850 px-3 py-2"><span className="text-ink-300">Live trading</span><Badge tone="neutral">No path</Badge></div>
-              <div className="flex items-center justify-between rounded bg-ink-850 px-3 py-2"><span className="text-ink-300">Paper sim</span><Badge tone="success">Available</Badge></div>
-              <div className="flex items-center justify-between rounded bg-ink-850 px-3 py-2"><span className="text-ink-300">Drawdown</span><Badge tone="success">Active 2%/3%·4%/6%·8%/10%</Badge></div>
-              <div className="flex items-center justify-between rounded bg-ink-850 px-3 py-2"><span className="text-ink-300">Kill-switch</span><Badge tone="success">Enforced</Badge></div>
-              <div className="flex items-center justify-between rounded bg-ink-850 px-3 py-2"><span className="text-ink-300">Risk ceilings</span><Badge tone="success">Server-side</Badge></div>
-              <p className="text-[11px] leading-relaxed text-ink-500">All M8.7 controls intact: daily 2%/3% weekly 4%/6% max 8%/10% ceilings 10/15/25, codes DAILY/WEEKLY/MAX_DRAWDOWN_LIMIT + EQUITY_DATA_UNAVAILABLE trip M8.6 circuit breaker, automation OFF, no live execution path.</p>
-            </div>
-          </Card>
-
-          <Card>
-            <CardHeader title="Responsive Layout" subtitle="Desktop & mobile — Phase 3" />
-            <div className="p-4 text-xs leading-relaxed text-ink-400">
-              <ul className="space-y-1">
-                <li>• Sidebar: fixed on desktop (w-60), drawer on mobile with overlay</li>
-                <li>• Header: sticky mobile header with hamburger</li>
-                <li>• Main: max-w-7xl centered, px-4 sm:px-6 lg:px-8</li>
-                <li>• Cards: grid responsive sm:grid-cols-2 lg:grid-cols-3</li>
-                <li>• Tables: overflow-x-auto with min-width for scroll</li>
-                <li>• No localhost calls — relative /api proxy via next.config.mjs</li>
-              </ul>
+            <CardHeader title="Safety on every plan" subtitle="What no plan includes" />
+            <div className="space-y-3 px-5 py-4 text-sm text-ink-200">
+              <p>
+                VeltrixEye analyses the market and alerts you; it never places orders. Automated trading, live execution and broker
+                execution are unavailable on every plan, and paper trading runs under server-enforced risk ceilings.
+              </p>
+              <div className="flex flex-wrap gap-x-4 gap-y-1">
+                <HelpLink href="/help/paper-trading-and-risk-controls">Paper trading and the safety controls</HelpLink>
+                <HelpLink href="/legal/risk">Risk disclosure</HelpLink>
+              </div>
             </div>
           </Card>
         </div>

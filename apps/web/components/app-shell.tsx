@@ -6,6 +6,7 @@ import { usePathname, useRouter } from 'next/navigation';
 import { BRAND } from '@/lib/brand';
 import { useAuth } from '@/components/auth-context';
 import { LegalFooter } from '@/components/legal';
+import { commercialPlanName } from '@/lib/pricing-content';
 import { Badge } from '@/components/ui';
 
 const NAV = [
@@ -67,7 +68,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 {BRAND.version}
               </span>
             </div>
-            <div className="truncate text-[10px] uppercase tracking-widest text-ink-400">{BRAND.tagline}</div>
+            <div className="truncate text-[10px] uppercase tracking-widest text-ink-300">{BRAND.tagline}</div>
           </div>
         </div>
 
@@ -77,7 +78,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-signal-500" />
             <span className="font-medium uppercase tracking-wider text-ink-300">Safety: Automation {BRAND.safety.automationDefault}</span>
           </div>
-          <p className="mt-1 text-[10px] leading-snug text-ink-400">{BRAND.safety.executionNote}</p>
+          <p className="mt-1 text-[10px] leading-snug text-ink-300">{BRAND.safety.executionNote}</p>
         </div>
 
         <nav className="flex-1 space-y-0.5 overflow-y-auto px-3 py-3">
@@ -94,12 +95,12 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 }`}
                 aria-current={isActive ? 'page' : undefined}
               >
-                <span className={`flex h-6 w-6 items-center justify-center rounded text-base leading-none transition-colors ${isActive ? 'bg-signal-600/20 text-signal-400' : 'bg-ink-800 text-ink-400 group-hover:bg-ink-700'}`}>
+                <span className={`flex h-6 w-6 items-center justify-center rounded text-base leading-none transition-colors ${isActive ? 'bg-signal-600/20 text-signal-400' : 'bg-ink-800 text-ink-300 group-hover:bg-ink-700'}`}>
                   {item.icon}
                 </span>
                 <div className="min-w-0 flex-1">
                   <div className="truncate text-[13px]">{item.label}</div>
-                  <div className="truncate text-[10px] text-ink-400">{item.desc}</div>
+                  <div className="truncate text-[10px] text-ink-300">{item.desc}</div>
                 </div>
               </Link>
             );
@@ -114,7 +115,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             <div className="min-w-0 flex-1">
               <div className="truncate text-xs font-medium text-ink-100">{user?.name ?? 'Trader'}</div>
               <div className="flex items-center gap-1.5">
-                <Badge tone={user?.plan === 'free' ? 'neutral' : 'success'}>{user?.plan ?? 'free'} plan</Badge>
+                <Badge tone={user?.plan === 'free' ? 'neutral' : 'success'}>{commercialPlanName(user?.plan ?? 'free')} plan</Badge>
               </div>
             </div>
           </div>
@@ -124,7 +125,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           >
             Sign out
           </button>
-          <div className="mt-3 text-center text-[10px] text-ink-500">
+          <div className="mt-3 text-center text-[10px] text-ink-300">
             <span>{BRAND.stage}</span>
           </div>
         </div>
@@ -161,9 +162,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
         {/* Footer - branding */}
         <footer className="border-t border-ink-800 px-4 py-4 sm:px-6 lg:px-8">
-          <div className="mx-auto flex max-w-7xl flex-col gap-2 text-[11px] text-ink-500 sm:flex-row sm:items-center sm:justify-between">
+          <div className="mx-auto flex max-w-7xl flex-col gap-2 text-[11px] text-ink-300 sm:flex-row sm:items-center sm:justify-between">
             <div className="flex items-center gap-2">
-              <span className="font-medium text-ink-400">{BRAND.name}</span>
+              <span className="font-medium text-ink-300">{BRAND.name}</span>
               <span>·</span>
               <span>{BRAND.tagline}</span>
               <span>·</span>
@@ -189,7 +190,7 @@ export function PageHeader({ title, subtitle, actions }: { title: string; subtit
     <div className="mb-6 flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
       <div className="min-w-0">
         <h1 className="truncate text-xl font-semibold tracking-tight text-ink-50 sm:text-2xl">{title}</h1>
-        {subtitle && <p className="mt-1 max-w-3xl text-sm leading-relaxed text-ink-400">{subtitle}</p>}
+        {subtitle && <p className="mt-1 max-w-3xl text-sm leading-relaxed text-ink-300">{subtitle}</p>}
       </div>
       {actions && <div className="flex shrink-0 flex-wrap items-center gap-2">{actions}</div>}
     </div>
@@ -207,7 +208,7 @@ export function BrandingHeader({ showTagline = true }: { showTagline?: boolean }
           <span className="text-base font-semibold text-ink-50">{BRAND.name}</span>
           <Badge tone="info">{BRAND.version}</Badge>
         </div>
-        {showTagline && <div className="text-xs text-ink-400">{BRAND.tagline} · {BRAND.stage}</div>}
+        {showTagline && <div className="text-xs text-ink-300">{BRAND.tagline} · {BRAND.stage}</div>}
       </div>
     </div>
   );

@@ -4,9 +4,10 @@ import * as React from 'react';
 import { Alert, Badge, Button, Card, CardHeader, buttonClass } from '@/components/ui';
 import { api, ApiError } from '@/lib/api';
 import { formatDateTime } from '@/lib/formats';
-import { BRAND } from '@/lib/brand';
 import {
   BILLING_CHECKOUT_CHOICES,
+  BILLING_CHECKOUT_SELLABLE_PLANS,
+  BILLING_INTERVALS,
   billingCheckoutOffered,
   resolveBillingCheckoutState,
   type BillingCheckoutRequestDto,
@@ -16,6 +17,7 @@ import {
   type BillingPaymentVerificationResult,
   type BillingStateDto,
 } from '@veltrixeye/contracts';
+import { BILLING_STATUS } from '@/lib/pricing-content';
 
 /**
  * Billing Step 9 — the SANDBOX checkout surface on `/settings`.
@@ -229,8 +231,8 @@ export function BillingCheckoutPanel({
   onBillingChange,
 }: BillingCheckoutPanelProps) {
   const [selected, setSelected] = React.useState<BillingCheckoutRequestDto>({
-    cataloguePlan: BILLING_CHECKOUT_CHOICES[0]?.cataloguePlan ?? 'pro',
-    interval: BILLING_CHECKOUT_CHOICES[0]?.interval ?? 'monthly',
+    cataloguePlan: BILLING_CHECKOUT_CHOICES[0]?.cataloguePlan ?? BILLING_CHECKOUT_SELLABLE_PLANS[0],
+    interval: BILLING_CHECKOUT_CHOICES[0]?.interval ?? BILLING_INTERVALS[0],
   });
   const [session, setSession] = React.useState<BillingCheckoutSessionDto | null>(null);
   const [verification, setVerification] = React.useState<BillingVerificationSummary | null>(null);
@@ -303,8 +305,8 @@ export function BillingCheckoutPanel({
   if (loading) {
     return (
       <Card>
-        <CardHeader title="Checkout" subtitle="Billing Step 9 · Paystack" />
-        <div className="px-5 py-6 text-sm text-ink-400">Loading billing state…</div>
+        <CardHeader title="Checkout" subtitle={`Preparing the ${BILLING_STATUS.provider} checkout`} />
+        <div className="px-5 py-6 text-sm text-ink-300">Loading billing state…</div>
       </Card>
     );
   }
@@ -313,13 +315,9 @@ export function BillingCheckoutPanel({
     <Card>
       <CardHeader
         title={mode === 'test' ? 'Sandbox Checkout' : 'Checkout'}
-        subtitle={`${
-          mode === 'live'
-            ? 'Paystack live mode'
-            : mode === 'test'
-              ? 'Paystack sandbox (test mode)'
-              : 'Paystack'
-        } · ${BRAND.name} ${BRAND.stage} · a payment here grants no execution`}
+        subtitle={`${BILLING_STATUS.provider} ${
+          mode === 'live' ? 'live mode' : mode === 'test' ? 'sandbox (test mode)' : 'checkout'
+        } · a payment here grants no execution`}
         actions={<Badge tone={copy.tone}>{copy.label}</Badge>}
       />
       <div className="space-y-4 px-5 py-4">
@@ -352,7 +350,7 @@ export function BillingCheckoutPanel({
                     ? 'Create checkout'
                     : 'Create sandbox checkout'}
               </Button>
-              <span className="text-[11px] text-ink-500">
+              <span className="text-xs text-ink-300">
                 The exact amount and FX rate are provided by the server when the checkout is created.
               </span>
             </div>
@@ -372,12 +370,12 @@ export function BillingCheckoutPanel({
 
         {verification && !offered && verification.verified ? (
           // The evidence fact is already in the state copy above; nothing to act on.
-          <p className="text-[11px] text-ink-500">
+          <p className="text-xs text-ink-300">
             Payment evidence recorded {formatDateTime(verification.verifiedAt)}.
           </p>
         ) : null}
 
-        <div className="rounded-md border border-amber-450/20 bg-amber-450/5 px-3 py-2.5 text-[11px] leading-snug text-ink-400">
+        <div className="rounded-md border border-amber-450/20 bg-amber-450/5 px-3 py-2.5 text-xs leading-snug text-ink-300">
           <strong className="text-amber-450">
             {mode === 'live' ? 'Live mode:' : mode === 'test' ? 'Sandbox only:' : 'Billing:'}
           </strong>{' '}
@@ -448,15 +446,16 @@ export function BillingCheckoutChoices({
             </span>
             <span className="font-mono text-ink-100">
               {choice.price.display}
-              <span className="text-[11px] text-ink-400">
+              <span className="text-xs text-ink-300">
                 /{choice.interval === 'monthly' ? 'mo' : 'yr'}
               </span>
             </span>
           </label>
         );
       })}
-      <p className="text-[11px] text-ink-500">
-        Prices are the {BILLING_CHECKOUT_CHOICES[0]?.price.currency ?? 'USD'} catalogue prices. You pay the GHS
+      <p className="text-xs text-ink-300">
+        Prices are the {BILLING_CHECKOUT_CHOICES[0]?.price.currency ?? BILLING_STATUS.commercialCurrency} catalogue prices. You pay the{' '}
+        {BILLING_STATUS.paymentCurrency}
         equivalent at the server&rsquo;s published FX rate, disclosed before you pay.
       </p>
     </fieldset>
@@ -498,16 +497,16 @@ export function BillingCheckoutSessionDisclosure({
     <div className="space-y-3 rounded-md border border-ink-700 bg-ink-850/60 p-3">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <div>
-          <div className="text-[11px] uppercase tracking-wider text-ink-400">Server-provided price</div>
+          <div className="text-xs uppercase tracking-wider text-ink-300">Server-provided price</div>
           <div className="font-mono text-xl font-semibold text-ink-50">{session.price?.display ?? '—'}</div>
-          <div className="text-[11px] text-ink-400">
+          <div className="text-xs text-ink-300">
             {session.price ? `${session.price.cataloguePlan} · ${session.price.interval} · ${session.price.currency}` : ''}
           </div>
         </div>
         <div className="text-right">
-          <div className="text-[11px] uppercase tracking-wider text-ink-400">You pay</div>
+          <div className="text-xs uppercase tracking-wider text-ink-300">You pay</div>
           <div className="font-mono text-xl font-semibold text-signal-400">{session.paymentDisplay ?? '—'}</div>
-          <div className="text-[11px] text-ink-400">exact amount, integer minor units</div>
+          <div className="text-xs text-ink-300">exact amount, integer minor units</div>
         </div>
       </div>
 
@@ -519,7 +518,7 @@ export function BillingCheckoutSessionDisclosure({
       ) : null}
 
       {session.fx ? (
-        <dl className="grid gap-1.5 text-[11px] sm:grid-cols-2">
+        <dl className="grid gap-1.5 text-xs sm:grid-cols-2">
           <DisclosureRow label="FX rate" value={session.fx.rateDisplay} />
           <DisclosureRow label="Rounding" value={session.fx.roundingMode} />
           <DisclosureRow label="Rate version" value={session.fx.fxRateVersionId} mono />
@@ -540,15 +539,15 @@ export function BillingCheckoutSessionDisclosure({
           >
             Authorize payment
           </a>
-          <p className="text-[11px] leading-snug text-ink-500">
+          <p className="text-xs leading-snug text-ink-300">
             Opens the provider&rsquo;s {mode === 'live' ? 'payment page' : 'sandbox payment page'}:
-            <span className="ml-1 font-mono text-ink-300">{session.authorizationUrl}</span>
+            <span className="ml-1 break-all font-mono text-ink-300">{session.authorizationUrl}</span>
           </p>
           <div className="flex flex-wrap items-center gap-3">
             <Button variant="secondary" onClick={onVerify} disabled={busy !== undefined && busy !== 'idle'}>
               {busy === 'verify' ? 'Verifying payment…' : 'Verify payment'}
             </Button>
-            <span className="text-[11px] text-ink-500">
+            <span className="text-xs text-ink-300">
               After you pay, click &ldquo;Verify payment&rdquo;. Nothing is checked automatically — this page never
               polls the provider.
             </span>
@@ -563,7 +562,7 @@ export function BillingCheckoutSessionDisclosure({
 
       {verification ? <BillingVerificationNotice verification={verification} mode={mode} /> : null}
 
-      <p className="text-[11px] leading-snug text-ink-500">
+      <p className="text-xs leading-snug text-ink-300">
         Created {formatDateTime(session.initializedAt)}. A checkout session is an offer to pay: it confirms no payment,
         changes no plan and grants no execution.
       </p>
@@ -597,7 +596,7 @@ export function BillingVerificationNotice({
             ? BILLING_VERIFICATION_FAILURE_COPY_LIVE[reason] ?? BILLING_VERIFICATION_FAILURE_COPY[reason]
             : BILLING_VERIFICATION_FAILURE_COPY[reason])
         : verification.failureMessage ?? 'Verification failed.'}
-      {reason !== null ? <span className="ml-1 font-mono text-[11px]">({reason})</span> : null}
+      {reason !== null ? <span className="ml-1 font-mono text-xs">({reason})</span> : null}
       {' '}
       No evidence was recorded and no entitlement changed.
     </Alert>
@@ -607,7 +606,7 @@ export function BillingVerificationNotice({
 function DisclosureRow({ label, value, mono = false }: { label: string; value: string; mono?: boolean }) {
   return (
     <div className="rounded bg-ink-850 px-2 py-1.5">
-      <dt className="text-[10px] uppercase tracking-wider text-ink-500">{label}</dt>
+      <dt className="text-xs uppercase tracking-wider text-ink-300">{label}</dt>
       <dd className={`mt-0.5 break-all text-ink-200 ${mono ? 'font-mono' : ''}`}>{value}</dd>
     </div>
   );

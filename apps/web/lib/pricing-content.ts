@@ -22,7 +22,10 @@ import {
   BILLING_CURRENCY,
   BILLING_PROVIDER,
   COMMERCIAL_PLAN_CATALOGUE,
+  INTERNAL_PLAN_FOR_COMMERCIAL_PLAN,
+  commercialPlanCatalogueEntry,
   type CommercialPlanId,
+  type UserPlan,
 } from '@veltrixeye/contracts';
 import { BRAND } from '@/lib/brand';
 
@@ -77,12 +80,51 @@ export const PLAN_LIMITS: Readonly<Record<InternalPlan, PlanLimitRow>> = {
   },
 };
 
-/** Commercial plan → internal plan value it maps onto (Starter has none: not sold). */
-export const INTERNAL_PLAN_FOR_COMMERCIAL: Readonly<Record<CommercialPlanId, InternalPlan | null>> = {
-  starter: null,
-  pro: 'pro',
-  elite: 'premium',
-};
+/**
+ * Commercial plan → internal plan value it maps onto (Starter has none: not sold).
+ * The contracts constant itself — B3-3 removed a local copy of this mapping so
+ * Settings and the public site cannot disagree about it.
+ */
+export const INTERNAL_PLAN_FOR_COMMERCIAL: Readonly<Record<CommercialPlanId, InternalPlan | null>> =
+  INTERNAL_PLAN_FOR_COMMERCIAL_PLAN;
+
+/** Group digits the same way on every surface (`5000` → `5,000`). */
+export function formatLimit(value: number | null): string {
+  return value === null ? 'Unlimited' : new Intl.NumberFormat('en-US').format(value);
+}
+
+/**
+ * The customer-facing plan name for an internal plan value: the commercial
+ * name from the catalogue (`premium` → "Elite", `pro` → "Pro"), "Free" for the
+ * free tier. Settings and the app shell use this so the app never shows the
+ * internal value `premium` where the public site says Elite.
+ */
+export function commercialPlanName(internalPlan: UserPlan | string): string {
+  if (internalPlan === 'free') return 'Free';
+  const entry = commercialPlanCatalogueEntry(internalPlan as UserPlan);
+  return entry?.name ?? String(internalPlan).charAt(0).toUpperCase() + String(internalPlan).slice(1);
+}
+
+export interface PlanLimitDisplay {
+  label: string;
+  value: string;
+}
+
+/**
+ * The enforced limits of one plan as display rows — the single formatting
+ * path shared by the public pricing page and the Settings plan comparison, so
+ * the two surfaces cannot drift. `strategyAllowance` is the catalogue's own
+ * display string when one exists (it matches the enforced ceiling).
+ */
+export function planLimitRows(limits: PlanLimitRow, strategyAllowance?: string): PlanLimitDisplay[] {
+  return [
+    { label: 'Strategies', value: strategyAllowance ?? formatLimit(limits.maxStrategies) },
+    { label: 'Backtests / month', value: formatLimit(limits.maxBacktestsPerMonth) },
+    { label: 'Alerts / month', value: formatLimit(limits.maxAlertsPerMonth) },
+    { label: 'Saved setups', value: formatLimit(limits.maxSavedSetups) },
+    { label: 'Live scanner', value: limits.canAccessScanner ? 'Included' : '—' },
+  ];
+}
 
 export type PublicPlanId = 'free' | CommercialPlanId;
 
@@ -171,6 +213,57 @@ export const BILLING_STATUS = {
   provider: providerName,
   supportEmail: BRAND.supportEmail,
 } as const;
+
+export interface CheckoutModeSentence {
+  /** Amber lead-in label, e.g. "Sandbox billing only:". */
+  lead: string;
+  /** Text between the lead and the domain word. */
+  before: string;
+  /** The provider domain, emphasised in the UI; `null` when the mode is unknown. */
+  domain: string | null;
+  /** Text after the domain word, down to the shared tail. */
+  after: string;
+  /** Facts that hold in every mode: read-only overview, operator activation, no self-serve changes. */
+  tail: string;
+}
+
+/**
+ * How the checkout on the Settings page behaves in the server-configured
+ * provider domain. `test` is the sandbox copy, `live` the live copy, `null`
+ * (mode not yet known) claims neither. Shared by the Settings plan comparison
+ * so its three mode paragraphs cannot drift apart or from the billing terms.
+ */
+export function checkoutModeSentence(mode: 'test' | 'live' | null): CheckoutModeSentence {
+  const provider = BILLING_STATUS.provider;
+  const tail =
+    'The Billing Overview card on this page is read-only. This page cannot activate a plan — activation is an out-of-band operator action — and there is still no saved payment method and no self-serve cancellation. “Priority execution” on Elite is a commercial descriptor only: automation, live execution and broker execution remain unavailable on every plan.';
+  if (mode === 'live') {
+    return {
+      lead: 'Live billing:',
+      before: ` the checkout on this page opens a ${provider} `,
+      domain: 'live-mode',
+      after:
+        ' checkout, shows the server’s price and FX disclosure and can record verified payment evidence. This is the live environment: a completed payment is real money. ',
+      tail,
+    };
+  }
+  if (mode === 'test') {
+    return {
+      lead: 'Sandbox billing only:',
+      before: ` the checkout on this page opens a ${provider} `,
+      domain: 'sandbox',
+      after: ' (test-mode) checkout, shows the server’s price and FX disclosure and can record verified payment evidence. No live payment is taken. ',
+      tail,
+    };
+  }
+  return {
+    lead: 'Billing:',
+    before: ` the checkout on this page opens a ${provider} checkout in the domain the server has configured`,
+    domain: null,
+    after: ', shows the server’s price and FX disclosure and can record verified payment evidence. ',
+    tail,
+  };
+}
 
 /** Short, factual statements about how billing works today (docs/billing.md → Decisions). */
 export const BILLING_TERMS: readonly { title: string; body: string }[] = [

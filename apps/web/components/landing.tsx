@@ -28,7 +28,7 @@ import {
   SAFETY_SECTION,
   TIMEFRAMES_SECTION,
 } from '@/lib/site-content';
-import { PUBLIC_PLANS } from '@/lib/pricing-content';
+import { PUBLIC_PLANS, formatLimit } from '@/lib/pricing-content';
 
 const SECTION = 'px-4 py-16 sm:px-6 sm:py-20';
 const CONTAINER = 'mx-auto max-w-6xl';
@@ -298,7 +298,7 @@ export function LandingView() {
                 <ul className="mt-4 space-y-1.5 text-sm text-ink-300">
                   <li>{plan.strategyAllowance === 'Unlimited' ? 'Unlimited strategies' : `${plan.strategyAllowance} strateg${plan.strategyAllowance === '1' ? 'y' : 'ies'}`}</li>
                   <li>{plan.limits.canAccessScanner ? 'Live scanner included' : 'Manual detection'}</li>
-                  <li>{plan.limits.maxBacktestsPerMonth.toLocaleString('en-US')} backtests / month</li>
+                  <li>{formatLimit(plan.limits.maxBacktestsPerMonth)} backtests / month</li>
                 </ul>
               </div>
             ))}

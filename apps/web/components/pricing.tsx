@@ -17,6 +17,8 @@ import {
   BILLING_TERMS,
   PRICING_FAQ,
   PUBLIC_PLANS,
+  formatLimit,
+  planLimitRows,
   type PublicPlan,
   type PublicPlanId,
 } from '@/lib/pricing-content';
@@ -61,22 +63,12 @@ function PlanCard({ plan, highlight = false }: { plan: PublicPlan; highlight?: b
       <p className="mt-1 text-sm leading-relaxed text-ink-300">{plan.tagline}</p>
       <div className="mt-5">{priceLine(plan)}</div>
       <dl className="mt-5 space-y-2 border-t border-ink-800 pt-4 text-sm">
-        <div className="flex justify-between gap-3">
-          <dt className="text-ink-300">Strategies</dt>
-          <dd className="font-medium text-ink-100">{plan.strategyAllowance}</dd>
-        </div>
-        <div className="flex justify-between gap-3">
-          <dt className="text-ink-300">Backtests / month</dt>
-          <dd className="font-medium text-ink-100">{plan.limits.maxBacktestsPerMonth.toLocaleString('en-US')}</dd>
-        </div>
-        <div className="flex justify-between gap-3">
-          <dt className="text-ink-300">Alerts / month</dt>
-          <dd className="font-medium text-ink-100">{plan.limits.maxAlertsPerMonth.toLocaleString('en-US')}</dd>
-        </div>
-        <div className="flex justify-between gap-3">
-          <dt className="text-ink-300">Live scanner</dt>
-          <dd className="font-medium text-ink-100">{plan.limits.canAccessScanner ? 'Included' : '—'}</dd>
-        </div>
+        {planLimitRows(plan.limits, plan.strategyAllowance).map((row) => (
+          <div key={row.label} className="flex justify-between gap-3">
+            <dt className="text-ink-300">{row.label}</dt>
+            <dd className="font-medium text-ink-100">{row.value}</dd>
+          </div>
+        ))}
         <div className="flex justify-between gap-3">
           <dt className="text-ink-300">Market coverage</dt>
           <dd className="text-right font-medium text-ink-100">{plan.marketCoverage}</dd>
@@ -107,13 +99,13 @@ function comparisonRows(): Row[] {
   const pro = by('pro');
   const elite = by('elite');
   const yes = (v: boolean) => (v ? 'Included' : '—');
-  const strategies = (plan: PublicPlan) => (plan.limits.maxStrategies === null ? 'Unlimited' : String(plan.limits.maxStrategies));
+  const strategies = (plan: PublicPlan) => formatLimit(plan.limits.maxStrategies);
   return [
     { label: 'Price', values: { free: 'Free', starter: 'Not sold', pro: `${pro.monthly} / mo · ${pro.annual} / yr`, elite: `${elite.monthly} / mo · ${elite.annual} / yr` } },
     { label: 'Active strategies', values: { free: strategies(free), starter: '1', pro: strategies(pro), elite: strategies(elite) } },
-    { label: 'Backtests per month', values: { free: String(free.limits.maxBacktestsPerMonth), starter: '—', pro: String(pro.limits.maxBacktestsPerMonth), elite: String(elite.limits.maxBacktestsPerMonth) } },
-    { label: 'Alerts per month', values: { free: String(free.limits.maxAlertsPerMonth), starter: '—', pro: String(pro.limits.maxAlertsPerMonth), elite: String(elite.limits.maxAlertsPerMonth) } },
-    { label: 'Saved setups', values: { free: String(free.limits.maxSavedSetups), starter: '—', pro: String(pro.limits.maxSavedSetups), elite: String(elite.limits.maxSavedSetups) } },
+    { label: 'Backtests per month', values: { free: formatLimit(free.limits.maxBacktestsPerMonth), starter: '—', pro: formatLimit(pro.limits.maxBacktestsPerMonth), elite: formatLimit(elite.limits.maxBacktestsPerMonth) } },
+    { label: 'Alerts per month', values: { free: formatLimit(free.limits.maxAlertsPerMonth), starter: '—', pro: formatLimit(pro.limits.maxAlertsPerMonth), elite: formatLimit(elite.limits.maxAlertsPerMonth) } },
+    { label: 'Saved setups', values: { free: formatLimit(free.limits.maxSavedSetups), starter: '—', pro: formatLimit(pro.limits.maxSavedSetups), elite: formatLimit(elite.limits.maxSavedSetups) } },
     { label: 'Manual detection, scoring and alerts', values: { free: 'Included', starter: '—', pro: 'Included', elite: 'Included' } },
     { label: 'Live scanner (closed-candle evaluation of published strategies)', values: { free: '—', starter: '—', pro: yes(pro.limits.canAccessScanner), elite: yes(elite.limits.canAccessScanner) } },
     { label: 'Backtesting engine (R-based, explicit pip costs)', values: { free: 'Included', starter: '—', pro: 'Included', elite: 'Included' } },

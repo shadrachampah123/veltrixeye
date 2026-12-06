@@ -41,7 +41,7 @@ const LINK = 'text-signal-400 hover:underline';
 
 function BackToSignIn() {
   return (
-    <p className="text-center text-xs text-ink-400">
+    <p className="text-center text-xs text-ink-300">
       Remembered it?{' '}
       <Link href="/login" className={LINK}>
         Back to sign in
@@ -82,7 +82,7 @@ export function ForgotPasswordForm() {
         <Alert tone="success" title="Check your inbox" role="status">
           {sent}
         </Alert>
-        <p className="text-xs text-ink-400">
+        <p className="text-xs text-ink-300">
           If it does not arrive within a few minutes, check spam or try again later. For security we cannot confirm whether an address is registered.
         </p>
         <Button
@@ -327,7 +327,7 @@ export function VerifyEmailPanel({ token }: { token: string | null | undefined }
       <Link href="/login" className={buttonClass('primary', 'w-full')}>
         Sign in
       </Link>
-      <p className="text-center text-xs text-ink-400">
+      <p className="text-center text-xs text-ink-300">
         No account yet?{' '}
         <Link href="/register" className={LINK}>
           Create one
@@ -402,7 +402,7 @@ export function EmailVerificationControl({ verified, compact = false }: { verifi
     return (
       <div className={compact ? 'flex flex-wrap items-center gap-2' : 'space-y-2'}>
         <Badge tone="success">Verified</Badge>
-        <span className="text-xs text-ink-400">Email address verified.</span>
+        <span className="text-xs text-ink-300">Email address verified.</span>
       </div>
     );
   }
@@ -413,7 +413,7 @@ export function EmailVerificationControl({ verified, compact = false }: { verifi
     <div className={compact ? 'flex flex-wrap items-center gap-3' : 'space-y-2'}>
       <div className="flex flex-wrap items-center gap-2">
         <Badge tone="warning">Unverified</Badge>
-        <span className="text-xs text-ink-400">
+        <span className="text-xs text-ink-300">
           {compact ? 'Confirm your email address so security notices and receipts reach you.' : 'Not verified yet — we sent a link when you signed up.'}
         </span>
       </div>
@@ -421,7 +421,7 @@ export function EmailVerificationControl({ verified, compact = false }: { verifi
         <Button type="button" variant={compact ? 'secondary' : 'primary'} onClick={() => void resend()} disabled={disabled}>
           {busy ? 'Sending…' : remaining > 0 ? `Resend link in ${formatCountdown(remaining)}` : 'Resend verification link'}
         </Button>
-        {status?.emailConfigured === false && <span className="text-xs text-ink-400">Email delivery is not configured on this server yet.</span>}
+        {status?.emailConfigured === false && <span className="text-xs text-ink-300">Email delivery is not configured on this server yet.</span>}
       </div>
       <div role="status" aria-live="polite">
         {message && <Alert tone={message.tone}>{message.text}</Alert>}
@@ -451,7 +451,7 @@ export function AccountScreenHeader({ title, subtitle }: { title: string; subtit
     <div className="mb-8 flex flex-col items-center">
       <div className="mb-3 flex h-11 w-11 items-center justify-center rounded-lg bg-signal-600 font-mono text-lg font-bold text-white">{BRAND.short}</div>
       <h1 className="text-lg font-semibold text-ink-50">{title}</h1>
-      <p className="mt-1 text-sm text-ink-400">{subtitle}</p>
+      <p className="mt-1 text-sm text-ink-300">{subtitle}</p>
     </div>
   );
 }

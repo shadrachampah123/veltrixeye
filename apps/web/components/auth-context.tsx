@@ -29,6 +29,18 @@ export function nextParamFromLocation(search: string): string | null {
 
 const LOGIN_PATH = '/login';
 
+/**
+ * The sign-in URL a signed-out visitor is sent to, remembering `pathname` so
+ * sign-in can bring them back (`/settings` → `/login?next=%2Fsettings`). The
+ * home page and the sign-in page itself are never remembered. Pure: the
+ * Settings redirect round trip is pinned by test on this function plus
+ * `nextParamFromLocation` and `safeNextPath`.
+ */
+export function loginRedirectPath(pathname: string | null | undefined): string {
+  const next = pathname && pathname !== '/' && pathname !== LOGIN_PATH ? `?next=${encodeURIComponent(pathname)}` : '';
+  return `${LOGIN_PATH}${next}`;
+}
+
 interface AuthContextValue {
   user: UserDto | null;
   loading: boolean;
@@ -92,8 +104,7 @@ export function RequireAuth({ children }: { children: React.ReactNode }) {
   React.useEffect(() => {
     if (!loading && !user) {
       // Remember where the visitor was going so sign-in can bring them back.
-      const next = pathname && pathname !== '/' && pathname !== LOGIN_PATH ? `?next=${encodeURIComponent(pathname)}` : '';
-      router.replace(`${LOGIN_PATH}${next}`);
+      router.replace(loginRedirectPath(pathname));
     }
   }, [loading, user, router, pathname]);
   if (loading) return <Spinner />;

@@ -714,10 +714,14 @@ describe('0041 — database-backed behaviour', () => {
     const user = await makeUser('Expiring');
     const now = new Date('2026-12-04T09:00:00Z');
     const run = (dayOffset: number) => runSubscriptionExpiryReminders({ pool, notifications, now: () => new Date(now.getTime() + dayOffset * 86_400_000) });
+    // Both period bounds derive from the SAME fixture clock. The start used to be
+    // the database wall clock while the end was fixed at 2026-12-04 + N days, so
+    // the row violated `subscriptions_period_order_check` (start < end) on every
+    // run after 2026-12-06T21:00Z — a time bomb, not a product defect.
     const insertSub = (id: string, days: number) =>
       pool.query(
-        `INSERT INTO subscriptions (user_id, plan, status, provider, current_period_start, current_period_end) VALUES ($1, 'pro', 'active', 'paystack', now(), $2)`,
-        [id, new Date(now.getTime() + days * 86_400_000).toISOString()],
+        `INSERT INTO subscriptions (user_id, plan, status, provider, current_period_start, current_period_end) VALUES ($1, 'pro', 'active', 'paystack', $2, $3)`,
+        [id, now.toISOString(), new Date(now.getTime() + days * 86_400_000).toISOString()],
       );
     // A ends in 2.5 days: 3-day tier today (2.5 ≤ 3), final-day tier on day 2
     // (0.5 days left); day 1 (1.5 days) is still the 3-day tier → deduplicated.

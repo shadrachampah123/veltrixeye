@@ -13,7 +13,7 @@ export function WatchlistPanel({ instruments }: { instruments?: MarketInstrument
     return (
       <Card>
         <CardHeader title="Watchlist" subtitle="Your selected markets — stored locally" />
-        <div className="px-5 py-6 text-sm text-ink-400">Loading watchlist…</div>
+        <div className="px-5 py-6 text-sm text-ink-300">Loading watchlist…</div>
       </Card>
     );
   }
@@ -22,7 +22,7 @@ export function WatchlistPanel({ instruments }: { instruments?: MarketInstrument
     <Card>
       <CardHeader
         title={`Watchlist (${items.length})`}
-        subtitle="Local selection — no server write, used to filter scanner & markets"
+        subtitle="Stored in this browser only; used to filter the scanner and markets pages"
         actions={
           items.length > 0 ? (
             <Button variant="ghost" onClick={clear}>
@@ -34,8 +34,8 @@ export function WatchlistPanel({ instruments }: { instruments?: MarketInstrument
       <div className="divide-y divide-ink-750">
         {items.length === 0 ? (
           <div className="px-5 py-8 text-center">
-            <p className="text-sm text-ink-300">No markets in watchlist.</p>
-            <p className="mt-1 text-xs text-ink-400">Add from Markets page — tap the star to track instruments you care about.</p>
+            <p className="text-sm text-ink-300">Your watchlist is empty.</p>
+            <p className="mt-1 text-xs text-ink-300">Add from Markets page — tap the star to track instruments you care about.</p>
             <Link href="/markets" className="mt-3 inline-block text-xs text-signal-400 hover:underline">
               Browse markets →
             </Link>
@@ -48,11 +48,11 @@ export function WatchlistPanel({ instruments }: { instruments?: MarketInstrument
                   <span className="font-mono text-sm font-medium text-ink-50">{item.symbol}</span>
                   <Badge tone="neutral">{item.assetClass}</Badge>
                 </div>
-                <div className="mt-0.5 text-[11px] text-ink-500">Added {new Date(item.addedAt).toLocaleDateString()}</div>
+                <div className="mt-0.5 text-xs text-ink-300">Added {new Date(item.addedAt).toLocaleDateString()}</div>
               </div>
               <Link
                 href={`/markets/${item.assetClass}/${item.symbol}`}
-                className="text-xs text-ink-400 hover:text-signal-400 hover:underline"
+                className="text-xs text-ink-300 hover:text-signal-400 hover:underline"
               >
                 View
               </Link>
@@ -64,10 +64,10 @@ export function WatchlistPanel({ instruments }: { instruments?: MarketInstrument
         )}
       </div>
       {instruments && items.length > 0 && (
-        <div className="border-t border-ink-700 px-5 py-3 text-[11px] text-ink-500">
+        <div className="border-t border-ink-700 px-5 py-3 text-xs text-ink-300">
           {items.filter((w) => !instruments.some((i) => i.symbol === w.symbol && i.assetClass === w.assetClass)).length > 0
-            ? 'Some watchlist items are not in current instrument list (may need backfill).'
-            : 'All watchlist items found in market data.'}
+            ? 'Some saved instruments are not in the current market list, so they cannot be shown here.'
+            : 'All saved instruments are in the current market list.'}
         </div>
       )}
     </Card>
@@ -101,7 +101,7 @@ export function MarketSelector({ instruments }: { instruments: MarketInstrument[
             value={filter}
             onChange={(e) => setFilter(e.target.value)}
             placeholder="Search symbol or name…"
-            className="w-full rounded-md border border-ink-600 bg-ink-850 px-3 py-2 text-sm text-ink-100 placeholder:text-ink-500 focus:border-signal-500 focus:outline-none focus:ring-1 focus:ring-signal-500/50 sm:w-64"
+            className="w-full rounded-md border border-ink-600 bg-ink-850 px-3 py-2 text-sm text-ink-100 placeholder:text-ink-300 focus:border-signal-500 focus:outline-none focus:ring-1 focus:ring-signal-500/50 sm:w-64"
           />
           <select
             value={assetFilter}
@@ -127,9 +127,9 @@ export function MarketSelector({ instruments }: { instruments: MarketInstrument[
                 <div className="min-w-0">
                   <div className="flex items-center gap-2">
                     <span className="font-mono font-medium text-ink-50">{inst.symbol}</span>
-                    <span className="text-[11px] capitalize text-ink-400">{inst.assetClass}</span>
+                    <span className="text-xs capitalize text-ink-300">{inst.assetClass}</span>
                   </div>
-                  {inst.displayName && <div className="truncate text-[11px] text-ink-500">{inst.displayName}</div>}
+                  {inst.displayName && <div className="truncate text-xs text-ink-300">{inst.displayName}</div>}
                 </div>
                 <div className="flex items-center gap-1">
                   <button
@@ -147,8 +147,8 @@ export function MarketSelector({ instruments }: { instruments: MarketInstrument[
             );
           })}
         </div>
-        {filtered.length > 60 && <p className="text-xs text-ink-500">Showing 60 of {filtered.length} — refine search to see more.</p>}
-        {filtered.length === 0 && <p className="py-6 text-center text-sm text-ink-400">No instruments match your filter.</p>}
+        {filtered.length > 60 && <p className="text-xs text-ink-300">Showing 60 of {filtered.length} — refine search to see more.</p>}
+        {filtered.length === 0 && <p className="py-6 text-center text-sm text-ink-300">No instruments match your filter.</p>}
       </div>
     </Card>
   );
