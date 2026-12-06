@@ -5,7 +5,9 @@ import { CookieNotice } from '@/components/cookie-notice';
 import { BRAND } from '@/lib/brand';
 
 export const metadata: Metadata = {
-  title: { default: BRAND.name, template: `%s · ${BRAND.name}` },
+  // Client routes (landing, auth, app pages) cannot export metadata; the default title is what
+  // the public landing page (`/`) renders with, so it carries the product's one-line positioning.
+  title: { default: `${BRAND.name} — ${BRAND.tagline}`, template: `%s · ${BRAND.name}` },
   description: 'Define your own deterministic trading strategies, scan markets, and receive explained, scored alerts.',
 };
 
