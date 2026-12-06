@@ -50,7 +50,7 @@ function Toggle({
       />
       <span className="flex flex-col">
         <span className="text-sm font-medium">{label}</span>
-        {hint ? <span className="text-xs opacity-70">{hint}</span> : null}
+        {hint ? <span className="text-xs text-ink-300">{hint}</span> : null}
       </span>
     </label>
   );
@@ -165,7 +165,7 @@ export function NotificationCenterPanel() {
         {loading ? (
           <Spinner label="Loading notifications" />
         ) : !list || list.notifications.length === 0 ? (
-          <p className="text-sm opacity-70">No notifications yet.</p>
+          <p className="text-sm text-ink-300">No notifications yet.</p>
         ) : (
           <ul className="divide-y">
             {list.notifications.map((item: UserNotificationItem) => (
@@ -176,11 +176,11 @@ export function NotificationCenterPanel() {
                     <span className="text-sm">{item.title}</span>
                     <Badge tone={item.severity === 'critical' ? 'danger' : item.severity === 'warning' ? 'warning' : 'neutral'}>{item.severity}</Badge>
                     <Badge tone="neutral">{item.category}</Badge>
-                    <span className="text-xs opacity-60">{formatDateTime(item.createdAt)}</span>
+                    <span className="text-xs text-ink-300">{formatDateTime(item.createdAt)}</span>
                   </div>
-                  <p className="mt-1 whitespace-pre-line text-sm opacity-80">{item.body}</p>
+                  <p className="mt-1 whitespace-pre-line text-sm text-ink-200">{item.body}</p>
                   {item.deliveries.length > 0 ? (
-                    <p className="mt-1 text-xs opacity-60">
+                    <p className="mt-1 text-xs text-ink-300">
                       {item.deliveries.map((d) => `${d.channel}: ${d.status}${d.failureCategory !== 'none' ? ` (${d.failureCategory})` : ''}`).join(' · ')}
                     </p>
                   ) : null}

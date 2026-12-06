@@ -133,7 +133,8 @@ test('a provider-backed pending checkout is labelled awaiting verification and s
   assert.doesNotMatch(markup, /awaiting operator activation/);
   // The FREE limits the server actually enforced, not the pro ones.
   assert.match(markup, />1</, 'strategies limit is the Starter-sized free limit');
-  assert.match(markup, />1000</, 'alerts limit is the free limit');
+  // B3-3: limits are grouped with the same formatter as the public pricing page (5,000 not 5000).
+  assert.match(markup, />1,000</, 'alerts limit is the free limit');
   assert.doesNotMatch(markup, />500</, 'the pro limit is never displayed');
   assert.match(markup, /Not included/, 'the scanner is shown as unavailable');
 });
@@ -146,7 +147,7 @@ test('no provider state is rendered as a confirmed payment', () => {
     }));
     assert.match(markup, /Payment not confirmed/, `provider_state=${providerState ?? 'NULL'}`);
     assert.doesNotMatch(markup, /confirmed payment|payment confirmed/i);
-    assert.doesNotMatch(markup, />10000</, 'the premium limit is never displayed');
+    assert.doesNotMatch(markup, />10,000</, 'the premium limit is never displayed');
   }
 });
 
@@ -156,8 +157,8 @@ test('an activated provider-backed checkout renders its paid limits and no warni
   // and the panel renders it exactly like any other paid row — with the
   // limits the server actually enforced, and still no payment affordance.
   for (const [entitlements, strategyLimit, alertLimit] of [
-    [PRO_ENTITLEMENTS, '5', '5000'],
-    [PREMIUM_ENTITLEMENTS, 'Unlimited', '10000'],
+    [PRO_ENTITLEMENTS, '5', '5,000'],
+    [PREMIUM_ENTITLEMENTS, 'Unlimited', '10,000'],
   ] as const) {
     const markup = render(billingState({
       plan: entitlements === PRO_ENTITLEMENTS ? 'pro' : 'premium',
@@ -174,10 +175,11 @@ test('an activated provider-backed checkout renders its paid limits and no warni
     // Display only: nothing here can pay, confirm or activate anything.
     assert.doesNotMatch(markup, /<button/i);
     assert.doesNotMatch(markup, /<a\s/i);
-    // Automation stays off regardless of plan or confirmation.
-    assert.match(markup, /Automation \(M8\)/);
+    // Automation stays off regardless of plan or confirmation. (B3-3: the row is labelled
+    // "Automation" — the internal milestone tag is no longer shown to users.)
+    assert.match(markup, /text-ink-200">Automation</);
     assert.match(markup, /Automation remains OFF by default/);
-    assert.match(markup, /Automation \(M8\)[\s\S]*?Not included/);
+    assert.match(markup, /text-ink-200">Automation<[\s\S]*?Not included/);
   }
 });
 
@@ -188,7 +190,7 @@ test('a historical paid subscription still renders its paid limits with no warni
   assert.doesNotMatch(markup, /Payment not confirmed/);
   assert.doesNotMatch(markup, /unconfirmed/i);
   assert.match(markup, />Unlimited</, 'premium strategy limit is unlimited');
-  assert.match(markup, />10000</, 'premium alert limit');
+  assert.match(markup, />10,000</, 'premium alert limit');
   assert.match(markup, />active</, 'the authoritative status badge is unchanged');
 });
 
@@ -260,9 +262,9 @@ test('a UI-local evidence flag never rewrites the server fact', () => {
     { evidenceRecorded: true },
   );
   assert.match(markup, /paymentConfirmed: false/);
-  assert.doesNotMatch(markup, />10000</, 'the premium limit is never displayed');
+  assert.doesNotMatch(markup, />10,000</, 'the premium limit is never displayed');
   assert.doesNotMatch(markup, /canAccessAutomation[^<]*Included/);
-  assert.match(markup, /Automation \(M8\)[\s\S]*?Not included/);
+  assert.match(markup, /text-ink-200">Automation<[\s\S]*?Not included/);
 });
 
 test('an unreadable billing state is labelled unavailable, never free', () => {
@@ -311,7 +313,7 @@ test('automation is still displayed as unavailable on every row', () => {
     }),
   ]) {
     const markup = render(billing);
-    assert.match(markup, /Automation \(M8\)/);
+    assert.match(markup, /text-ink-200">Automation</);
     assert.match(markup, /Automation remains OFF by default/);
   }
 });

@@ -4,8 +4,6 @@ import * as React from 'react';
 import { Badge, Card, CardHeader } from '@/components/ui';
 import {
   BILLING_CHECKOUT_SELLABLE_PLANS,
-  BILLING_CURRENCY,
-  BILLING_PROVIDER,
   COMMERCIAL_PLAN_CATALOGUE,
   commercialPlanCatalogueEntry,
   commercialPlanForInternalPlan,
@@ -15,8 +13,18 @@ import {
   type PlanCatalogueEntry,
   type UserPlan,
 } from '@veltrixeye/contracts';
-import { BRAND } from '@/lib/brand';
 import { formatDateTime } from '@/lib/formats';
+import {
+  BILLING_STATUS,
+  INTERNAL_PLAN_FOR_COMMERCIAL,
+  checkoutModeSentence,
+  PLAN_LIMITS,
+  commercialPlanName,
+  formatLimit,
+  planLimitRows,
+  type InternalPlan,
+  type PlanLimitRow,
+} from '@/lib/pricing-content';
 
 export interface SubscriptionPanelProps {
   billing: BillingStateDto | null;
@@ -47,12 +55,12 @@ export function SubscriptionPanel({
             subtitle="Entitlement & plan limits"
             actions={<Badge tone="danger">billing unavailable</Badge>}
           />
-          <div className="space-y-2 px-5 py-6 text-sm text-ink-400">
+          <div className="space-y-2 px-5 py-6 text-sm text-ink-300">
             <p>
               <strong className="text-danger-450">Billing unavailable:</strong> the server&rsquo;s billing state could
               not be read, so nothing here is claimed, offered or confirmed.
             </p>
-            <p className="text-xs text-ink-500">
+            <p className="text-xs text-ink-300">
               Limits are enforced server-side, so the limits that apply are the last ones the API enforced. Reload the
               page to read the billing state again.
             </p>
@@ -62,8 +70,8 @@ export function SubscriptionPanel({
     }
     return (
       <Card>
-        <CardHeader title="Subscription" subtitle="Entitlement & plan limits" />
-        <div className="px-5 py-6 text-sm text-ink-400">Loading billing state…</div>
+        <CardHeader title="Subscription" subtitle="Your plan and the limits the server enforces" />
+        <div className="px-5 py-6 text-sm text-ink-300">Loading billing state…</div>
       </Card>
     );
   }
@@ -106,7 +114,7 @@ export function SubscriptionPanel({
     <Card>
       <CardHeader
         title="Subscription & Entitlements"
-        subtitle="Plan foundations — server-authoritative, no client-side bypass"
+        subtitle="Your current plan and the limits the server enforces on every write"
         actions={
           evidenceAwaitingActivation ? (
             <Badge tone="info">evidence · awaiting operator activation</Badge>
@@ -123,65 +131,74 @@ export function SubscriptionPanel({
       />
       <div className="space-y-5 px-5 py-4">
         <div className="flex items-center gap-3">
-          <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-signal-600/20 text-signal-400 font-semibold">{sub.plan.slice(0, 2).toUpperCase()}</div>
+          <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-signal-600/20 text-signal-400 font-semibold">{commercialPlanName(sub.plan).slice(0, 2).toUpperCase()}</div>
           <div>
-            <div className="text-sm font-semibold capitalize text-ink-50">
-              {sub.plan} plan
+            <div className="text-sm font-semibold text-ink-50">
+              {commercialPlanName(sub.plan)} plan
               {awaitingVerification ? (
-                <span className="ml-2 text-[11px] font-normal normal-case text-amber-450">
+                <span className="ml-2 text-xs font-normal normal-case text-amber-450">
                   awaiting payment verification
                 </span>
               ) : evidenceAwaitingActivation ? (
-                <span className="ml-2 text-[11px] font-normal normal-case text-info-450">
+                <span className="ml-2 text-xs font-normal normal-case text-info-450">
                   evidence recorded · awaiting operator activation
                 </span>
               ) : null}
             </div>
-            <div className="text-xs text-ink-400">
-              {sub.currentPeriodEnd ? `Renews ${formatDateTime(sub.currentPeriodEnd)}` : 'No renewal date'} · {BRAND.name} {BRAND.version}
+            <div className="text-xs text-ink-300">
+              {sub.currentPeriodEnd ? `Renews ${formatDateTime(sub.currentPeriodEnd)}` : 'No renewal date'} · prices in{' '}
+              {BILLING_STATUS.commercialCurrency}, charged in {BILLING_STATUS.paymentCurrency} at checkout
             </div>
           </div>
         </div>
 
         <div className="grid gap-3 sm:grid-cols-2">
-          <EntitlementRow label="Strategies" value={ent.maxStrategies === null ? 'Unlimited' : `${ent.maxStrategies}`} hint="Max saved strategies" />
-          <EntitlementRow label="Backtests / month" value={`${ent.maxBacktestsPerMonth}`} hint="Historical replay limit" />
-          <EntitlementRow label="Alerts / month" value={`${ent.maxAlertsPerMonth}`} hint="Scored alerts" />
-          <EntitlementRow label="Saved setups" value={`${ent.maxSavedSetups}`} hint="Persisted setups" />
+          <EntitlementRow label="Strategies" value={formatLimit(ent.maxStrategies)} hint="Strategies you can keep" />
+          <EntitlementRow label="Backtests / month" value={formatLimit(ent.maxBacktestsPerMonth)} hint="Replays of a published strategy" />
+          <EntitlementRow label="Alerts / month" value={formatLimit(ent.maxAlertsPerMonth)} hint="Alerts you can generate" />
+          <EntitlementRow label="Saved setups" value={formatLimit(ent.maxSavedSetups)} hint="Setups you can keep" />
         </div>
 
         <div className="rounded-md border border-ink-700 bg-ink-850/50 p-3">
-          <div className="mb-2 text-xs font-medium uppercase tracking-wider text-ink-300">Feature Access</div>
+          <div className="mb-2 text-xs font-medium uppercase tracking-wider text-ink-300">Features</div>
           <div className="grid gap-2 text-xs">
-            <FeatureRow label="Advanced strategies" enabled={ent.canAccessAdvancedStrategies} />
-            <FeatureRow label="Advanced alerts" enabled={ent.canAccessAdvancedAlerts} />
-            <FeatureRow label="Live scanner" enabled={ent.canAccessScanner} />
-            <FeatureRow label="Automation (M8)" enabled={ent.canAccessAutomation} note="Automation remains OFF by default — safety preserved" />
+            <FeatureRow
+              label="Advanced strategies"
+              enabled={ent.canAccessAdvancedStrategies}
+              note="Part of the plan definition; gates nothing beyond what every plan has today"
+            />
+            <FeatureRow
+              label="Advanced alerts"
+              enabled={ent.canAccessAdvancedAlerts}
+              note="Part of the plan definition; gates nothing beyond what every plan has today"
+            />
+            <FeatureRow label="Live scanner" enabled={ent.canAccessScanner} note="Automatic evaluation of your published strategies on closed candles" />
+            <FeatureRow label="Automation" enabled={ent.canAccessAutomation} note="Automation remains OFF by default — never on any plan, safety preserved" />
           </div>
         </div>
 
         {awaitingVerification ? (
-          <div className="rounded-md border border-amber-450/30 bg-amber-450/10 px-3 py-2.5 text-[11px] leading-snug text-ink-300">
-            <strong className="text-amber-450">Payment not confirmed:</strong> this {sub.plan} subscription was
+          <div className="rounded-md border border-amber-450/30 bg-amber-450/10 px-3 py-2.5 text-xs leading-snug text-ink-300">
+            <strong className="text-amber-450">Payment not confirmed:</strong> this {commercialPlanName(sub.plan)} subscription was
             created by a {providerStatus.provider ?? 'billing provider'} checkout and the provider last reported{' '}
             &ldquo;{providerStatus.providerState ?? 'pending'}&rdquo;. A provider state is never treated as a
             payment, so the free-plan limits shown above are what the server enforces until verified evidence exists
-            and an operator activates the subscription out of band.
+            and the operator activates the subscription.
           </div>
         ) : null}
 
         {evidenceAwaitingActivation ? (
-          <div className="rounded-md border border-info-450/30 bg-info-450/10 px-3 py-2.5 text-[11px] leading-snug text-ink-300">
+          <div className="rounded-md border border-info-450/30 bg-info-450/10 px-3 py-2.5 text-xs leading-snug text-ink-300">
             <strong className="text-info-450">Payment evidence recorded &mdash; awaiting operator activation:</strong>{' '}
-            verified evidence exists for this {sub.plan} checkout, and the server still reports{' '}
+            verified evidence exists for this {commercialPlanName(sub.plan)} checkout, and the server still reports{' '}
             <span className="font-mono">paymentConfirmed: false</span>. Evidence is a receipt, never an activation, so
-            the free-plan limits shown above are what the server enforces until an operator records the activation out
-            of band. Nothing on this page can do that.
+            the free-plan limits shown above are what the server enforces until the operator records the activation.
+            Nothing on this page can do that.
           </div>
         ) : null}
 
         {grant !== null ? (
-          <div className="rounded-md border border-signal-500/30 bg-signal-500/10 px-3 py-2.5 text-[11px] leading-snug text-ink-300">
+          <div className="rounded-md border border-signal-500/30 bg-signal-500/10 px-3 py-2.5 text-xs leading-snug text-ink-300">
             <strong className="text-signal-400">Operator grant &mdash; no payment was made:</strong> this account holds
             the {grantLabel} entitlement tier by a standing, non-commercial grant an operator recorded out of band, so
             the limits shown above are the ones the server enforces. This is <strong>not</strong> a purchase: no
@@ -192,15 +209,15 @@ export function SubscriptionPanel({
         ) : null}
 
         {checkoutState === 'unavailable' ? (
-          <div className="rounded-md border border-danger-450/30 bg-danger-450/10 px-3 py-2.5 text-[11px] leading-snug text-ink-300">
+          <div className="rounded-md border border-danger-450/30 bg-danger-450/10 px-3 py-2.5 text-xs leading-snug text-ink-300">
             <strong className="text-danger-450">Billing unavailable:</strong> the billing state could not be read or
             the {mode === 'test' ? 'sandbox ' : ''}checkout is refusing. The limits shown are the last ones the server
             enforced; nothing here is offered and nothing is claimed.
           </div>
         ) : null}
 
-        <div className="rounded-md border border-amber-450/20 bg-amber-450/5 px-3 py-2.5 text-[11px] leading-snug text-ink-400">
-          <strong className="text-amber-450">Entitlement foundation:</strong> All limits are enforced server-side. The UI never grants access — it only displays what the API returns. M8.7 safety controls (drawdown protection, kill-switch, automation OFF) remain active regardless of plan.
+        <div className="rounded-md border border-amber-450/20 bg-amber-450/5 px-3 py-2.5 text-xs leading-snug text-ink-300">
+          <strong className="text-amber-450">How limits work:</strong> every limit is enforced server-side. The app never grants access — it only displays what the API returns. Safety controls (drawdown protection, kill-switch, automation OFF) remain active on every plan.
           {awaitingConfirmation ? (
             <>
               {' '}The server reports <span className="font-mono text-ink-300">paymentConfirmed: false</span> for this
@@ -216,9 +233,9 @@ export function SubscriptionPanel({
 function EntitlementRow({ label, value, hint }: { label: string; value: string; hint?: string }) {
   return (
     <div className="rounded-md border border-ink-700 bg-ink-800 px-3 py-2.5">
-      <div className="text-[11px] uppercase tracking-wider text-ink-400">{label}</div>
+      <div className="text-[11px] uppercase tracking-wider text-ink-300">{label}</div>
       <div className="mt-1 font-mono text-sm font-semibold text-ink-50">{value}</div>
-      {hint && <div className="mt-0.5 text-[11px] text-ink-500">{hint}</div>}
+      {hint && <div className="mt-0.5 text-xs text-ink-300">{hint}</div>}
     </div>
   );
 }
@@ -228,11 +245,21 @@ function FeatureRow({ label, enabled, note }: { label: string; enabled: boolean;
     <div className="flex items-start justify-between gap-2">
       <div>
         <span className="text-ink-200">{label}</span>
-        {note && <span className="ml-2 text-[10px] text-ink-500">· {note}</span>}
+        {note && <span className="ml-2 text-xs text-ink-300">· {note}</span>}
       </div>
       <Badge tone={enabled ? 'success' : 'neutral'}>{enabled ? 'Included' : 'Not included'}</Badge>
     </div>
   );
+}
+
+/**
+ * The enforced limits behind one catalogue entry: the internal tier it maps
+ * onto (`pro` / `premium`), or the free fallback for a concept without one
+ * (Starter) — exactly the mapping the public pricing page uses.
+ */
+function planLimitsForCatalogueEntry(plan: PlanCatalogueEntry): PlanLimitRow {
+  const internal: InternalPlan = INTERNAL_PLAN_FOR_COMMERCIAL[plan.id] ?? 'free';
+  return PLAN_LIMITS[internal];
 }
 
 /**
@@ -284,9 +311,13 @@ export function PlanComparison({
     <Card>
       <CardHeader
         title="Plan Comparison"
-        subtitle={`Authoritative commercial catalogue · ${BILLING_CURRENCY} · billed via ${
-          BILLING_PROVIDER === 'paystack' ? 'Paystack' : BILLING_PROVIDER
-        } · no payment flow yet`}
+        subtitle={`Prices from the server-side catalogue · ${BILLING_STATUS.commercialCurrency} · ${BILLING_STATUS.provider} · ${
+          mode === 'live'
+            ? 'live checkout'
+            : mode === 'test'
+              ? 'checkout is in sandbox (test mode) today'
+              : 'the same enforced limits as the pricing page'
+        }`}
       />
       <div className="grid gap-4 p-5 sm:grid-cols-3">
         {COMMERCIAL_PLAN_CATALOGUE.map((plan) => {
@@ -299,23 +330,32 @@ export function PlanComparison({
                 {isCurrent && <Badge tone="success">Current</Badge>}
                 {!isSellable && <Badge tone="neutral">Not available yet</Badge>}
               </div>
-              <div className={`mt-1 font-mono text-lg ${isSellable ? 'text-ink-100' : 'text-ink-400'}`}>
+              <div className={`mt-1 font-mono text-lg ${isSellable ? 'text-ink-100' : 'text-ink-300'}`}>
                 {plan.pricing.monthly.display}
-                <span className="text-xs text-ink-400">/mo</span>
+                <span className="text-xs text-ink-300">/mo</span>
                 <span className="ml-2 text-sm text-ink-300">
                   {plan.pricing.annual.display}
-                  <span className="text-xs text-ink-400">/yr</span>
+                  <span className="text-xs text-ink-300">/yr</span>
                 </span>
               </div>
               <PlanCatalogueFeatures plan={plan} />
+              <ul className="mt-3 space-y-1 border-t border-ink-700 pt-3 text-xs text-ink-300" aria-label={`${plan.name} enforced limits`}>
+                {planLimitRows(planLimitsForCatalogueEntry(plan), plan.activeStrategies.display).map((row) => (
+                  <li key={row.label} className="flex items-center justify-between gap-2">
+                    <span>{row.label}</span>
+                    <span className="font-mono text-ink-100">{row.value}</span>
+                  </li>
+                ))}
+              </ul>
             </div>
           );
         })}
       </div>
-      <div className="border-t border-ink-700 px-5 py-3 text-[11px] leading-snug text-ink-400">
-        Prices are {BILLING_CURRENCY} and come from the server-side catalogue.{' '}
+      <div className="border-t border-ink-700 px-5 py-3 text-xs leading-snug text-ink-300">
+        Prices are {BILLING_STATUS.commercialCurrency} and come from the server-side catalogue; the limits on each card are the ones the
+        server enforces — the same ones the pricing page shows.{' '}
         {currentCommercialPlan === null
-          ? `Your account is on the internal "${currentPlan}" plan, which has no commercial catalogue counterpart. It uses the one-strategy free allowance; Starter itself is not purchasable.`
+          ? `Your account is on the ${commercialPlanName(currentPlan)} plan, which has no card of its own here: it uses the one-strategy free allowance, and Starter — which shares that allowance — is not purchasable.`
           : 'Strategy allowances are enforced by the API; other quotas remain as configured there.'}{' '}
         {unavailableCataloguePlans.length > 0 ? (
           <p className="mt-2">
@@ -334,37 +374,18 @@ export function PlanComparison({
             </span>
           </p>
         ) : null}
-        {mode === 'live' ? (
-          <>
-            <strong className="text-amber-450">Live billing:</strong> the checkout surface on this page initializes a
-            provider <em>live-mode</em> checkout, shows the server&rsquo;s price and FX disclosure and can record
-            verified payment evidence. The overview card above is read-only: it states the server&rsquo;s answer and
-            offers no action. This page cannot activate a plan — activation is an out-of-band operator action — and
-            there is still no saved payment method and no self-serve cancellation. &ldquo;Priority execution&rdquo; on
-            Elite is a commercial descriptor only: automation, live execution and broker execution remain unavailable
-            on every plan.
-          </>
-        ) : mode === 'test' ? (
-          <>
-            <strong className="text-amber-450">Sandbox billing only:</strong> the checkout surface on this page
-            initializes a provider <em>sandbox</em> (test-mode) checkout, shows the server&rsquo;s price and FX
-            disclosure and can record verified payment evidence. The overview card above is read-only: it states the
-            server&rsquo;s answer and offers no action. This page cannot activate a plan — activation is an
-            out-of-band operator action — and there is still no saved payment method, no self-serve cancellation and
-            no live payment. &ldquo;Priority execution&rdquo; on Elite is a commercial descriptor only: automation,
-            live execution and broker execution remain unavailable on every plan.
-          </>
-        ) : (
-          <>
-            <strong className="text-amber-450">Billing:</strong> the checkout surface on this page initializes a
-            provider checkout in the domain the server has configured, shows the server&rsquo;s price and FX
-            disclosure and can record verified payment evidence. The overview card above is read-only: it states the
-            server&rsquo;s answer and offers no action. This page cannot activate a plan — activation is an
-            out-of-band operator action — and there is still no saved payment method and no self-serve cancellation.
-            &ldquo;Priority execution&rdquo; on Elite is a commercial descriptor only: automation, live execution and
-            broker execution remain unavailable on every plan.
-          </>
-        )}
+        {(() => {
+          const sentence = checkoutModeSentence(mode);
+          return (
+            <p className="mt-2">
+              <strong className="text-amber-450">{sentence.lead}</strong>
+              {sentence.before}
+              {sentence.domain ? <em>{sentence.domain}</em> : null}
+              {sentence.after}
+              {sentence.tail}
+            </p>
+          );
+        })()}
       </div>
     </Card>
   );
@@ -372,7 +393,7 @@ export function PlanComparison({
 
 function PlanCatalogueFeatures({ plan }: { plan: PlanCatalogueEntry }) {
   return (
-    <ul className="mt-3 space-y-1 text-xs text-ink-400">
+    <ul className="mt-3 space-y-1 text-xs text-ink-300">
       <li className="flex items-center gap-1.5">
         <span className="text-signal-500">✓</span> {plan.activeStrategies.display} active{' '}
         {plan.activeStrategies.unlimited || (plan.activeStrategies.limit ?? 0) > 1 ? 'strategies' : 'strategy'}
@@ -383,9 +404,9 @@ function PlanCatalogueFeatures({ plan }: { plan: PlanCatalogueEntry }) {
       <li className="flex items-center gap-1.5">
         <span className="text-signal-500">✓</span> {plan.tradeFrequency.display}
       </li>
-      {plan.tradeFrequency.note ? <li className="pl-4 text-[10px] text-ink-500">{plan.tradeFrequency.note}</li> : null}
+      {plan.tradeFrequency.note ? <li className="pl-4 text-xs text-ink-300">{plan.tradeFrequency.note}</li> : null}
       <li className="flex items-center gap-1.5">
-        <span className="text-ink-500">✕</span> No automation or live execution
+        <span className="text-ink-300" aria-hidden="true">✕</span> No automation or live execution
       </li>
     </ul>
   );

@@ -167,12 +167,12 @@ export function BillingPortalPanel({ portal, unavailable = false }: BillingPorta
         <Card>
           <CardHeader
             title="Billing Overview"
-            subtitle="Read-only · server-derived plan, interval and renewal"
+            subtitle="Read-only · your plan, billing interval and renewal date as the server reports them"
             actions={<Badge tone={copy.tone}>{copy.label}</Badge>}
           />
           <div className="space-y-2 px-5 py-5 text-xs leading-snug text-ink-300">
             <p>{copy.body}</p>
-            <p className="text-[11px] text-ink-500">
+            <p className="text-xs text-ink-300">
               No plan, renewal date or cancellation state is shown because none could be read — a failed read is not
               evidence of anything about this account.
             </p>
@@ -182,8 +182,8 @@ export function BillingPortalPanel({ portal, unavailable = false }: BillingPorta
     }
     return (
       <Card>
-        <CardHeader title="Billing Overview" subtitle="Read-only · server-derived plan, interval and renewal" />
-        <div className="px-5 py-5 text-sm text-ink-400">Loading billing overview…</div>
+        <CardHeader title="Billing Overview" subtitle="Read-only · your plan, billing interval and renewal date as the server reports them" />
+        <div className="px-5 py-5 text-sm text-ink-300">Loading billing overview…</div>
       </Card>
     );
   }
@@ -195,7 +195,7 @@ export function BillingPortalPanel({ portal, unavailable = false }: BillingPorta
     <Card>
       <CardHeader
         title="Billing Overview"
-        subtitle="Read-only · server-derived plan, interval and renewal"
+        subtitle="Read-only · your plan, billing interval and renewal date as the server reports them"
         actions={<Badge tone={copy.tone}>{copy.label}</Badge>}
       />
       <div className="space-y-4 px-5 py-4">
@@ -215,12 +215,12 @@ export function BillingPortalPanel({ portal, unavailable = false }: BillingPorta
           />
         </dl>
 
-        <div className="rounded-md border border-amber-450/20 bg-amber-450/5 px-3 py-2.5 text-[11px] leading-snug text-ink-400">
+        <div className="rounded-md border border-amber-450/20 bg-amber-450/5 px-3 py-2.5 text-xs leading-snug text-ink-300">
           <strong className="text-amber-450">Read-only overview:</strong> this panel only displays the server&rsquo;s
           answer — it offers no billing action at all, and nothing here charges, confirms or activates anything.
           Activation stays an out-of-band operator action, and{' '}
-          <span className="font-mono text-ink-300">canAccessAutomation</span> remains false on every plan —
-          automation, live execution and broker execution stay unavailable.
+          the automation entitlement (<span className="font-mono text-ink-300">canAccessAutomation</span>) remains false
+          on every plan — automation, live execution and broker execution stay unavailable.
         </div>
       </div>
     </Card>
@@ -230,9 +230,9 @@ export function BillingPortalPanel({ portal, unavailable = false }: BillingPorta
 function PortalFact({ label, value, note }: { label: string; value: string; note: string }) {
   return (
     <div className="rounded-md border border-ink-700 bg-ink-800 px-3 py-2.5">
-      <dt className="text-[11px] uppercase tracking-wider text-ink-400">{label}</dt>
+      <dt className="text-xs uppercase tracking-wider text-ink-300">{label}</dt>
       <dd className="mt-1 text-sm font-semibold text-ink-50">{value}</dd>
-      <dd className="mt-0.5 text-[11px] leading-snug text-ink-500">{note}</dd>
+      <dd className="mt-0.5 text-xs leading-snug text-ink-300">{note}</dd>
     </div>
   );
 }

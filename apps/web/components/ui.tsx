@@ -70,7 +70,7 @@ export function Field({
     <label className="block">
       <span className="mb-1.5 block text-xs font-medium uppercase tracking-wider text-ink-300">{label}</span>
       {children}
-      {hint && !error && <span className="mt-1 block text-xs text-ink-400">{hint}</span>}
+      {hint && !error && <span className="mt-1 block text-xs text-ink-300">{hint}</span>}
       {error && <span className="mt-1 block text-xs text-danger-450">{error}</span>}
     </label>
   );
@@ -79,7 +79,7 @@ export function Field({
 export function Input({ className = '', ...props }: React.InputHTMLAttributes<HTMLInputElement>) {
   return (
     <input
-      className={`w-full rounded-md border border-ink-600 bg-ink-850 px-3 py-2 text-sm text-ink-100 placeholder:text-ink-400 focus:border-signal-500 focus:outline-none focus:ring-1 focus:ring-signal-500/50 ${className}`}
+      className={`w-full rounded-md border border-ink-600 bg-ink-850 px-3 py-2 text-sm text-ink-100 placeholder:text-ink-300 focus:border-signal-500 focus:outline-none focus:ring-1 focus:ring-signal-500/50 ${className}`}
       {...props}
     />
   );
@@ -88,7 +88,7 @@ export function Input({ className = '', ...props }: React.InputHTMLAttributes<HT
 export function TextArea({ className = '', ...props }: React.TextareaHTMLAttributes<HTMLTextAreaElement>) {
   return (
     <textarea
-      className={`w-full rounded-md border border-ink-600 bg-ink-850 px-3 py-2 text-sm text-ink-100 placeholder:text-ink-400 focus:border-signal-500 focus:outline-none focus:ring-1 focus:ring-signal-500/50 ${className}`}
+      className={`w-full rounded-md border border-ink-600 bg-ink-850 px-3 py-2 text-sm text-ink-100 placeholder:text-ink-300 focus:border-signal-500 focus:outline-none focus:ring-1 focus:ring-signal-500/50 ${className}`}
       {...props}
     />
   );
@@ -116,7 +116,7 @@ export function CardHeader({ title, subtitle, actions }: { title: string; subtit
     <div className="flex items-start justify-between gap-4 border-b border-ink-700 px-5 py-4">
       <div>
         <h2 className="text-sm font-semibold text-ink-50">{title}</h2>
-        {subtitle && <p className="mt-0.5 text-xs text-ink-400">{subtitle}</p>}
+        {subtitle && <p className="mt-0.5 text-xs text-ink-300">{subtitle}</p>}
       </div>
       {actions}
     </div>

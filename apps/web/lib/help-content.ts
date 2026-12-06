@@ -94,7 +94,7 @@ export const HELP_ARTICLES: readonly HelpArticle[] = [
     summary: 'How sign-in works, where your sessions are listed, and how to sign out a device you no longer use.',
     keywords: 'login logout session revoke device',
     blocks: [
-      { type: 'p', text: 'Sign in with your e-mail address and password. A session cookie keeps you signed in on that browser (30 days by default); it is HttpOnly and sent only to VeltrixEye. Signing out from the menu in the top bar ends the session on that device.' },
+      { type: 'p', text: 'Sign in with your e-mail address and password. A session cookie keeps you signed in on that browser (30 days by default); it is HttpOnly and sent only to VeltrixEye. Signing out from the sidebar (open the menu first on a phone) ends the session on that device.' },
       { type: 'h', text: 'If your session ends while you are working' },
       { type: 'p', text: 'When a session is no longer valid — it expired, it was revoked, or the password was changed — the next request that notices it returns you to the sign-in page with a “next” hint. After signing in again you are taken back to the page you were on. Nothing is lost: strategies, setups, alerts and backtests are stored on the server.' },
       { type: 'h', text: 'Active sessions' },
@@ -201,7 +201,7 @@ export const HELP_ARTICLES: readonly HelpArticle[] = [
         'Push: browser push for strategy alerts per strategy when push is configured on the deployment; the preference card says so when it is not.',
       ] },
       { type: 'p', text: 'Categories you can switch: strategy, billing and platform. Account and security messages are always on. Marketing consent is a separate switch.' },
-      { type: 'note', tone: 'info', text: 'Alert e-mails for strategy alerts are delivered by the alert outbox; their per-strategy channels (e-mail, webhook, push) are configured in the same Settings → Notifications card, per strategy, not in the category switches.' },
+      { type: 'note', tone: 'info', text: 'Strategy alerts are delivered by the alert outbox through the channels set on the “Alert delivery” card (webhook, browser push, quiet hours). Per-strategy routing overrides — muted, or a shorter channel list — are shown read-only on that card; there is no in-app editor for them yet, and they are separate from the category switches.' },
       { type: 'links', items: [
         { href: '/settings', label: 'Settings' },
         { href: '/help/alerts-delivery', label: 'Setups & alerts' },
@@ -380,7 +380,7 @@ export const HELP_ARTICLES: readonly HelpArticle[] = [
       { type: 'p', text: 'Alert delivery is asynchronous. Generating an alert writes a durable job; a separate delivery process sends it later, so generation itself performs no external I/O and a provider outage never blocks the request.' },
       { type: 'list', items: [
         'E-mail — delivered by the deployment’s e-mail provider (SMTP or the Resend API, whichever is configured). If none is configured the job is recorded as unavailable, never as delivered.',
-        'Webhook — an HTTPS endpoint and a signing secret you register under Settings → Notifications, enabled per strategy. Private addresses are refused, every request is signed (x-veltrixeye-signature), retries are bounded and every attempt is recorded.',
+        'Webhook — an HTTPS endpoint and a signing secret you register under Settings → Notifications → Alert delivery; per-strategy routing is shown there read-only. Private addresses are refused, every request is signed (x-veltrixeye-signature), retries are bounded and every attempt is recorded.',
         'Push — browser push (Web Push) per strategy, available when the deployment has push configured; the preference card says when it is not.',
       ] },
       { type: 'h', text: 'Why an alert did not arrive' },

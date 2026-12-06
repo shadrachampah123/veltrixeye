@@ -1,9 +1,9 @@
 'use client';
 
 import * as React from 'react';
+import Link from 'next/link';
 import { api, ApiError } from '@/lib/api';
 import { Alert, Badge, Button, Card, CardHeader, Field, Input } from '@/components/ui';
-import { BRAND } from '@/lib/brand';
 import { isPushSupported, getPermissionState, registerServiceWorker, getExistingSubscription, subscribePush, unsubscribePush, subscriptionToRequest } from '@/lib/push';
 import type { NotificationPreferencesResponse, StrategyNotificationPreference } from '@veltrixeye/contracts';
 
@@ -165,31 +165,39 @@ function NotificationPreferencesPanel() {
     }
   };
 
-  if (loading) return <Card><div className="p-5 text-sm text-ink-400">Loading notification preferences…</div></Card>;
+  if (loading) return <Card><div className="p-5 text-sm text-ink-300">Loading notification preferences…</div></Card>;
   if (error) return <Card><div className="p-5"><Alert tone="danger">{error}</Alert></div></Card>;
 
   return (
     <div className="space-y-6">
       <Card>
-        <CardHeader title={`${BRAND.name} Notifications`} subtitle="Email, webhook, push — encrypted at rest, 3-way fairness preserved, M8.7 safety intact" />
+        <CardHeader
+          title="Alert delivery"
+          subtitle="Webhook, browser push and quiet hours for strategy alerts"
+          actions={
+            <Link href="/help/notification-preferences" className="text-xs text-signal-400 hover:underline">
+              How alerts are delivered
+            </Link>
+          }
+        />
         <div className="space-y-5 p-5">
           {msg && <Alert tone={msg.tone}>{msg.text}</Alert>}
 
           <div className="grid gap-4 sm:grid-cols-3">
             <div className="rounded bg-ink-850 p-3">
-              <div className="text-xs font-medium text-ink-200">Email</div>
-              <div className="mt-1 text-[11px] text-ink-400">Fallback to account email, always available. No secrets stored.</div>
-              <Badge tone="success">enabled</Badge>
+              <div className="text-xs font-medium text-ink-200">E-mail</div>
+              <div className="mt-1 text-xs text-ink-300">Your account address, always available as the fallback channel.</div>
+              <Badge tone="success">Enabled</Badge>
             </div>
             <div className="rounded bg-ink-850 p-3">
               <div className="text-xs font-medium text-ink-200">Webhook</div>
-              <div className="mt-1 text-[11px] text-ink-400">HTTPS only, SSRF protected, HMAC signed, secret encrypted at rest.</div>
-              <Badge tone={webhookUrl ? 'success' : 'neutral'}>{webhookUrl ? 'configured' : 'not set'}</Badge>
+              <div className="mt-1 text-xs text-ink-300">HTTPS endpoints only. Each delivery is signed with your secret, which is stored encrypted and never shown again.</div>
+              <Badge tone={webhookUrl ? 'success' : 'neutral'}>{webhookUrl ? 'Configured' : 'Not set'}</Badge>
             </div>
             <div className="rounded bg-ink-850 p-3">
-              <div className="text-xs font-medium text-ink-200">Push (Web Push)</div>
-              <div className="mt-1 text-[11px] text-ink-400">VAPID, browser push, keys encrypted at rest, 3-way fairness.</div>
-              <Badge tone={pushSubExists ? 'success' : 'neutral'}>{pushSubExists ? 'subscribed' : 'not subscribed'}</Badge>
+              <div className="text-xs font-medium text-ink-200">Browser push</div>
+              <div className="mt-1 text-xs text-ink-300">Strategy alerts in this browser, when the deployment has push configured.</div>
+              <Badge tone={pushSubExists ? 'success' : 'neutral'}>{pushSubExists ? 'Subscribed' : 'Not subscribed'}</Badge>
             </div>
           </div>
 
@@ -197,7 +205,7 @@ function NotificationPreferencesPanel() {
             <Field label="Webhook Endpoint" hint="HTTPS only, private IPs rejected, no URL credentials">
               <Input value={webhookUrl} onChange={(e) => setWebhookUrl(e.target.value)} placeholder="https://example.com/webhook" />
             </Field>
-            <Field label="Webhook Signing Secret" hint="Write-only — never displayed, encrypted at rest with AES-256-GCM">
+            <Field label="Webhook Signing Secret" hint="Stored encrypted and never displayed again; used to sign each delivery">
               <Input type="password" value={webhookSecret} onChange={(e) => setWebhookSecret(e.target.value)} placeholder="•••••••• (write-only)" />
             </Field>
             <div className="flex items-center gap-2">
@@ -208,13 +216,13 @@ function NotificationPreferencesPanel() {
           </div>
 
           <div className="grid gap-3 sm:grid-cols-3">
-            <Field label="Quiet Hours Start (minutes)" hint="0-1439">
+            <Field label="Quiet Hours Start (minutes after midnight)" hint="0–1439; leave both start and end empty to turn quiet hours off">
               <Input type="number" min={0} max={1439} value={quietStart} onChange={(e) => setQuietStart(e.target.value === '' ? '' : Number(e.target.value))} placeholder="e.g. 0" />
             </Field>
-            <Field label="Quiet Hours End" hint="0-1439">
+            <Field label="Quiet Hours End (minutes after midnight)" hint="0–1439; required together with the start">
               <Input type="number" min={0} max={1439} value={quietEnd} onChange={(e) => setQuietEnd(e.target.value === '' ? '' : Number(e.target.value))} placeholder="e.g. 360" />
             </Field>
-            <Field label="Timezone" hint="IANA timezone, e.g. UTC">
+            <Field label="Timezone" hint="IANA name, e.g. Africa/Accra or UTC">
               <Input value={quietTz} onChange={(e) => setQuietTz(e.target.value)} placeholder="UTC" />
             </Field>
           </div>
@@ -222,42 +230,58 @@ function NotificationPreferencesPanel() {
           <Button onClick={() => void saveWebhook()} disabled={saving}>{saving ? 'Saving…' : 'Save preferences'}</Button>
 
           <div className="border-t border-ink-700 pt-4">
-            <h3 className="text-sm font-semibold text-ink-100">Push Notifications</h3>
-            <div className="mt-2 space-y-2 text-xs text-ink-400">
-              <div>Supported: {pushSupported ? 'yes' : 'no'}</div>
-              <div>Permission: {pushPermission}</div>
-              <div>Subscription: {pushSubExists ? 'exists' : 'missing'}</div>
-              <div>VAPID key: {vapidKey ? `${vapidKey.slice(0, 12)}…` : 'not loaded (server may not have VAPID configured)'}</div>
+            <h3 className="text-sm font-semibold text-ink-100">Browser push</h3>
+            <div className="mt-2 space-y-2 text-xs text-ink-300">
+              <div>This browser: {pushSupported ? 'push is supported' : 'push is not supported'}</div>
+              <div>
+                Permission:{' '}
+                {pushPermission === 'granted'
+                  ? 'granted'
+                  : pushPermission === 'denied'
+                    ? 'blocked — allow notifications for this site in your browser settings'
+                    : 'not asked yet (your browser asks when you turn push on)'}
+              </div>
+              <div>Subscription: {pushSubExists ? 'this browser is subscribed' : 'this browser is not subscribed'}</div>
+              <div>Server push configuration: {vapidKey ? 'configured' : 'not confirmed yet (checked when you turn push on)'}</div>
               {pushError && <Alert tone="danger">{pushError}</Alert>}
-              <div className="flex gap-2">
+              <div className="flex flex-wrap gap-2">
                 <Button onClick={() => void handlePushSubscribe()} disabled={pushBusy || !pushSupported || pushPermission === 'denied'}>
-                  {pushBusy ? 'Working…' : pushSubExists ? 'Resubscribe' : 'Subscribe push'}
+                  {pushBusy ? 'Working…' : pushSubExists ? 'Turn push on again' : 'Turn on browser push'}
                 </Button>
                 <Button variant="ghost" onClick={() => void handlePushUnsubscribe()} disabled={pushBusy || !pushSubExists}>
-                  Unsubscribe
+                  Turn off browser push
                 </Button>
               </div>
-              {pushPermission === 'denied' && <Alert tone="warning">Push permission denied — enable in browser site settings.</Alert>}
-              {!pushSupported && <Alert tone="info">Push not supported in this browser.</Alert>}
+              {pushPermission === 'denied' && <Alert tone="warning">Push is blocked for this site — allow notifications in your browser settings, then try again.</Alert>}
+              {!pushSupported && <Alert tone="info">This browser does not support push notifications.</Alert>}
             </div>
           </div>
 
           {strategyPrefs && strategyPrefs.length > 0 && (
             <div className="border-t border-ink-700 pt-4">
-              <h3 className="text-sm font-semibold text-ink-100">Strategy Routing</h3>
+              <h3 className="text-sm font-semibold text-ink-100">Strategy alert routing</h3>
+              <p className="mt-1 text-xs text-ink-300">
+                Per-strategy overrides, shown read-only. A muted strategy sends no alerts; otherwise the listed channels are used, or every
+                channel when none is listed.
+              </p>
               <div className="mt-2 space-y-2">
                 {strategyPrefs.map((sp) => (
-                  <div key={sp.strategyId} className="flex items-center justify-between rounded bg-ink-850 px-3 py-2 text-xs">
-                    <span className="text-ink-300">{sp.strategyId.slice(0, 8)}…</span>
-                    <span className="text-ink-400">{sp.muted ? 'muted' : (sp.channels?.join(',') || 'all')}</span>
+                  <div key={sp.strategyId} className="flex flex-wrap items-center justify-between gap-2 rounded bg-ink-850 px-3 py-2 text-xs">
+                    <span className="font-mono text-ink-200">Strategy {sp.strategyId.slice(0, 8)}…</span>
+                    <Badge tone={sp.muted ? 'neutral' : 'success'}>{sp.muted ? 'Muted' : sp.channels?.join(', ') || 'All channels'}</Badge>
                   </div>
                 ))}
               </div>
             </div>
           )}
 
-          <div className="rounded-md border border-ink-700 bg-ink-850/50 p-2.5 text-[11px] text-ink-400">
-            M9.2: webhook signing secrets and push keys are encrypted at rest via AES-256-GCM with <span className="font-mono text-ink-200">WEBHOOK_SECRET_ENCRYPTION_KEY</span>. Production fails closed without the key. VAPID private key is server-only, never in DTOs/logs. Fairness uses lifetime <span className="font-mono">email_claims/webhook_claims/push_claims</span> under advisory lock 611_231_008, durable across cleanup/cascade/retry/stale. M8.7 safety unchanged, automation OFF, no live trading path.
+          <div className="rounded-md border border-ink-700 bg-ink-850/50 p-2.5 text-xs text-ink-300">
+            Signing secrets and push keys are stored encrypted on the server and are never shown again after you save them. Deliveries are
+            balanced between the e-mail, webhook and push queues so one busy channel does not monopolise the outbox. Questions?{' '}
+            <Link href="/help/alerts-delivery" className="text-signal-400 hover:underline">
+              Read how alerts are delivered
+            </Link>
+            .
           </div>
         </div>
       </Card>

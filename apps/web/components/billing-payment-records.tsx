@@ -42,7 +42,7 @@ export function BillingPaymentRecordsPanel({ records, unavailable = false }: Bil
     return (
       <Card>
         {header}
-        <div className="px-5 py-5 text-sm text-ink-400">
+        <div className="px-5 py-5 text-sm text-ink-300">
           {unavailable
             ? 'Verified payment records could not be read. No records are claimed.'
             : 'Loading verified payment records…'}
@@ -55,7 +55,7 @@ export function BillingPaymentRecordsPanel({ records, unavailable = false }: Bil
     return (
       <Card>
         {header}
-        <div className="px-5 py-5 text-sm text-ink-400">
+        <div className="px-5 py-5 text-sm text-ink-300">
           Verified payment records could not be read. No records are claimed.
         </div>
       </Card>
@@ -78,7 +78,7 @@ export function BillingPaymentRecordsPanel({ records, unavailable = false }: Bil
         </p>
 
         {records.records.length === 0 ? (
-          <p className="rounded-md border border-ink-700 px-3 py-3 text-sm text-ink-400">
+          <p className="rounded-md border border-ink-700 px-3 py-3 text-sm text-ink-300">
             No verified payment records are available for this account in {modeLabel} mode.
           </p>
         ) : (
@@ -90,12 +90,12 @@ export function BillingPaymentRecordsPanel({ records, unavailable = false }: Bil
         )}
 
         {records.hasMore && (
-          <p className="text-[11px] text-ink-500">
+          <p className="text-xs text-ink-300">
             Showing the 25 newest records. Older records are outside this bounded view.
           </p>
         )}
 
-        <div className="rounded-md border border-amber-450/20 bg-amber-450/5 px-3 py-2.5 text-[11px] leading-snug text-ink-400">
+        <div className="rounded-md border border-amber-450/20 bg-amber-450/5 px-3 py-2.5 text-xs leading-snug text-ink-300">
           <strong className="text-amber-450">Evidence only:</strong> a verified record does not activate a plan or
           entitlement. Activation remains a separate out-of-band operator action; automation, live execution and broker
           execution remain unavailable.
@@ -115,8 +115,8 @@ function PaymentRecordRow({ record }: { record: BillingVerifiedPaymentRecordDto 
     <li className="flex flex-col gap-2 py-3 sm:flex-row sm:items-center sm:justify-between">
       <div>
         <div className="font-medium text-ink-100">{formatGhsMinorUnits(record.amountMinor)}</div>
-        <div className="mt-1 text-xs text-ink-400">Paid {formatDateTime(record.paidAt)}</div>
-        <div className="mt-0.5 text-[11px] text-ink-500">Verified {formatDateTime(record.verifiedAt)}</div>
+        <div className="mt-1 text-xs text-ink-300">Paid {formatDateTime(record.paidAt)}</div>
+        <div className="mt-0.5 text-xs text-ink-300">Verified {formatDateTime(record.verifiedAt)}</div>
       </div>
       <Badge tone="success">verified evidence</Badge>
     </li>
