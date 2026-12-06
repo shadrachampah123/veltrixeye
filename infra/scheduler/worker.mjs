@@ -32,8 +32,10 @@
  *   An expression with no handler is reported as a FAILED tick, never as a
  *   silent success.)
  *
- * GitHub's own `schedule:` entries stay in place as a fallback: an extra run
- * is harmless for both workflows.
+ * GitHub's own `schedule:` entries stay in place as a fallback. An extra
+ * Monitoring run is harmless; an extra backup run is serialised by the
+ * workflow's concurrency group and safe, but not free (a second pg_dump
+ * download counts against Neon's transfer allowance) — see the README.
  *
  * Permissions / secrets (never committed — `wrangler secret put …`):
  *   GITHUB_TOKEN               fine-grained PAT: this repository only,
