@@ -271,41 +271,157 @@ function toQueryString(params: Record<string, string | number | undefined>): str
  */
 const EMPTY_JSON_BODY = '{}';
 
+/**
+ * An API failure as the browser sees it.
+ *
+ * `unavailable` is true when NO API answer arrived: a network failure, a
+ * client-side timeout, or a proxy/hosting-layer 502/503/504/500 without the
+ * API's own JSON error body (the shape the Vercel `/api` rewrite produces when
+ * the Render Free instance is asleep or waking up). Those are transient
+ * infrastructure states, never form or permission problems, so the UI words
+ * them differently ("the service is waking up") and safe reads are retried.
+ */
 export class ApiError extends Error {
   readonly code: string;
   readonly status: number;
   readonly fields?: Record<string, string[]>;
-  constructor(status: number, code: string, message: string, fields?: Record<string, string[]>) {
+  readonly unavailable: boolean;
+  constructor(status: number, code: string, message: string, fields?: Record<string, string[]>, unavailable = false) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
     this.code = code;
     this.fields = fields;
+    this.unavailable = unavailable;
+  }
+}
+
+/** Infrastructure statuses a proxy emits when the upstream is asleep/waking. */
+const UNAVAILABLE_STATUSES = new Set([500, 502, 503, 504]);
+/**
+ * Per-attempt budget: long enough for a cold-start wake-up to answer, short
+ * enough that a hung request never holds a page indefinitely.
+ */
+const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
+/** Bounded backoff for SAFE (GET) reads only; never for mutations. */
+const DEFAULT_RETRY_DELAYS_MS = [1_500, 4_000] as const;
+/** Endpoints whose 401 means "wrong credentials", not "your session ended". */
+const CREDENTIAL_ENDPOINTS = new Set(['/auth/login', '/auth/register']);
+
+interface ApiClientOptions {
+  requestTimeoutMs: number;
+  retryDelaysMs: readonly number[];
+  sleep: (ms: number) => Promise<void>;
+}
+
+const clientOptions: ApiClientOptions = {
+  requestTimeoutMs: DEFAULT_REQUEST_TIMEOUT_MS,
+  retryDelaysMs: DEFAULT_RETRY_DELAYS_MS,
+  sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+};
+
+/** Test seam: shrink the timeout/backoff so failure paths run in milliseconds. */
+export function configureApiClient(options: Partial<ApiClientOptions>): void {
+  if (options.requestTimeoutMs !== undefined) clientOptions.requestTimeoutMs = options.requestTimeoutMs;
+  if (options.retryDelaysMs !== undefined) clientOptions.retryDelaysMs = options.retryDelaysMs;
+  if (options.sleep !== undefined) clientOptions.sleep = options.sleep;
+}
+
+export function resetApiClientDefaults(): void {
+  clientOptions.requestTimeoutMs = DEFAULT_REQUEST_TIMEOUT_MS;
+  clientOptions.retryDelaysMs = DEFAULT_RETRY_DELAYS_MS;
+  clientOptions.sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/**
+ * Session-ended signal. `request()` notifies these listeners on every 401 that
+ * is not a login/registration attempt, so the auth context can drop its cached
+ * user immediately (instead of on the next full page load) and `RequireAuth`
+ * can send the browser back to sign-in.
+ */
+const unauthorizedListeners = new Set<() => void>();
+export function onUnauthorized(listener: () => void): () => void {
+  unauthorizedListeners.add(listener);
+  return () => {
+    unauthorizedListeners.delete(listener);
+  };
+}
+
+type ErrorBody = { error?: { code?: string; message?: string; fields?: Record<string, string[]> } };
+
+function unavailableError(status: number, message: string): ApiError {
+  return new ApiError(status, 'unavailable', message, undefined, true);
+}
+
+function isIdempotentRead(init: RequestInit): boolean {
+  const method = (init.method ?? 'GET').toUpperCase();
+  return method === 'GET';
+}
+
+/**
+ * One attempt: bounded by the per-attempt timeout. Returns either the parsed
+ * state or an `ApiError` to throw; `retryable` marks an infrastructure
+ * failure that a SAFE read may retry.
+ */
+async function attempt<T>(path: string, init: RequestInit): Promise<{ value: T } | { error: ApiError; retryable: boolean }> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), clientOptions.requestTimeoutMs);
+  try {
+    const res = await fetch(`/api${path}`, {
+      ...init,
+      signal: controller.signal,
+      credentials: 'same-origin',
+      headers: {
+        // Only declare a JSON body when we actually send one: Fastify rejects
+        // an empty body with `Content-Type: application/json` (400,
+        // FST_ERR_CTP_EMPTY_JSON_BODY), which silently broke the body-less
+        // logout and session-revoke calls. See test/api-client.test.ts.
+        ...(init.body != null ? { 'Content-Type': 'application/json' } : {}),
+        ...(init.headers ?? {}),
+      },
+    });
+    if (res.status === 204) return { value: undefined as T };
+    const body = (await res.json().catch(() => null)) as (T & ErrorBody) | null;
+    if (!res.ok) {
+      const err = body?.error;
+      if (res.status === 401 && !CREDENTIAL_ENDPOINTS.has(path)) {
+        for (const listener of unauthorizedListeners) listener();
+      }
+      // A proxy/hosting-layer failure has no API JSON body; an API-authored
+      // error always does (central error handler) and must surface verbatim.
+      if (UNAVAILABLE_STATUSES.has(res.status) && !(err && typeof err.code === 'string')) {
+        return { error: unavailableError(res.status, 'The service is waking up or temporarily unreachable. Try again in a moment.'), retryable: true };
+      }
+      return { error: new ApiError(res.status, err?.code ?? 'internal', err?.message ?? `Request failed (${res.status})`, err?.fields), retryable: false };
+    }
+    return { value: body as T };
+  } catch (err) {
+    // `fetch` rejects with a DOMException named 'AbortError' when the signal fires (browsers and Node/undici alike).
+    const aborted = (err instanceof Error ? err.name : (err as { name?: unknown } | null)?.name) === 'AbortError';
+    return {
+      error: unavailableError(
+        0,
+        aborted
+          ? 'The server took too long to answer. It may be waking up — try again in a moment.'
+          : 'Could not reach the server. Check your connection and try again.',
+      ),
+      retryable: true,
+    };
+  } finally {
+    clearTimeout(timer);
   }
 }
 
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
-  const res = await fetch(`/api${path}`, {
-    ...init,
-    credentials: 'same-origin',
-    headers: {
-      // Only declare a JSON body when we actually send one: Fastify rejects
-      // an empty body with `Content-Type: application/json` (400,
-      // FST_ERR_CTP_EMPTY_JSON_BODY), which silently broke the body-less
-      // logout and session-revoke calls. See test/api-client.test.ts.
-      ...(init.body != null ? { 'Content-Type': 'application/json' } : {}),
-      ...(init.headers ?? {}),
-    },
-  });
-  if (res.status === 204) return undefined as T;
-  const body = (await res.json().catch(() => null)) as
-    | (T & { error?: { code?: string; message?: string; fields?: Record<string, string[]> } })
-    | null;
-  if (!res.ok) {
-    const err = body?.error;
-    throw new ApiError(res.status, err?.code ?? 'internal', err?.message ?? `Request failed (${res.status})`, err?.fields);
+  const safeRead = isIdempotentRead(init);
+  const delays = safeRead ? clientOptions.retryDelaysMs : [];
+  for (let attemptIndex = 0; ; attemptIndex += 1) {
+    const result = await attempt<T>(path, init);
+    if ('value' in result) return result.value;
+    const delay = delays[attemptIndex];
+    if (!result.retryable || delay === undefined) throw result.error;
+    await clientOptions.sleep(delay);
   }
-  return body as T;
 }
 
 export const api = {

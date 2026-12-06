@@ -7,7 +7,13 @@ import { api, ApiError } from '@/lib/api';
 import { Alert, Button, Field, Input } from '@/components/ui';
 import { LegalFooter } from '@/components/legal';
 import { BRAND } from '@/lib/brand';
-import { useAuth } from '@/components/auth-context';
+import { useAuth, safeNextPath, nextParamFromLocation } from '@/components/auth-context';
+
+/** Where to go after signing in: the remembered `?next=` page, else the dashboard. */
+function destination(): string {
+  if (typeof window === 'undefined') return '/dashboard';
+  return safeNextPath(nextParamFromLocation(window.location.search));
+}
 
 export default function LoginPage() {
   const router = useRouter();
@@ -21,9 +27,9 @@ export default function LoginPage() {
     // Already signed in? Go to the dashboard.
     api
       .me()
-      .then(() => router.replace('/dashboard'))
+      .then(() => router.replace(destination()))
       .catch(() => {});
-  }, []);
+  }, [router]);
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -32,7 +38,7 @@ export default function LoginPage() {
     try {
       await api.login({ email, password });
       await refresh();
-      router.push('/dashboard');
+      router.replace(destination());
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Something went wrong. Try again.');
     } finally {

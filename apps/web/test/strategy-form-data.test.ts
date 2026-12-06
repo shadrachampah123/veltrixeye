@@ -24,7 +24,7 @@
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { ApiError, type StrategyMetaDto } from '../lib/api';
+import { ApiError, type StrategyMetaDto, configureApiClient, resetApiClientDefaults } from '../lib/api';
 import { loadStrategyFormData, type StrategyFormDataApiClient } from '../lib/strategy-form-data';
 
 // ---------------------------------------------------------------------------
@@ -181,11 +181,21 @@ test('when both reads fail the bootstrap rejects with the first HTTP failure', a
   await assert.rejects(loadStrategyFormData(), (e: unknown) => e instanceof ApiError && e.status === 401);
 });
 
-test('a network failure rejects the bootstrap', async () => {
+test('a network failure rejects the bootstrap as an unavailable ApiError (after the bounded GET retries)', async () => {
+  configureApiClient({ retryDelaysMs: [], sleep: async () => {} });
+  const previousFetch = globalThis.fetch;
   globalThis.fetch = (async () => {
     throw new TypeError('fetch failed');
   }) as typeof globalThis.fetch;
-  await assert.rejects(loadStrategyFormData(), (e: unknown) => e instanceof TypeError);
+  try {
+    await assert.rejects(
+      loadStrategyFormData(),
+      (e: unknown) => e instanceof ApiError && e.unavailable && e.status === 0 && e.code === 'unavailable',
+    );
+  } finally {
+    globalThis.fetch = previousFetch;
+    resetApiClientDefaults();
+  }
 });
 
 test('the loader accepts an injected client and still rejects on its failure', async () => {
