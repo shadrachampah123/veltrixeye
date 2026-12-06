@@ -586,3 +586,27 @@ wiring pin pass; typecheck and lint pass. The Monitoring workflow was **not**
 dispatched and production was not touched while preparing this change; the
 first live confirmation is the first scheduled or manually approved run after
 merge, which should report `api_ready=ok` against the healthy production API.
+
+## 17. Checkpoint — 2026-12-05: external triggering of the prober (schedule delivery unreliable)
+
+**Observation.** Since registration (2026-12-05 12:05 UTC) the Monitoring
+workflow received **no** `schedule` tick; the repository's only scheduled run
+of any workflow (the Neon backup) arrived 8 h 15 m late. The first Monitoring
+run ever was the manually dispatched run `47560791333` (19:38 UTC, all six
+checks `ok`). GitHub does not surface dropped ticks, so "no run" is the only
+symptom.
+
+**Change (repository only; inert until the owner completes the setup).** A
+dependency-free Cloudflare Worker on the Free plan
+(`infra/scheduler/worker.mjs`, `wrangler.toml`, `README.md`) now exists to
+dispatch this workflow via `workflow_dispatch` every 10 minutes from outside
+GitHub and to `GET /api/health` on the Render free instance so its in-process
+workers keep running. The `schedule:` entry remains as a fallback. Rationale,
+permissions, verification and the Render analysis are in
+[`operations-scheduling.md`](./operations-scheduling.md). Nothing in this
+document's §8 changes: the prober, its report endpoint and its alert path are
+untouched.
+
+**Consequence for §14 (limitations).** "GitHub may delay scheduled runs" is
+now mitigated rather than merely documented — once the Worker is deployed by
+the owner, a 10-minute cadence no longer depends on GitHub's scheduler.

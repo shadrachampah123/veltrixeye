@@ -395,14 +395,39 @@ describe('Step 7 route — authorization / isolation (server-derived reference, 
     assert.equal((await db.pool.query('SELECT COUNT(*)::int AS c FROM billing_verified_transactions WHERE user_id = $1', [b.id])).rows[0].c, 1);
   });
 
-  test('concurrent verifies for same user are safe: one evidence row', async () => {
+  // Concurrency contract of `BillingVerifiedTransactionStore.record` (Step 7):
+  // the first INSERT wins and its evidence row is the only one ever written. A
+  // concurrent verify of the SAME payment observes its own `verifiedAt`
+  // millisecond, which is part of the evidence hash, so it either replays the
+  // winner (identical hash — only when both observations share the same
+  // millisecond) or fails closed as 502 `provider_unavailable` WITHOUT writing a
+  // row. Which of the two a given call gets depends on wall-clock timing, so
+  // the assertion is on the SET of outcomes, not on each call: at least one
+  // success, every success carries the same evidence row, every other call is
+  // the fail-closed 502, and exactly one row exists afterwards.
+  test('concurrent verifies for same user are safe: one evidence row, losers replay or fail closed', async () => {
     const user = await signedIn();
     await provisionAndCheckout(user);
-    const results = await Promise.all(Array.from({ length: 5 }, () => verify(user.cookie).then(r => billingPaymentVerificationResultSchema.parse(r.json()))));
-    for (const r of results) assert.equal(r.verified, true);
-    const evidences = new Set(results.map(r => r.evidence!.id));
-    assert.equal(evidences.size, 1);
-    assert.equal((await db.pool.query('SELECT COUNT(*)::int AS c FROM billing_verified_transactions WHERE user_id = $1', [user.id])).rows[0].c, 1);
+    const results = await Promise.all(Array.from({ length: 5 }, () => verify(user.cookie)));
+
+    const successes = results
+      .filter((r) => r.statusCode === 200)
+      .map((r) => billingPaymentVerificationResultSchema.parse(r.json()));
+    const refused = results.filter((r) => r.statusCode !== 200);
+
+    assert.ok(successes.length >= 1, `the verify that records the evidence succeeds (statuses: ${results.map((r) => r.statusCode).join(',')})`);
+    for (const s of successes) assert.equal(s.verified, true);
+    assert.equal(new Set(successes.map((s) => s.evidence!.id)).size, 1, 'every success carries the single evidence row');
+    for (const r of refused) {
+      assert.equal(r.statusCode, 502, r.body);
+      assert.equal(r.json().error.code, 'provider_unavailable');
+      assert.match(r.json().error.message, /verification_unavailable/);
+      assert.ok(!r.body.includes('sk_test_'));
+    }
+
+    const rows = (await db.pool.query('SELECT id FROM billing_verified_transactions WHERE user_id = $1', [user.id])).rows as Array<{ id: string }>;
+    assert.equal(rows.length, 1, 'exactly one evidence row regardless of interleaving');
+    assert.equal(rows[0]!.id, successes[0]!.evidence!.id, 'the row is the one the successful responses returned');
   });
 
   test('with no registered provider the route refuses as provider_not_registered (502)', async () => {

@@ -853,3 +853,21 @@ migration safety and the web↔API wiring only.
 - Do not run production Neon queries, migration-status commands, or health probes as part of this documentation update. Neon reported the monthly 5 GB public network-transfer allowance 100% exhausted on 2026-11-14; the current remaining compute balance was not remeasured. Avoid production usage until access is restored and the owner explicitly authorizes a bounded check.
 - Do not alter Render/Vercel settings, environment variables, database configuration, migrations, or production deployments without explicit authorization.
 - Keep Gold v8 paused, paper-only, and automation OFF. No live trading or execution activation is authorized.
+
+## Free-instance keep-alive and external scheduling — 2026-12-05 checkpoint
+
+Render stays on `plan: free` by decision. Two reliability gaps that follow
+from that, and from GitHub's scheduled-event delivery, are addressed without
+paid infrastructure in [`operations-scheduling.md`](./operations-scheduling.md):
+
+| gap | free-tier remedy (implemented in the repository, **not yet activated**) |
+|---|---|
+| Free instances spin down after ~15 min without traffic, pausing the in-process scanner and notification tickers | one unauthenticated `GET /api/health` every 10 minutes from a Cloudflare Worker (Cron Triggers, Free plan) keeps the instance awake; no API change, no credential |
+| GitHub `schedule` runs arrive late or not at all (Monitoring: 0 ticks in 8 h; backup: 8 h 15 m late) | the same Worker dispatches the Monitoring and backup workflows via `workflow_dispatch` (fine-grained PAT, Actions RW on this repository, stored as a Worker secret); GitHub `schedule:` stays as a fallback |
+| A dropped backup tick would be silent | optional dead-man's switch: the backup job pings `secrets.BACKUP_DEAD_MANS_SWITCH_URL` / `_FAIL_URL` on success/failure (no-op while unset); the Worker's 04:00 UTC check pings a fail URL if no backup succeeded in 26 h |
+
+Activation is an owner step (create the PAT, set two Worker secrets,
+`npx wrangler deploy`, optionally a healthchecks.io check). The API, Render
+configuration, environment variables and secrets are unchanged by this
+repository change; the `Free instance caveats` section above remains accurate
+until the Worker is running.
