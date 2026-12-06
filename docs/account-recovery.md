@@ -126,10 +126,12 @@ same `Idempotency-Key` on both attempts. Every post-response send (and the
 forgot-password lookup/mint/audit) is registered with `BackgroundTasks`
 (`apps/api/src/background-tasks.ts`); the API's `onClose` — which the Render
 shutdown handler (`SIGTERM` → stop tickers → `app.close()`) awaits before
-`pool.end()` — drains in-flight work (bounded by `2 × email timeout + 1 s`) so a
-mail promised just before a deploy is not lost to `process.exit`. It deliberately does **not** use the
-outbox: the outbox persists rendered bodies, which would store a bearer token
-in the database.
+`pool.end()` — drains in-flight work (bounded by `2 × email timeout + 1 s`, capped at
+`SHUTDOWN_DRAIN_MAX_MS` = 20 s so the whole shutdown fits Render's documented
+30 s `SIGTERM` → `SIGKILL` window) so a mail promised just before a deploy is
+not lost to `process.exit`. It deliberately does **not** use the outbox: the
+outbox persists rendered bodies, which would store a bearer token in the
+database.
 
 Honesty rules:
 

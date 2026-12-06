@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
-import { BackgroundTasks } from '../src/background-tasks.js';
+import { BackgroundTasks, SHUTDOWN_DRAIN_MAX_MS, shutdownDrainBudgetMs } from '../src/background-tasks.js';
 
 const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
@@ -88,5 +88,20 @@ describe('BackgroundTasks', () => {
     const tasks = new BackgroundTasks();
     const value = await tasks.track(Promise.resolve(42));
     assert.equal(value, 42);
+  });
+});
+
+describe('shutdownDrainBudgetMs', () => {
+  test('covers both provider attempts of one send, but never exceeds the Render-safe cap', () => {
+    assert.equal(shutdownDrainBudgetMs(15_000), 20_000, 'default provider timeout → capped (2×15 s + 1 s = 31 s would exceed the 30 s SIGTERM window)');
+    assert.equal(shutdownDrainBudgetMs(8_000), 17_000, 'below the cap: timeout + retry delay margin + timeout');
+    assert.equal(shutdownDrainBudgetMs(0), 1_000);
+    assert.equal(shutdownDrainBudgetMs(Number.NaN), 1_000, 'a nonsense timeout still yields a small, finite budget');
+    assert.equal(shutdownDrainBudgetMs(-5), 1_000);
+    for (const t of [1, 1_000, 9_500, 9_499, 60_000, 1_000_000]) {
+      const budget = shutdownDrainBudgetMs(t);
+      assert.ok(budget > 0 && budget <= SHUTDOWN_DRAIN_MAX_MS, `timeout ${t} → budget ${budget}`);
+    }
+    assert.ok(SHUTDOWN_DRAIN_MAX_MS < 30_000, 'the cap leaves room inside Render’s documented 30 s SIGTERM → SIGKILL window');
   });
 });

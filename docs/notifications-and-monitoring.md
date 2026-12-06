@@ -639,7 +639,8 @@ Differences from alert mail, by design:
   headers, analytics or link-scanner fetches;
 - **post-response work is tracked** (`BackgroundTasks`, `apps/api/src/
   background-tasks.ts`) and drained by the API's `onClose` hook — bounded by
-  `2 × email timeout + 1 s` — so the Render `SIGTERM` shutdown path does not
+  `min(2 × email timeout + 1 s, 20 s)`, inside Render's 30 s shutdown window —
+  so the Render `SIGTERM` shutdown path does not
   drop a mail that was promised just before a deploy. The forgot-password
   route answers its generic body *before* the lookup/mint/mail run, which is
   what makes its timing independent of account existence.

@@ -82,7 +82,7 @@ import type { PaystackFetchFn } from '@veltrixeye/provider-paystack';
 import { authRoutes } from './routes/auth.js';
 import { accountRecoveryRoutes } from './routes/account-recovery.js';
 import { AccountEmailSender } from './account-emails.js';
-import { BackgroundTasks } from './background-tasks.js';
+import { BackgroundTasks, shutdownDrainBudgetMs } from './background-tasks.js';
 import { userRoutes } from './routes/users.js';
 import { strategyRoutes } from './routes/strategies.js';
 import { marketDataRoutes } from './routes/market-data.js';
@@ -918,7 +918,12 @@ export async function buildApp(
     await ctx.scanner.waitForInFlight().catch(() => {});
     // Batch 2: let a mail that was promised just before the shutdown leave the
     // process (bounded by the provider budget; never hangs on a stuck provider).
-    await ctx.background.waitForInFlight(2 * config.notification.email.timeoutMs + 1_000).catch(() => {});
+    const drainBudgetMs = shutdownDrainBudgetMs(config.notification.email.timeoutMs);
+    const drained = await ctx.background.waitForInFlight(drainBudgetMs).catch(() => null);
+    if (drained?.timedOut) {
+      // Static text only: how much post-response work had to be abandoned.
+      console.error(`[background] shutdown drain timed out after ${drainBudgetMs} ms, ${drained.pending} task(s) abandoned`);
+    }
   });
 
   return app;

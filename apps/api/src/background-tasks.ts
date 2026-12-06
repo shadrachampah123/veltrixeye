@@ -1,4 +1,22 @@
 /**
+ * Upper bound for the shutdown drain. Render gives a process 30 s between
+ * `SIGTERM` and `SIGKILL` (default shutdown delay); the budget below must leave
+ * room for the rest of the shutdown sequence (scanner drain, `pool.end()`,
+ * exit) so the process ends cleanly instead of being killed.
+ */
+export const SHUTDOWN_DRAIN_MAX_MS = 20_000;
+
+/**
+ * Drain budget for `onClose`: both provider attempts of one send (timeout +
+ * retry delay + timeout) with a small margin, never more than
+ * `SHUTDOWN_DRAIN_MAX_MS`.
+ */
+export function shutdownDrainBudgetMs(emailTimeoutMs: number): number {
+  const timeout = Number.isFinite(emailTimeoutMs) && emailTimeoutMs > 0 ? emailTimeoutMs : 0;
+  return Math.min(2 * timeout + 1_000, SHUTDOWN_DRAIN_MAX_MS);
+}
+
+/**
  * Fire-and-forget work that must not be dropped by a shutdown.
  *
  * Some account flows (forgot-password, registration-time verification mail,
