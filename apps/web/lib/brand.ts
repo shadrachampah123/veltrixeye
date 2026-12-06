@@ -15,7 +15,7 @@ export const BRAND = {
   domain: 'veltrixeye',
   supportEmail: 'support@veltrixeye.com',
   links: {
-    docs: '/workbench',
+    docs: '/help',
     markets: '/markets',
     scanner: '/scanner',
     strategies: '/strategies',

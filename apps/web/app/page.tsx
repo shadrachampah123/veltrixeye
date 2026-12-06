@@ -1,28 +1,23 @@
 'use client';
 
 import * as React from 'react';
-import { useEffect } from 'react';
-import { useRouter } from 'next/navigation';
-import { Spinner } from '@/components/ui';
-import { LegalFooter } from '@/components/legal';
-import { api } from '@/lib/api';
+import { PublicPage } from '@/components/public-page';
+import { LandingView } from '@/components/landing';
 
-export default function IndexPage() {
-  const router = useRouter();
-  useEffect(() => {
-    api
-      .me()
-      .then(() => router.replace('/dashboard'))
-      .catch(() => router.replace('/login'));
-  }, [router]);
+/**
+ * B3-2 — public landing page (`/`), replacing the former client redirector.
+ *
+ * Static marketing content only: no session read, no API call, no account or
+ * billing data. The signed-in visitor still gets a direct route into the
+ * product through the header's "Open dashboard" call to action; the hero and
+ * every other link are public routes. Title/description come from the root
+ * layout (client routes cannot export metadata); SEO surface (OG, canonical,
+ * robots, sitemap) is B3-5 scope.
+ */
+export default function LandingPage() {
   return (
-    <div className="flex min-h-screen flex-col">
-      <div className="flex flex-1 items-center justify-center">
-        <Spinner />
-      </div>
-      <footer className="border-t border-ink-800 px-4 py-4">
-        <LegalFooter />
-      </footer>
-    </div>
+    <PublicPage>
+      <LandingView />
+    </PublicPage>
   );
 }

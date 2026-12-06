@@ -828,6 +828,17 @@ async function webSmoke(ctx) {
     }
     const root = await page('/');
     check('web: GET / → 200 or 3xx (landing/redirect)', root.status === 200 || (root.status >= 300 && root.status < 400), `HTTP ${root.status}${root.location ? ` → ${root.location}` : ''}`);
+    // B3-2 public pages: static HTML, no session, no API call, no private data.
+    const publicMarkers = /ve_session=|@e2e\.example|E2E Journey Strategy/i;
+    for (const p of ['/pricing', '/help', '/support', '/help/create-an-account']) {
+      const r = await page(p);
+      const leaked = publicMarkers.test(r.html);
+      check(`web: GET ${p} → 200 HTML (public page, no private data)`, r.status === 200 && /<html/i.test(r.html) && !leaked, `HTTP ${r.status}${leaked ? ' — PRIVATE DATA PRESENT' : ''}`);
+    }
+    const pricing = await page('/pricing');
+    check('web: GET /pricing lists the catalogue prices and the sandbox notice', /\$39/.test(pricing.html) && /\$99/.test(pricing.html) && /sandbox/i.test(pricing.html), 'prices $39/$99 and the word sandbox present');
+    const helpUnknown = await page('/help/this-guide-does-not-exist');
+    check('web: GET /help/<unknown slug> → 404 HTML', helpUnknown.status === 404 && /<html/i.test(helpUnknown.html), `HTTP ${helpUnknown.status}`);
     // Pages are client components gated by <RequireAuth> (spinner → /login). The SSR shell is
     // served without a session, so the invariant to pin is: NO user data in that shell.
     const privateMarkers = /alice@e2e\.example|Alice Renamed|E2E Journey Strategy|E2E Sweep Strategy|ve_session=/i;
