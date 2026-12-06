@@ -3,6 +3,7 @@
 import * as React from 'react';
 import { AppShell, PageHeader } from '@/components/app-shell';
 import { RequireAuth, useAuth } from '@/components/auth-context';
+import { EmailVerificationControl } from '@/components/account-recovery';
 import { api, ApiError } from '@/lib/api';
 import { Alert, Badge, Button, Card, CardHeader, Field, Input, Spinner } from '@/components/ui';
 import { formatDateTime } from '@/lib/formats';
@@ -191,9 +192,12 @@ function SettingsContent() {
               <CardHeader title="Profile" subtitle="User settings — stored server-side" />
               <div className="space-y-4 px-5 py-4">
                 {profileMsg && <Alert tone={profileMsg.tone}>{profileMsg.text}</Alert>}
-                <Field label="Email" hint="Email change disabled in M1 — contact support">
+                <Field label="Email" hint="To change your address, contact support — the new address is verified before it is trusted">
                   <Input value={user.email} disabled className="opacity-60" />
                 </Field>
+                <div className="rounded-md border border-ink-700 bg-ink-900 px-4 py-3">
+                  <EmailVerificationControl verified={user.emailVerified} />
+                </div>
                 <Field label="Display Name" hint="Shown in dashboard and session list">
                   <Input value={name} onChange={(e) => setName(e.target.value)} minLength={1} maxLength={80} placeholder="Your name" />
                 </Field>

@@ -6,7 +6,8 @@ import { z } from 'zod';
  * digit. Enforced at the API boundary; hashing (Argon2id) happens in core.
  */
 
-const passwordSchema = z
+/** The one password policy (register, change, reset). Exported for client-side pre-validation. */
+export const passwordSchema = z
   .string()
   .min(8, 'Password must be at least 8 characters')
   .max(128, 'Password must be at most 128 characters')
@@ -48,3 +49,56 @@ export const updateProfileSchema = z
   })
   .strict();
 export type UpdateProfileInput = z.infer<typeof updateProfileSchema>;
+
+/*
+ * Batch 2 — account recovery and e-mail verification.
+ *
+ * Tokens travel only inside e-mail links (`/reset-password?token=…`,
+ * `/verify-email?token=…`) and are posted back verbatim. They are opaque to
+ * the client: 32 bytes of CSPRNG randomness, base64url-encoded (43 chars),
+ * so the accepted shape is pinned tightly to make garbage fail cheaply.
+ */
+export const ACCOUNT_TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/;
+const accountTokenSchema = z
+  .string()
+  .trim()
+  .regex(ACCOUNT_TOKEN_PATTERN, 'Invalid or expired link');
+
+const emailField = z.string().trim().toLowerCase().email().max(254);
+
+export const forgotPasswordSchema = z.object({ email: emailField }).strict();
+export type ForgotPasswordInput = z.infer<typeof forgotPasswordSchema>;
+
+/** The one response for every forgot-password request — known address or not. */
+export const FORGOT_PASSWORD_MESSAGE =
+  'If an account exists for that email address, a password reset link is on its way. The link expires in 30 minutes.';
+export interface ForgotPasswordResponse {
+  ok: true;
+  message: string;
+}
+
+export const resetPasswordSchema = z
+  .object({
+    token: accountTokenSchema,
+    password: passwordSchema,
+  })
+  .strict();
+export type ResetPasswordInput = z.infer<typeof resetPasswordSchema>;
+export interface ResetPasswordResponse {
+  ok: true;
+}
+
+export const verifyEmailSchema = z.object({ token: accountTokenSchema }).strict();
+export type VerifyEmailInput = z.infer<typeof verifyEmailSchema>;
+export interface VerifyEmailResponse {
+  verified: true;
+  /** `verified` = this call confirmed the address; `already_verified` = the account is verified (idempotent replay of a used link). */
+  status: 'verified' | 'already_verified';
+}
+
+export interface EmailVerificationResendResponse {
+  /** `sent` = a new link was queued for delivery; `already_verified` = nothing to do. */
+  status: 'sent' | 'already_verified';
+  /** Minimum wait before another resend is accepted (ms). */
+  resendAfterMs: number;
+}

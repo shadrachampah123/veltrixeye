@@ -70,7 +70,22 @@ export async function authRoutes(app: FastifyInstance, ctx: AppContext, config: 
     await ctx.userNotifications
       .notify({ userId: user.id, eventType: 'welcome', data: { link: '/settings' }, dedupeKey: `welcome:${user.id}` })
       .catch(() => console.error('[user-notifications] welcome notification failed'));
-    return reply.code(201).send({ user });
+    // Batch 2: mint an e-mail verification link for the new account and mail
+    // it after the response. Verification is a trust signal, never an access
+    // gate (existing users with NULL email_verified_at keep full access), and
+    // registration never depends on this succeeding.
+    const verification = await ctx.accountTokens
+      .issue({ userId: user.id, purpose: 'email_verification', recipient: user.email, ip: req.ip })
+      .catch(() => null);
+    void reply.code(201).send({ user });
+    if (verification?.issued) {
+      void ctx.background
+        .track(
+          ctx.accountEmails.sendEmailVerification({ userId: user.id, recipient: user.email, token: verification.token, kind: 'verify', displayName: user.name }),
+        )
+        .catch(() => console.error('[account-email] verification send failed'));
+    }
+    return reply;
   });
 
   // Strict per-IP limit on login to slow down credential brute-forcing.

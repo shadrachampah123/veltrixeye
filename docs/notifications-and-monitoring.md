@@ -610,3 +610,53 @@ untouched.
 **Consequence for §14 (limitations).** "GitHub may delay scheduled runs" is
 now mitigated rather than merely documented — once the Worker is deployed by
 the owner, a 10-minute cadence no longer depends on GitHub's scheduler.
+
+## 18. Checkpoint — 2026-12-06: account e-mails (password reset, e-mail verification)
+
+Password-reset and e-mail-verification mail is rendered by
+`packages/core/src/notifications/account-emails.ts` (text + responsive HTML)
+and sent by `AccountEmailSender` through the **same registered e-mail
+adapter** as every other mail (Resend HTTPS when `RESEND_API_KEY` is set,
+SMTP otherwise). Two adapter additions: `MessagePayload.html` is forwarded to
+Resend as the `html` alternative when present (SMTP ignores it), and
+`ResendEmailConfig.baseUrl` (default `https://api.resend.com`) exists for the
+local test stub only — production boot refuses a custom value.
+
+Differences from alert mail, by design:
+
+- **no outbox row, no `message_deliveries` row** — the rendered body contains
+  a bearer token and must not be persisted; the message is sent in process
+  right after the HTTP response, with one retry (`retryable`/`timeout`) under
+  the same `Idempotency-Key`;
+- **the provider's answer never changes the HTTP result** (a generic
+  forgot-password response must not leak delivery outcomes) and is never
+  overstated: `unavailable` when no adapter is configured, `failed` when the
+  provider rejected or stayed unreachable — never "delivered";
+- a failed send leaves exactly one valid token row, so the account state is
+  consistent and the user can request another link after the 60 s cooldown;
+- **the link carries the token in the URL fragment** (`#token=…`), never in
+  the query string, so it cannot appear in hosting access logs, `Referer`
+  headers, analytics or link-scanner fetches;
+- **post-response work is tracked** (`BackgroundTasks`, `apps/api/src/
+  background-tasks.ts`) and drained by the API's `onClose` hook — bounded by
+  `min(2 × email timeout + 1 s, 20 s)`, inside Render's 30 s shutdown window —
+  so the Render `SIGTERM` shutdown path does not
+  drop a mail that was promised just before a deploy. The forgot-password
+  route answers its generic body *before* the lookup/mint/mail run, which is
+  what makes its timing independent of account existence.
+
+Log lines (secret-free by construction; no recipient, no token, no provider
+error text):
+
+```
+[account-email] delivered template=account.password_reset.v1 user=<uuid>
+[account-email] failed category=retryable|timeout|permanent|unavailable template=account.email_verification.v1 user=<uuid>
+[account-email] unavailable template=account.password_reset.v1 user=<uuid>
+```
+
+Operational signals: `unavailable` on a host that should send mail means the
+e-mail adapter is not registered (missing `RESEND_API_KEY`/`NOTIFICATION_FROM`
+or SMTP settings); `failed … permanent` in a cluster points at the sender
+domain or the recipient. The essential 0041 notifications `password_changed`
+(after a reset) and `account_verified` (first verification) continue to flow
+through the normal outbox. Full write-up: [account-recovery.md](./account-recovery.md).

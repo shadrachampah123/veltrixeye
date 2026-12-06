@@ -486,3 +486,51 @@ safe today because no route reads a credential from the query string, which
   carry ids, outcome and rejection code only. See [risk.md](./risk.md).
 - **No execution path.** There is still no order-placement endpoint.
   Automation remains OFF.
+
+## Account recovery and e-mail verification (Batch 2, migration 0042) — 2026-12-06 checkpoint
+
+The first "known remaining item" above (no e-mail verification / password
+reset) is now implemented; the others are unchanged. Full description in
+[account-recovery.md](./account-recovery.md). Security summary:
+
+- **Tokens:** 256-bit CSPRNG, base64url (43 chars, shape pinned by the
+  contracts), stored **only** as a SHA-256 digest (`account_tokens.token_hash`),
+  30 min (reset) / 24 h (verification) TTL, single use via an atomic
+  `UPDATE … WHERE consumed_at IS NULL … RETURNING`, superseded by any newer
+  request, purpose- and address-bound. Never logged, never returned, never
+  persisted in raw form (which is why account mail bypasses the outbox).
+- **Enumeration:** `POST /api/auth/forgot-password` returns a byte-identical
+  generic body for known, unknown and throttled addresses, and sends it
+  **before** any account-specific work starts (the lookup, mint, audit row and
+  mail run afterwards as tracked background work), so response timing cannot
+  depend on account existence or on the mail provider. Verification endpoints
+  answer generically and the resend throttle is only visible to the
+  authenticated owner.
+- **Brute force / abuse:** per-IP route limits (5/10/20/5 per 15 min per
+  route, under the global 300/min) **and** per-account limits (1 / 60 s,
+  5 / hour, serialised by a non-blocking advisory lock — a concurrent loser is
+  refused at once instead of waiting on a pooled connection). A wrong reset
+  token never reaches Argon2.
+- **Links travel in the URL fragment** (`/reset-password#token=…`), never in
+  the query string: fragments are not sent to servers, so the token stays out
+  of hosting access logs, `Referer` headers and analytics; the page scrubs it
+  from the address bar after reading it. A password **change** revokes every
+  outstanding reset link (same transaction as the session revocation), so a
+  link requested before a change is dead afterwards. Post-response mail sends
+  are drained by `onClose` (`BackgroundTasks`) so a Render SIGTERM during a
+  deploy does not drop a mail that was promised a moment earlier.
+- **Reset:** one transaction — consume token, replace the Argon2id hash
+  (existing `hashPassword`, existing `passwordSchema`), revoke **every**
+  session, revoke sibling links; requester gets a fresh session. Exactly one
+  of N concurrent presenters wins.
+- **CSRF:** the new POST routes are anonymous (the link is the credential) or
+  session-authenticated under the existing `SameSite=Strict` cookie policy;
+  no cross-site form can forge a reset without possessing the token. The
+  verify route is safe to trigger cross-site: it only marks the token owner's
+  address as verified.
+- **Configuration:** `RESEND_BASE_URL` exists only for local stubs and is
+  refused by production boot, so mail (and the API key) cannot be redirected.
+  Link origins come from `PUBLIC_APPLICATION_ORIGIN` parsed as a bare HTTPS
+  origin — never from a request.
+- **No lock-out:** `users.email_verified_at` is nullable and verification is
+  not an access gate; existing users keep full access.

@@ -18,6 +18,9 @@ export interface UserDto {
   email: string;
   name: string;
   plan: UserPlan;
+  /** Batch 2: whether the e-mail address has been verified (0042 `users.email_verified_at`). */
+  emailVerified: boolean;
+  emailVerifiedAt: string | null;
   createdAt: string;
   updatedAt: string;
 }

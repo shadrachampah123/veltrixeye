@@ -488,11 +488,11 @@ describe('live plan registration — evidence assembly', () => {
 describe('live plan registration — fail-closed gates', () => {
   test('migration 0035 is present and applied (the live epoch schema)', async () => {
     const status = await migrationStatus(pool, MIGRATIONS_DIR);
-    assert.equal(status.expectedCount, 41);
-    assert.equal(status.appliedCount, 41);
+    assert.equal(status.expectedCount, 42);
+    assert.equal(status.appliedCount, 42);
     // 0035 is the newest migration OF THIS STEP; 0036–0041 legitimately follow
     // it and are named here deliberately.
-    assert.equal(status.latestApplied, '0041_user_notifications.sql');
+    assert.equal(status.latestApplied, '0042_account_email_verification.sql');
   });
 
   test('a service that is not explicitly live refuses before anything is read or written', async () => {

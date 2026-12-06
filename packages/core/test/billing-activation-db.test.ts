@@ -154,13 +154,14 @@ describe('Step 8 — 0034 file conventions and history integrity', () => {
         files.includes('0038_billing_fx_source_observations.sql') &&
         files.includes('0039_notification_smtp_test_claim.sql') &&
         files.includes('0040_billing_fx_source_approvals.sql') &&
-        files.includes('0041_user_notifications.sql'),
+        files.includes('0041_user_notifications.sql') &&
+        files.includes('0042_account_email_verification.sql'),
       'the migrations that legitimately follow 0034 are the recorded ones',
     );
     assert.equal(
-      files.filter((file) => Number(/^(\d{4})_/.exec(file)?.[1]) > 41).length,
+      files.filter((file) => Number(/^(\d{4})_/.exec(file)?.[1]) > 42).length,
       0,
-      'nothing is numbered after 0041',
+      'nothing is numbered after 0042',
     );
   });
 

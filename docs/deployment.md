@@ -871,3 +871,13 @@ Activation is an owner step (create the PAT, set two Worker secrets,
 configuration, environment variables and secrets are unchanged by this
 repository change; the `Free instance caveats` section above remains accurate
 until the Worker is running.
+
+## Account recovery & e-mail verification — 2026-12-06 checkpoint (Batch 2)
+
+Migration `0042_account_email_verification.sql` ships with the API: additive
+(`users.email_verified_at` nullable + new `account_tokens` table and indexes),
+applied at boot by the existing migration runner, no data rewrite, no new
+secret, no Render/Neon/Vercel setting changed. Web adds three anonymous routes
+(`/forgot-password`, `/reset-password`, `/verify-email`) — all static/client
+pages, nothing to configure on Vercel. Owner checklist and smoke test:
+[account-recovery.md §9](./account-recovery.md#9-remaining-manual-configuration-owner).

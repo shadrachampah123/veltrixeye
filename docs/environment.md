@@ -286,3 +286,18 @@ variables `MONITORING_API_URL`, `WHATSAPP_TEMPLATE_NAME`,
 `NOTIFICATION_FROM`, `ADMIN_ALERT_EMAIL`, `WHATSAPP_TOKEN`,
 `WHATSAPP_PHONE_NUMBER_ID`, `ADMIN_ALERT_WHATSAPP`. Nothing of this is set by
 this change; the workflow reports which paths are disabled.
+
+## Account recovery and e-mail verification (Batch 2, migration 0042) — 2026-12-06 checkpoint
+
+No new secret and no changed production variable. The flows reuse
+`RESEND_API_KEY` + `NOTIFICATION_FROM` (same Resend adapter and verified
+sender as alert mail) and `PUBLIC_APPLICATION_ORIGIN` (the only source of the
+links in the e-mails; a non-HTTPS or malformed value falls back to
+`https://www.veltrixeye.com`). One test-only variable was added to the table
+above:
+
+| Variable | Shape | Default | Purpose |
+| --- | --- | --- | --- |
+| `RESEND_BASE_URL` | optional `http(s)://host[:port]` origin, **no path** | *(empty = `https://api.resend.com`)* | Points the Resend adapter at a local stub for `apps/api/test/account-recovery.test.ts`. **Production boot refuses any non-empty value other than the real endpoint** (`NODE_ENV=production`), so a stray variable can never redirect mail or the API key. Must stay unset on Render. |
+
+Details: [account-recovery.md](./account-recovery.md).

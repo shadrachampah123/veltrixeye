@@ -8,6 +8,8 @@ interface UserRow {
   password_hash: string;
   name: string;
   plan: UserPlan;
+  /** 0042: NULL until the address has been verified through the e-mail link. */
+  email_verified_at: Date | null;
   created_at: Date;
   updated_at: Date;
   deleted_at: Date | null;
@@ -103,10 +105,15 @@ export class UserService {
   }
 
   /**
-   * Replace a user's password hash and revoke EVERY active session in one
-   * transaction. Used by the password-change route: as two separate writes, a
-   * crash between them would leave other devices signed in after the password
-   * had changed. Throws (after ROLLBACK) if either write fails or the user does
+   * Replace a user's password hash, revoke EVERY active session and — Batch 2 —
+   * revoke every outstanding password-reset link, in ONE transaction.
+   *
+   * Used by the password-change route: as separate writes, a crash between
+   * them would leave other devices signed in after the password had changed.
+   * The reset links must die with the password they were issued for —
+   * otherwise a link requested before the change (e.g. sitting in a
+   * compromised inbox) would still let its holder take the account over
+   * afterwards. Throws (after ROLLBACK) if any write fails or the user does
    * not exist; the caller then mints the replacement session for the current
    * device.
    */
@@ -121,6 +128,11 @@ export class UserService {
       if (res.rowCount !== 1) throw Errors.notFound('User not found');
       await client.query(
         'UPDATE sessions SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL',
+        [id],
+      );
+      await client.query(
+        `UPDATE account_tokens SET revoked_at = now()
+          WHERE user_id = $1 AND purpose = 'password_reset' AND consumed_at IS NULL AND revoked_at IS NULL`,
         [id],
       );
       await client.query('COMMIT');
@@ -148,6 +160,8 @@ function toDto(row: UserRow): UserDto {
     email: row.email,
     name: row.name,
     plan: row.plan,
+    emailVerified: row.email_verified_at !== null,
+    emailVerifiedAt: row.email_verified_at ? row.email_verified_at.toISOString() : null,
     createdAt: row.created_at.toISOString(),
     updatedAt: row.updated_at.toISOString(),
   };

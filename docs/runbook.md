@@ -150,3 +150,33 @@ Any sandbox/live provisioning run must name an allowlisted database identity. Ad
 2. **Classify:** availability (DB down / Neon allowance) · deploy failure (handover timeout) · data (checksum mismatch, failed migration) · billing (webhook, FX approval) · security (suspected credential or allowlist issue).
 3. **Stabilise:** redeploy the last verified SHA (Render keeps previous deploys); do not edit migrations; do not change roles or plans mid-incident.
 4. **Record:** a new entry in `docs/milestones.md` with the evidence categories kept separate (implemented / tested / deployed / externally verified / blocked).
+
+## 10. Account recovery & e-mail verification (Batch 2)
+
+Read [account-recovery.md](./account-recovery.md) first. Owner-only steps,
+none of which this repository change performs:
+
+1. **Before deploy:** nothing to configure — `RESEND_API_KEY`,
+   `NOTIFICATION_FROM` and `PUBLIC_APPLICATION_ORIGIN` are already set on
+   Render. Confirm `RESEND_BASE_URL` is **not** set (production boot refuses a
+   custom value).
+2. **After deploy:** `/api/health/ready` must report 42/42 migrations
+   (`0042_account_email_verification.sql` applied; additive, no data rewrite).
+3. **Smoke test (team mailbox only):** `/forgot-password` → mail from the
+   verified sender → `/reset-password#token=…` (token in the URL fragment) →
+   new password works, other devices signed out. Registration → verification
+   mail → `/verify-email#token=…`
+   → Settings shows **Verified**. Opening the same link again shows
+   "Already verified".
+4. **If reset mail does not arrive:** Render log, grep `account-email`.
+   `unavailable` → e-mail adapter not registered; `failed category=permanent`
+   → Resend rejected (sender domain / recipient); `failed … retryable` after
+   the retry → transient, ask the user to request again after 60 s. Never
+   paste the token or the address into a ticket.
+5. **A user locked out with an unverified address** is not a thing: verification
+   is not an access gate. Reset their password through the normal flow.
+6. **Abuse:** per-IP and per-account limits are the first line; audit rows
+   `auth.password_reset_requested` with `metadata.link = throttled` show
+   accounts being hammered. There is no manual token invalidation endpoint —
+   a password change revokes reset links; a new verification request revokes
+   older verification links.
