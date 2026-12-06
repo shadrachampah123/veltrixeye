@@ -37,6 +37,19 @@ export { DomainError, Errors, isDomainError, isPostgresDateTimeError } from './e
 // Auth
 export { hashPassword, verifyPassword } from './auth/passwords.js';
 export { UserService, type CreateUserData } from './auth/users.js';
+export {
+  AccountTokenService,
+  generateAccountToken,
+  hashAccountToken,
+  PASSWORD_RESET_TTL_MS,
+  EMAIL_VERIFICATION_TTL_MS,
+  ACCOUNT_TOKEN_RESEND_COOLDOWN_MS,
+  ACCOUNT_TOKEN_MAX_PER_HOUR,
+  ACCOUNT_TOKEN_RETENTION_MS,
+  type AccountTokenPurpose,
+  type IssueResult,
+  type EmailVerificationStatus,
+} from './auth/account-tokens.js';
 export { SessionService, MAX_SESSIONS_LISTED, type SessionRecord, type NewSessionMeta } from './auth/sessions.js';
 export { AuditService, readAuditEvents, type AuditEntry } from './audit.js';
 
@@ -189,8 +202,20 @@ export {
   createResendEmailProvider,
   isResendConfigured,
   RESEND_PROVIDER_NAME,
+  RESEND_DEFAULT_BASE_URL,
   type ResendEmailConfig,
 } from './notifications/email-resend.js';
+export {
+  renderPasswordResetEmail,
+  renderEmailVerificationEmail,
+  resolveAppOrigin,
+  accountLinkUrl,
+  escapeHtml,
+  passwordResetTtlLabel,
+  PASSWORD_RESET_TEMPLATE,
+  EMAIL_VERIFICATION_TEMPLATE,
+  type AccountEmailContent,
+} from './notifications/account-emails.js';
 export {
   createSmtpEmailProvider,
   isSmtpConfigured,

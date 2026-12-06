@@ -10,6 +10,12 @@ export interface MessagePayload {
   template: string;
   subject: string;
   text: string;
+  /**
+   * Optional responsive HTML alternative (Batch 2 account e-mails). Adapters
+   * that cannot send HTML ignore it; the text body is always complete on its
+   * own. Never persisted for account links (see account-emails.ts).
+   */
+  html?: string;
   data: Record<string, unknown>;
   /** WhatsApp-specific rendering hint (template parameters or an explicit text message). */
   whatsapp?:

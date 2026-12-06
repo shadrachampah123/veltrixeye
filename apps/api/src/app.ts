@@ -39,6 +39,8 @@ import {
   MessageDispatcher,
   UserNotificationService,
   PhoneVerificationService,
+  // Batch 2 account recovery + e-mail verification
+  AccountTokenService,
   UserNotificationSettingsService,
   AdminAlertService,
   MonitoringService,
@@ -78,6 +80,8 @@ import { recordRetentionSweep } from './retention-liveness.js';
 import { consoleDeliveryLogger } from './delivery-worker.js';
 import type { PaystackFetchFn } from '@veltrixeye/provider-paystack';
 import { authRoutes } from './routes/auth.js';
+import { accountRecoveryRoutes } from './routes/account-recovery.js';
+import { AccountEmailSender } from './account-emails.js';
 import { userRoutes } from './routes/users.js';
 import { strategyRoutes } from './routes/strategies.js';
 import { marketDataRoutes } from './routes/market-data.js';
@@ -164,6 +168,10 @@ export interface AppContext {
   messageDispatcher: MessageDispatcher;
   /** 0041: phone verification + WhatsApp/marketing consent. */
   phoneVerification: PhoneVerificationService;
+  /** Batch 2: password-reset + e-mail verification tokens (hashed at rest, single-use). */
+  accountTokens: AccountTokenService;
+  /** Batch 2: sends account links through the registered e-mail adapter (no outbox). */
+  accountEmails: AccountEmailSender;
   /** 0041: per-user channel/category switches (essential categories locked). */
   notificationSettings: UserNotificationSettingsService;
   /** 0041: administrative alert state (dedupe/cooldown/escalation) — never user-facing. */
@@ -678,6 +686,12 @@ export function createAppContext(
     userNotifications,
     messageDispatcher,
     phoneVerification,
+    accountTokens: new AccountTokenService(pool),
+    accountEmails: new AccountEmailSender({
+      provider: emailProviderRegistered ?? null,
+      appOrigin: config.PUBLIC_APPLICATION_ORIGIN,
+      timeoutMs: config.notification.email.timeoutMs,
+    }),
     notificationSettings,
     adminAlerts,
     monitoring,
@@ -696,7 +710,13 @@ export function createAppContext(
  * Returns the number of rows removed.
  */
 export async function runStartupHousekeeping(ctx: AppContext): Promise<number> {
-  return ctx.sessions.deleteExpired();
+  const sessions = await ctx.sessions.deleteExpired();
+  // Batch 2: the same boot-only sweep bounds `account_tokens` (rows a week
+  // past expiry/consumption/revocation). Independent of the session sweep so
+  // a failure in one never hides the other's result; the token sweep is
+  // best-effort and must not block boot.
+  const tokens = await ctx.accountTokens.deleteExpired().catch(() => 0);
+  return sessions + tokens;
 }
 
 /**
@@ -871,6 +891,7 @@ export async function buildApp(
 
   await healthRoutes(app, ctx);
   await authRoutes(app, ctx, config);
+  await accountRecoveryRoutes(app, ctx, config);
   await userRoutes(app, ctx, config);
   await strategyRoutes(app, ctx, config);
   await marketDataRoutes(app, ctx, config);

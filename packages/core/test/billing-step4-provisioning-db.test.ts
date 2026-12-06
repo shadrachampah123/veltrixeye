@@ -512,8 +512,8 @@ describe('Step 4 — H. migration compatibility', () => {
     const files = readdirSync(MIGRATIONS_DIR)
       .filter((file) => file.endsWith('.sql'))
       .sort();
-    assert.equal(files.length, 41, 'no migration was added or removed by Step 4; later additions remain additive through 0041');
-    assert.equal(files.at(-1), '0041_user_notifications.sql', '0041 is the newest migration (central notifications and monitoring)');
+    assert.equal(files.length, 42, 'no migration was added or removed by Step 4; later additions remain additive through 0042');
+    assert.equal(files.at(-1), '0042_account_email_verification.sql', '0042 is the newest migration (account recovery + e-mail verification)');
     for (const [file, sha] of Object.entries(EXPECTED)) {
       const digest = createHash('sha256').update(readFileSync(path.join(MIGRATIONS_DIR, file), 'utf8')).digest('hex');
       assert.equal(digest, sha, `${file} is byte-identical to its pinned bytes`);

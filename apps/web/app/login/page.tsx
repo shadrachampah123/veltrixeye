@@ -72,6 +72,11 @@ export default function LoginPage() {
               required
             />
           </Field>
+          <div className="text-right">
+            <Link href="/forgot-password" className="text-xs text-signal-400 hover:underline">
+              Forgot password?
+            </Link>
+          </div>
           <Button type="submit" disabled={busy} className="w-full">
             {busy ? 'Signing in…' : 'Sign in'}
           </Button>

@@ -16,6 +16,7 @@
 // Logs: .test/e2e-journey/api.log (full server output).
 
 import { spawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { mkdirSync, rmSync, createWriteStream, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -282,6 +283,61 @@ async function journey(ctx) {
 
   const badPatch = await api('PATCH', '/api/users/me', { jar: jarA, body: { name: '' } });
   check('users: PATCH /api/users/me with empty name → 400', badPatch.status === 400, `HTTP ${badPatch.status}`);
+
+  // --- 4b. Account recovery + e-mail verification (Batch 2) -----------------
+  // No mail provider is configured in this journey (PROVIDERS_DISABLED), so
+  // these checks pin the HTTP contract and the anti-enumeration guarantee; the
+  // real adapter path (local Resend stub, retries, honest failures) is covered
+  // by apps/api/test/account-recovery.test.ts.
+  const ghost = await api('POST', '/api/auth/forgot-password', { body: { email: 'nobody@e2e.example' }, headers: { 'x-forwarded-for': ip(30) } });
+  check('recovery: forgot-password for an unknown address → 200 generic', ghost.status === 200 && ghost.json?.ok === true && /If an account exists/.test(ghost.json?.message ?? ''), `HTTP ${ghost.status}`);
+
+  const known = await api('POST', '/api/auth/forgot-password', { body: { email: 'alice@e2e.example' }, headers: { 'x-forwarded-for': ip(31) } });
+  check('recovery: forgot-password for a known address → byte-identical generic body (no enumeration)', known.status === 200 && known.text === ghost.text, `HTTP ${known.status} identical=${known.text === ghost.text}`);
+
+  const throttled = await api('POST', '/api/auth/forgot-password', { body: { email: 'alice@e2e.example' }, headers: { 'x-forwarded-for': ip(32) } });
+  check('recovery: a second request inside the per-account cooldown → same generic body', throttled.status === 200 && throttled.text === ghost.text, `HTTP ${throttled.status}`);
+
+  const badReset = await api('POST', '/api/auth/reset-password', { body: { token: 'nope', password: PASSWORD }, headers: { 'x-forwarded-for': ip(33) } });
+  check('recovery: reset-password with a malformed token → 400 invalid_input', badReset.status === 400 && badReset.json?.error?.code === 'invalid_input', `HTTP ${badReset.status}`);
+
+  const unknownToken = randomBytes(32).toString('base64url');
+  const unknownReset = await api('POST', '/api/auth/reset-password', { body: { token: unknownToken, password: PASSWORD }, headers: { 'x-forwarded-for': ip(33) } });
+  check('recovery: reset-password with an unknown token → 400 generic, password unchanged', unknownReset.status === 400 && unknownReset.json?.error?.message === 'Invalid or expired link', `HTTP ${unknownReset.status}`);
+  const stillOldPassword = await api('POST', '/api/auth/login', { body: { email: 'alice@e2e.example', password: PASSWORD }, headers: { 'x-forwarded-for': ip(34) } });
+  check('recovery: the original password still signs in after refused reset attempts', stillOldPassword.status === 200, `HTTP ${stillOldPassword.status}`);
+
+  const weakReset = await api('POST', '/api/auth/reset-password', { body: { token: unknownToken, password: 'short1' }, headers: { 'x-forwarded-for': ip(33) } });
+  check('recovery: reset-password rejects a weak password under the existing policy → 400 with field error', weakReset.status === 400 && Boolean(weakReset.json?.error?.fields?.password), `HTTP ${weakReset.status}`);
+
+  const unknownVerify = await api('POST', '/api/auth/verify-email', { body: { token: unknownToken }, headers: { 'x-forwarded-for': ip(35) } });
+  check('verification: verify-email with an unknown token → 400 generic', unknownVerify.status === 400 && /invalid, has expired or has already been used/.test(unknownVerify.json?.error?.message ?? ''), `HTTP ${unknownVerify.status}`);
+
+  const anonStatus = await api('GET', '/api/auth/email-verification', { headers: { 'x-forwarded-for': ip(35) } });
+  check('verification: GET /api/auth/email-verification without a session → 401', anonStatus.status === 401, `HTTP ${anonStatus.status}`);
+
+  const status = await api('GET', '/api/auth/email-verification', { jar: jarA, headers: { 'x-forwarded-for': ip(35) } });
+  check(
+    'verification: owner status → unverified, link pending, provider honestly reported unconfigured',
+    status.status === 200 && status.json?.verified === false && status.json?.pending === true && status.json?.emailConfigured === false && !JSON.stringify(status.json).includes(unknownToken),
+    `HTTP ${status.status} verified=${status.json?.verified} pending=${status.json?.pending} emailConfigured=${status.json?.emailConfigured}`,
+  );
+
+  const anonResend = await api('POST', '/api/auth/verify-email/resend', { headers: { 'x-forwarded-for': ip(35) } });
+  check('verification: resend without a session → 401', anonResend.status === 401, `HTTP ${anonResend.status}`);
+
+  // No e-mail adapter is configured in this journey, so the honest answer is
+  // 503 — never a claimed "sent". (The cooldown 429 + retryAfterMs path is
+  // covered by apps/api/test/account-recovery.test.ts with a stub provider.)
+  const resend = await api('POST', '/api/auth/verify-email/resend', { jar: jarA, headers: { 'x-forwarded-for': ip(36) } });
+  check(
+    'verification: resend with no e-mail adapter configured → 503 provider_unavailable (honest, nothing claimed sent)',
+    resend.status === 503 && resend.json?.error?.code === 'provider_unavailable' && !JSON.stringify(resend.json).match(/sent/i),
+    `HTTP ${resend.status} code=${resend.json?.error?.code}`,
+  );
+
+  const meUnverified = await api('GET', '/api/users/me', { jar: jarA });
+  check('verification: an unverified existing user keeps full access (/me → 200, emailVerified=false)', meUnverified.status === 200 && meUnverified.json?.user?.emailVerified === false, `HTTP ${meUnverified.status}`);
 
   // --- 5. Strategy lifecycle ----------------------------------------------
   const VERSION_CONFIG = {

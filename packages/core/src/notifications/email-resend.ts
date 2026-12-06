@@ -7,9 +7,16 @@ import type { NotificationProvider, NotificationSendRequest, NotificationSendRes
 export interface ResendEmailConfig {
   apiKey: string;
   from: string;
+  /**
+   * API base URL. Empty = the real Resend endpoint. Only the end-to-end
+   * harness points this at a local stub (`RESEND_BASE_URL`); production
+   * boot refuses a non-default value (see config.ts).
+   */
+  baseUrl?: string;
 }
 
 export const RESEND_PROVIDER_NAME = 'resend';
+export const RESEND_DEFAULT_BASE_URL = 'https://api.resend.com';
 
 export function isResendConfigured(config: ResendEmailConfig): boolean {
   return config.apiKey.trim() !== '' && config.from.trim() !== '';
@@ -44,8 +51,12 @@ export function createResendEmailProvider(
 
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), request.timeoutMs);
+      // HTML alternative when the renderer produced one (account e-mails);
+      // the text body is always sent so nothing depends on HTML rendering.
+      const html = 'html' in request.payload && typeof request.payload.html === 'string' ? request.payload.html : undefined;
+      const baseUrl = (config.baseUrl ?? '').trim().replace(/\/+$/, '') || RESEND_DEFAULT_BASE_URL;
       try {
-        const response = await fetchImpl('https://api.resend.com/emails', {
+        const response = await fetchImpl(`${baseUrl}/emails`, {
           method: 'POST',
           headers: {
             Authorization: `Bearer ${config.apiKey}`,
@@ -57,6 +68,7 @@ export function createResendEmailProvider(
             to: [request.recipient],
             subject: request.payload.subject,
             text: request.payload.text,
+            ...(html ? { html } : {}),
             headers: {
               'X-VeltrixEye-Job-Id': request.jobId,
               'X-VeltrixEye-Template': request.template,

@@ -8,6 +8,8 @@ interface UserRow {
   password_hash: string;
   name: string;
   plan: UserPlan;
+  /** 0042: NULL until the address has been verified through the e-mail link. */
+  email_verified_at: Date | null;
   created_at: Date;
   updated_at: Date;
   deleted_at: Date | null;
@@ -148,6 +150,8 @@ function toDto(row: UserRow): UserDto {
     email: row.email,
     name: row.name,
     plan: row.plan,
+    emailVerified: row.email_verified_at !== null,
+    emailVerifiedAt: row.email_verified_at ? row.email_verified_at.toISOString() : null,
     createdAt: row.created_at.toISOString(),
     updatedAt: row.updated_at.toISOString(),
   };

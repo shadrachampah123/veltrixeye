@@ -170,6 +170,12 @@ const baseEnvSchema = z.object({
   SMTP_HOST: z.string().max(255).default(''),
   /** Resend API key. Preferred over SMTP for hosted deployments. */
   RESEND_API_KEY: z.string().max(512).default(''),
+  /**
+   * Resend API base URL. Empty = the real endpoint. Only the local end-to-end
+   * harness points this at a stub; production boot refuses any other value so
+   * a stray variable can never redirect mail (and the key) elsewhere.
+   */
+  RESEND_BASE_URL: z.string().trim().max(255).default(''),
   /** SMTP port (587 = submission + STARTTLS, 465 = implicit TLS). */
   SMTP_PORT: intEnv(1, 65535, 587),
   /** 'auto' = implicit TLS on port 465 only; STARTTLS is required otherwise. */
@@ -489,11 +495,27 @@ const envSchema = baseEnvSchema.superRefine((values, ctx) => {
         'must be a live key ("sk_live_") when PAYSTACK_MODE is "live" — a sandbox test key is refused in live mode',
     });
   }
+  // Batch 2: a non-default Resend base URL exists only for the local stub.
+  // Production refuses it, so mail (and the API key) can never be redirected.
+  if (values.RESEND_BASE_URL !== '' && !/^https?:\/\/[^\s/]+$/.test(values.RESEND_BASE_URL)) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['RESEND_BASE_URL'],
+      message: 'must be an http(s) origin without a path (e.g. http://127.0.0.1:4102)',
+    });
+  }
+  if (values.NODE_ENV === 'production' && values.RESEND_BASE_URL !== '' && values.RESEND_BASE_URL !== 'https://api.resend.com') {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['RESEND_BASE_URL'],
+      message: 'must be empty in production — a custom Resend base URL is only for local test stubs',
+    });
+  }
 });
 
 /** Email-channel configuration passed to the SMTP provider adapters. */
 export type NotificationEmailConfig = SmtpEmailConfigShape & { timeoutMs: number };
-export interface NotificationResendConfig { apiKey: string; from: string; }
+export interface NotificationResendConfig { apiKey: string; from: string; baseUrl?: string; }
 
 export interface NotificationPushConfig {
   publicKey: string;
@@ -728,6 +750,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       resend: {
         apiKey: values.RESEND_API_KEY,
         from: values.NOTIFICATION_FROM,
+        baseUrl: values.RESEND_BASE_URL,
       },
       push: {
         publicKey: values.VAPID_PUBLIC_KEY,

@@ -12,6 +12,7 @@ import { DashboardStats, DashboardRecentSetups, DashboardWorkflowIntro, Dashboar
 import { StrategyCardGrid } from '@/components/strategy-card';
 import { WatchlistPanel } from '@/components/watchlist';
 import { SubscriptionPanel } from '@/components/subscription-panel';
+import { EmailVerificationBanner } from '@/components/account-recovery';
 
 function DashboardContent() {
   const { user } = useAuth();
@@ -93,6 +94,8 @@ function DashboardContent() {
           </>
         }
       />
+
+      <EmailVerificationBanner verified={Boolean(user?.emailVerified)} />
 
       {/* M8.7 Safety banner — preserved */}
       <div className="mb-6 rounded-lg border border-signal-500/30 bg-signal-500/10 px-4 py-3 text-sm text-signal-400">

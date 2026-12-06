@@ -8,6 +8,13 @@ import type {
   LoginInput,
   ChangePasswordInput,
   UpdateProfileInput,
+  ForgotPasswordInput,
+  ResetPasswordInput,
+  VerifyEmailInput,
+  ForgotPasswordResponse,
+  ResetPasswordResponse,
+  VerifyEmailResponse,
+  EmailVerificationResendResponse,
   StrategyCreateInput,
   StrategyUpdateInput,
   StrategyVersionCreateInput,
@@ -306,6 +313,21 @@ export const api = {
   register: (input: RegisterInput) => request<{ user: UserDto }>('/auth/register', { method: 'POST', body: JSON.stringify(input) }),
   login: (input: LoginInput) => request<{ user: UserDto }>('/auth/login', { method: 'POST', body: JSON.stringify(input) }),
   logout: () => request<{ ok: boolean }>('/auth/logout', { method: 'POST' }),
+  // Batch 2 — account recovery + e-mail verification. The reset/verify calls
+  // post the token from the e-mail link verbatim; the token is never stored
+  // client-side (no localStorage, no cookie) and never logged.
+  forgotPassword: (input: ForgotPasswordInput) =>
+    request<ForgotPasswordResponse>('/auth/forgot-password', { method: 'POST', body: JSON.stringify(input) }),
+  resetPassword: (input: ResetPasswordInput) =>
+    request<ResetPasswordResponse>('/auth/reset-password', { method: 'POST', body: JSON.stringify(input) }),
+  verifyEmail: (input: VerifyEmailInput) =>
+    request<VerifyEmailResponse>('/auth/verify-email', { method: 'POST', body: JSON.stringify(input) }),
+  emailVerificationStatus: () =>
+    request<{ verified: boolean; verifiedAt: string | null; pending: boolean; expiresAt: string | null; resendAfterMs: number; emailConfigured: boolean }>(
+      '/auth/email-verification',
+    ),
+  resendEmailVerification: () =>
+    request<EmailVerificationResendResponse>('/auth/verify-email/resend', { method: 'POST' }),
   me: () => request<{ user: UserDto; sessions: SessionDto[] }>('/users/me'),
   getBillingState: () => request<BillingStateDto>('/billing/me'),
 

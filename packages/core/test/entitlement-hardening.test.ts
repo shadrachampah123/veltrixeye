@@ -784,9 +784,9 @@ describe('static boundaries — the plan matrix stays provider-agnostic', () => 
 
   it('adds 0034–0041 additively, leaving 0001–0033 untouched', () => {
     const files = readdirSync(MIGRATIONS_DIR).sort();
-    assert.equal(files.length, 41, `unexpected migration set: ${files.join(', ')}`);
+    assert.equal(files.length, 42, `unexpected migration set: ${files.join(', ')}`);
     assert.equal(files[0], '0001_identity_and_audit.sql');
-    assert.equal(files[files.length - 1], '0041_user_notifications.sql');
+    assert.equal(files[files.length - 1], '0042_account_email_verification.sql');
   });
 
   it('leaves the checkout INSERT shape and the pricing lock untouched', () => {
