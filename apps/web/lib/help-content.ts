@@ -77,7 +77,7 @@ export const HELP_ARTICLES: readonly HelpArticle[] = [
       { type: 'steps', items: [
         'Open the registration page from the landing page or the sign-in page (“Create one”).',
         'Enter your e-mail address, a password and optionally your name. The password must be 8–128 characters and contain at least one letter and one digit.',
-        'Submit the form. You are signed in immediately and land on the dashboard.',
+        'Submit the form. You are signed in immediately and land on the dashboard — or back on the page you were trying to open (for example Settings after “Subscribe in Settings”) when a sign-in link remembered it.',
       ] },
       { type: 'p', text: 'After registration VeltrixEye mails you a link to verify your e-mail address. Verification is a trust signal, not an access gate: your account works fully before you verify, and nothing is locked if the e-mail is late. If the message does not arrive, check your spam folder first, then use “Resend” on the Settings page (see Verify your e-mail).' },
       { type: 'note', tone: 'info', text: 'Registration is rate limited per network address to slow down automated sign-ups. If you are refused, wait a few minutes and try again.' },

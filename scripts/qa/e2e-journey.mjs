@@ -822,6 +822,14 @@ async function webSmoke(ctx) {
     check('web: security headers on /login (nosniff, X-Frame-Options DENY)', /nosniff/i.test(login.headers.get('x-content-type-options') ?? '') && /deny/i.test(login.headers.get('x-frame-options') ?? ''), `${login.headers.get('x-content-type-options')} / ${login.headers.get('x-frame-options')}`);
     const register = await page('/register');
     check('web: GET /register → 200 HTML', register.status === 200 && /<html/i.test(register.html), `HTTP ${register.status}`);
+    // Stage A / PR 1 — a remembered destination must not break either auth page, and the
+    // pages keep their cross-links (the client-side redirect itself needs a browser).
+    const loginNext = await page('/login?next=%2Fsettings');
+    check('web: GET /login?next=/settings → 200 HTML with the "Create one" link', loginNext.status === 200 && /<html/i.test(loginNext.html) && /Create one/.test(loginNext.html), `HTTP ${loginNext.status}`);
+    const registerNext = await page('/register?next=%2Fsettings');
+    check('web: GET /register?next=/settings → 200 HTML with the sign-up form', registerNext.status === 200 && /<html/i.test(registerNext.html) && /Create account/.test(registerNext.html), `HTTP ${registerNext.status}`);
+    const registerHostile = await page('/register?next=https%3A%2F%2Fevil.example%2F');
+    check('web: GET /register with a foreign next → 200 HTML (the page never echoes a foreign URL as a link)', registerHostile.status === 200 && /<html/i.test(registerHostile.html) && !/href="https?:\/\/evil\.example/.test(registerHostile.html), `HTTP ${registerHostile.status}`);
     for (const legal of ['/legal/terms', '/legal/privacy', '/legal/cookies', '/legal/risk']) {
       const r = await page(legal);
       check(`web: GET ${legal} → 200 HTML (public legal page)`, r.status === 200 && /<html/i.test(r.html), `HTTP ${r.status}`);

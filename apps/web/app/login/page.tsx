@@ -7,12 +7,12 @@ import { api, ApiError } from '@/lib/api';
 import { Alert, Button, Field, Input } from '@/components/ui';
 import { LegalFooter } from '@/components/legal';
 import { BRAND } from '@/lib/brand';
-import { useAuth, safeNextPath, nextParamFromLocation } from '@/components/auth-context';
+import { useAuth, authDestination, authLinkHref } from '@/components/auth-context';
 
 /** Where to go after signing in: the remembered `?next=` page, else the dashboard. */
 function destination(): string {
   if (typeof window === 'undefined') return '/dashboard';
-  return safeNextPath(nextParamFromLocation(window.location.search));
+  return authDestination(window.location.search);
 }
 
 export default function LoginPage() {
@@ -22,9 +22,14 @@ export default function LoginPage() {
   const [password, setPassword] = React.useState('');
   const [error, setError] = React.useState<string | null>(null);
   const [busy, setBusy] = React.useState(false);
+  // The current query string, read AFTER mount so the server HTML and the first
+  // client render are identical (no hydration mismatch); the "Create one" link
+  // then carries a safe `next` over to sign-up.
+  const [search, setSearch] = React.useState('');
 
   React.useEffect(() => {
-    // Already signed in? Go to the dashboard.
+    setSearch(window.location.search);
+    // Already signed in? Go to the remembered page, else the dashboard.
     api
       .me()
       .then(() => router.replace(destination()))
@@ -88,7 +93,7 @@ export default function LoginPage() {
           </Button>
           <p className="text-center text-xs text-ink-400">
             No account?{' '}
-            <Link href="/register" className="text-signal-400 hover:underline">
+            <Link href={authLinkHref('/register', search)} className="text-signal-400 hover:underline">
               Create one
             </Link>
           </p>
