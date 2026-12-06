@@ -30,6 +30,37 @@ export function nextParamFromLocation(search: string): string | null {
 const LOGIN_PATH = '/login';
 
 /**
+ * Where to go after signing in OR signing up: the remembered `?next=` page of
+ * the current URL, else the dashboard. Only a same-site absolute path is ever
+ * returned (`safeNextPath` decides), so a crafted `?next=` can never send the
+ * browser to another origin — on either the sign-in or the sign-up path.
+ */
+export function authDestination(search: string): string {
+  return safeNextPath(nextParamFromLocation(search));
+}
+
+/**
+ * The `next` value of the current URL when it is safe to carry forward to the
+ * other auth page, else `null`. A value is forwardable only when it is present
+ * exactly once and survives `safeNextPath` unchanged (so `/login`, `/register`,
+ * protocol-relative and absolute URLs are dropped rather than forwarded).
+ */
+function forwardableNext(search: string): string | null {
+  const next = nextParamFromLocation(search);
+  return next !== null && safeNextPath(next) === next ? next : null;
+}
+
+/**
+ * Link between the sign-in and sign-up pages that keeps a safe `next`:
+ * `/register?next=%2Fsettings` from the sign-in page, `/login?next=%2Fsettings`
+ * from the sign-up page, or the bare path when there is nothing safe to carry.
+ */
+export function authLinkHref(path: typeof LOGIN_PATH | '/register', search: string): string {
+  const next = forwardableNext(search);
+  return next === null ? path : `${path}?next=${encodeURIComponent(next)}`;
+}
+
+/**
  * The sign-in URL a signed-out visitor is sent to, remembering `pathname` so
  * sign-in can bring them back (`/settings` → `/login?next=%2Fsettings`). The
  * home page and the sign-in page itself are never remembered. Pure: the

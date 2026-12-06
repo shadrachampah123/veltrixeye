@@ -285,7 +285,10 @@ test('a signed-out visitor to /settings is sent to /login?next=/settings and ret
   // the login page uses the same two functions.
   const guard = code('../components/auth-context.tsx');
   assert.match(guard, /router\.replace\(loginRedirectPath\(pathname\)\)/);
-  assert.match(code('../app/login/page.tsx'), /safeNextPath\(nextParamFromLocation\(window\.location\.search\)\)/);
+  // (Stage A / PR 1: the login page now calls the shared `authDestination`, which is
+  // exactly `safeNextPath(nextParamFromLocation(search))` — pinned in auth-redirect.test.ts.)
+  assert.match(code('../app/login/page.tsx'), /authDestination\(window\.location\.search\)/);
+  assert.match(guard, /export function authDestination\(search: string\): string \{\s*return safeNextPath\(nextParamFromLocation\(search\)\);\s*\}/);
   assert.match(code('../app/settings/page.tsx'), /<RequireAuth>\s*<SettingsContent \/>/, 'Settings is wrapped by RequireAuth');
   // Hostile values still fall back to the dashboard.
   assert.equal(safeNextPath('//evil.example/settings'), '/dashboard');
