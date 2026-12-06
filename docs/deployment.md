@@ -881,3 +881,26 @@ secret, no Render/Neon/Vercel setting changed. Web adds three anonymous routes
 (`/forgot-password`, `/reset-password`, `/verify-email`) — all static/client
 pages, nothing to configure on Vercel. Owner checklist and smoke test:
 [account-recovery.md §9](./account-recovery.md#9-remaining-manual-configuration-owner).
+
+## Resilient web API client — 2026-12-06 checkpoint (Batch 3, PR B3-1)
+
+Web-only change; no env var, secret, Render/Neon/Vercel setting or migration.
+It changes what a browser does while the free API instance is asleep or waking
+(the `Web app returns 500 on /api/*` row in Troubleshooting above):
+
+- Every request is bounded by a 30 s per-attempt timeout (`AbortController`).
+- A network failure, a timeout, or a proxy-generated 500/502/503/504 **without**
+  the API's JSON error body is reported as `ApiError{ code: 'unavailable',
+  unavailable: true }` and shown as "The service is waking up or temporarily
+  unreachable …" — never as a form or permission problem. An API-authored error
+  (it always carries `error.code`) surfaces verbatim and is not retried.
+- Safe reads (`GET` only) are retried at most twice (1.5 s, then 4 s) on such a
+  failure, so one sleeping wake-up can cost up to three `GET`s per read. Body-
+  bearing calls (`POST`/`PATCH`/`DELETE`) are never retried: a lost answer must
+  not become a duplicate mutation.
+- Any `401` from a session-bearing call (not `/auth/login`, `/auth/register`)
+  clears the cached user at once and `RequireAuth` returns the visitor to
+  `/login?next=<same-origin path>`; sign-in honours that `next` only when it is
+  a same-site absolute path (otherwise `/dashboard`).
+
+Evidence: `apps/web/test/api-resilience.test.ts`.

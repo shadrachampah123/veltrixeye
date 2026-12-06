@@ -18,7 +18,12 @@ export type ApiErrorKind =
   | 'rate_limited'
   | 'conflict'
   | 'invalid_input'
+  | 'unavailable'
   | 'server';
+
+/** Copy for infrastructure failures (network, timeout, proxy 5xx): never the user's fault, worth retrying. */
+export const SERVICE_UNAVAILABLE_MESSAGE =
+  'The service is waking up or temporarily unreachable. Please try again in a moment.';
 
 export function classifyApiError(err: unknown): ApiErrorKind {
   if (!(err instanceof ApiError)) return 'server';
@@ -27,6 +32,7 @@ export function classifyApiError(err: unknown): ApiErrorKind {
   if (err.status === 429 || err.code === 'rate_limited') return 'rate_limited';
   if (err.status === 409) return 'conflict';
   if (err.status === 400 || err.code === 'invalid_input') return 'invalid_input';
+  if (err.unavailable || err.code === 'unavailable') return 'unavailable';
   return 'server';
 }
 
@@ -54,6 +60,8 @@ export function describeApiError(err: unknown, fallback = 'Something went wrong.
     case 'conflict':
     case 'invalid_input':
       return err instanceof ApiError && err.message ? err.message : fallback;
+    case 'unavailable':
+      return SERVICE_UNAVAILABLE_MESSAGE;
     case 'server':
     default:
       return fallback;
