@@ -7,6 +7,7 @@ import type { AppConfig } from './config.js';
 import { isProduction } from './config.js';
 import { errorHandler } from './errors.js';
 import { configuredSecrets } from './safe-error-log.js';
+import { createClientIdentityResolver } from './client-identity.js';
 import {
   redactSecrets,
   UserService,
@@ -833,8 +834,9 @@ export async function buildApp(
      * Trade-off (documented in trust-proxy.ts and docs/deployment.md): traffic
      * proxied by the Vercel web app resolves to Vercel's egress address,
      * because Vercel publishes no egress range to pin. Coarser buckets, never
-     * a client-chosen key; add Vercel Static IPs to TRUSTED_PROXY_CIDRS to
-     * attribute that path per browser.
+     * a client-chosen key. That path is attributed per browser WITHOUT a
+     * pinned range by the signed client-identity header verified below
+     * (client-identity.ts); TRUSTED_PROXY_CIDRS stays untouched.
      */
     trustProxy: config.trustedProxies,
     bodyLimit: 256 * 1024, // 256 KB — strategy configs are small; reject fat payloads
@@ -869,20 +871,38 @@ export async function buildApp(
       : false,
   });
 
-  // Global API rate limit (per IP); credential endpoints get stricter
+  // Global API rate limit (per client); credential endpoints get stricter
   // per-route overrides (see routes/auth.ts via route config).
   // Note: the plugin THROWS the builder's result, so we return an Error
   // tagged with statusCode 429 and let the central error handler send it.
-  // `req.ip` is only a safe key because `trustProxy` above is pinned to the
-  // real infrastructure hops: it is the first address in the
-  // X-Forwarded-For chain that is NOT Cloudflare/Render-internal, so a caller
-  // cannot pick it by setting the header (regression tests in
-  // apps/api/test/api.test.ts → "rate limits cannot be bypassed …").
+  //
+  // The key is the VERIFIED client identity (apps/api/src/client-identity.ts):
+  // a valid `X-VeltrixEye-Client` token — HMAC-signed by the web app, which is
+  // the only holder of the secret and sees the browser address in Vercel's
+  // overwritten headers — contributes the signed address, so browser traffic
+  // proxied by Vercel gets one bucket per browser instead of one for the
+  // whole site. Every other request (direct API traffic, health checks,
+  // webhooks, internal calls, a forged or expired token) keys on `req.ip`,
+  // which is only a safe key because `trustProxy` above is pinned to the real
+  // infrastructure hops: the first address in the X-Forwarded-For chain that
+  // is NOT Cloudflare/Render-internal, so a caller cannot pick it by setting
+  // the header (regression tests in apps/api/test/api.test.ts → "rate limits
+  // cannot be bypassed …" and apps/api/test/client-identity.test.ts).
+  const clientIdentity = createClientIdentityResolver({
+    secrets: [config.CLIENT_IP_SIGNING_SECRET, config.CLIENT_IP_SIGNING_SECRET_PREVIOUS],
+    warn: (message) => app.log.warn(message),
+  });
+  const signedForwardingEnabled = config.CLIENT_IP_SIGNING_SECRET !== '' || config.CLIENT_IP_SIGNING_SECRET_PREVIOUS !== '';
+  app.log.info(
+    signedForwardingEnabled
+      ? '[client-identity] signed client-IP forwarding: enabled — rate limits key on the verified address when a valid token is present'
+      : '[client-identity] signed client-IP forwarding: disabled (CLIENT_IP_SIGNING_SECRET unset) — web-proxied traffic shares the egress bucket',
+  );
   await app.register(rateLimit, {
     global: true,
     max: 300,
     timeWindow: '1 minute',
-    keyGenerator: (req) => req.ip,
+    keyGenerator: (req) => clientIdentity.rateLimitKey(req),
     errorResponseBuilder: (_req, context) => {
       const err = new Error(
         `Rate limit exceeded. Try again in ${Math.ceil((context.ttl ?? 0) / 1000)}s.`,

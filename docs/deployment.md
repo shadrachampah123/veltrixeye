@@ -446,6 +446,7 @@ disagree. The failing `schema` block is included in the response.
 | `SESSION_TTL_DAYS` | no (default 30) | 1–90 |
 | `LOG_LEVEL` | no (default `info`) | `info` in production |
 | `TRUSTED_PROXY_CIDRS` | no (default = Cloudflare ranges + Render-internal) | Proxies allowed to speak for the client in `X-Forwarded-For` — this decides `req.ip`, the key for every rate limit. **Leave unset on Render**; the default is already the pinned production list. See [Scaling and rate limiting](#scaling-and-rate-limiting) |
+| `CLIENT_IP_SIGNING_SECRET` | no (empty = feature off) | Stage A PR 2. HMAC key the API uses to verify the signed client identity the web app attaches to `/api/*` rewrites, so browser traffic behind Vercel gets per-browser rate-limit buckets. Must equal the web project's `CLIENT_IP_SIGNING_SECRET`. Generate with `openssl rand -hex 32`; **owner-controlled activation** — rollout API first, then Vercel. See docs/environment.md → *Signed client-IP forwarding*. |
 | `RESEND_API_KEY` / `NOTIFICATION_FROM` | **preferred for email delivery** | Resend API key (`sync: false` in `render.yaml`) and verified sender. Uses HTTPS port 443 and works on Render Free. When both are set, Resend takes precedence over SMTP. |
 | `SMTP_HOST` / `SMTP_USER` / `SMTP_PASS` | optional SMTP fallback | Used only when `RESEND_API_KEY` is empty. SMTP credentials are server-side only (`sync: false`); Render Free blocks outbound SMTP ports, so use Resend there. |
 | `NOTIFICATION_WORKER_TOKEN` | for scheduled draining | Shared secret for `POST /api/internal/notifications/deliveries/*`. **Empty = those routes return 404.** Set it if an external scheduler (Render Cron Job) should drain the outbox while the instance is asleep |
@@ -509,10 +510,14 @@ Operational consequences:
   rate-limit buckets (regression tests:
   `apps/api/test/trust-proxy.test.ts` and the F1 blocks in
   `apps/api/test/api.test.ts`).
-- Requests proxied by the Vercel web app resolve to **Vercel's egress address**,
-  because Vercel publishes no egress range — those callers share one bucket
-  (coarser, never attacker-chosen). Buying **Vercel Static IPs** and adding them
-  to `TRUSTED_PROXY_CIDRS` restores per-browser attribution on that path.
+- Requests proxied by the Vercel web app resolve to **Vercel's egress address**
+  on the proxy-trust path alone, because Vercel publishes no egress range —
+  those callers share one bucket (coarser, never attacker-chosen). Per-browser
+  attribution on that path comes from the **signed client-identity header**
+  (Stage A PR 2, `apps/web/middleware.ts` + `apps/api/src/client-identity.ts`),
+  active once `CLIENT_IP_SIGNING_SECRET` is set to the same value on the API
+  (Render) and the web project (Vercel) — no `TRUSTED_PROXY_CIDRS` change and no
+  paid Static IPs needed. Rollout order: API first, then web.
 - A malformed list, an unknown name, or a `/0` ("trust everybody") **fails the
   boot** instead of widening trust silently.
 - If Cloudflare ever changes its published ranges, update
@@ -771,6 +776,8 @@ the in-process ticker and `POST /api/internal/scanner/run`.
 | Login succeeds but the session does not stick | cookie is `Secure` while the page is served over plain HTTP | always reach the app over HTTPS (the API sets `Secure` cookies in production by design) |
 | `429` on login/register | rate limits working as designed (10/min, 5/h per IP) | expected; wait or use another IP |
 | `429`s hit many unrelated users at once | every request resolving to the same hop — usually a stale Cloudflare range list, or an over-narrow `TRUSTED_PROXY_CIDRS` | re-fetch [Cloudflare's ranges](https://www.cloudflare.com/ips-v4) into `apps/api/src/trust-proxy.ts`, or fix the variable; the failure mode is deliberately coarse-but-safe |
+| `429`s hit many web-app users at once while direct API users are fine | web-proxied traffic sharing the Vercel-egress bucket: `CLIENT_IP_SIGNING_SECRET` not (or not identically) set on the API and the Vercel project | set the same generated secret on both (API first, then redeploy the web app); a `rejected (reason=bad_signature)` line in the API log means the two values differ, `expired`/`future` means clock skew — see docs/environment.md |
+| Boot fails with `CLIENT_IP_SIGNING_SECRET: …` | a configured secret shorter than 32 characters or containing whitespace | generate a proper key (`openssl rand -hex 32`) or unset the variable to leave the feature off |
 | Boot fails with `TRUSTED_PROXY_CIDRS: invalid trusted-proxy entries …` | malformed address/prefix, unknown name, `/0`, or empty value | correct the variable or delete it to take the pinned default (see `apps/api/src/trust-proxy.ts`) |
 
 ## Not part of M1

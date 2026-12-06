@@ -139,12 +139,16 @@ proxy list**. The list is therefore a security boundary:
   behaviour of the pinned list vs `true` vs a number) and the F1 blocks in
   `apps/api/test/api.test.ts` (rotating spoofed headers against the global,
   login and candles limits through a simulated Render chain).
-- **Known limitation**: traffic proxied by the Vercel web app resolves to
-  Vercel's egress address (Vercel publishes no egress range), so those callers
-  share one bucket — coarser, never attacker-chosen. Vercel Static IPs added to
-  `TRUSTED_PROXY_CIDRS` restore per-browser attribution. Details and the
-  operational checklist:
-  [environment.md](./environment.md#client-ip-attribution-trusted_proxy_cidrs).
+- **Vercel-proxied traffic** resolves to Vercel's egress address on this path
+  alone (Vercel publishes no egress range). Since Stage A PR 2 the web app's
+  middleware signs the browser address it sees at Vercel's edge
+  (`X-VeltrixEye-Client`, HMAC-SHA256 with `CLIENT_IP_SIGNING_SECRET`) and the
+  API keys the limiter on the verified address — see
+  [Signed client-IP forwarding](#signed-client-ip-forwarding-stage-a-pr-2--2026-12-06-checkpoint)
+  below. The CIDR walk is unchanged and remains the fallback for every request
+  without a valid token (direct traffic, health checks, webhooks, forged or
+  expired tokens). Details and the operational checklist:
+  [environment.md](./environment.md#signed-client-ip-forwarding-client_ip_signing_secret).
 
 ## Billing webhook receiver (Step 5.2)
 
@@ -454,10 +458,12 @@ safe today because no route reads a credential from the query string, which
   dedicated CSRF scheme is not needed for the current API shape but
   should be revisited if cross-site forms are ever added.
 - No request signing / API keys (single-client SaaS for now).
-- Requests proxied by the web app share one rate-limit bucket (Vercel's egress
-  address is not published, so that hop cannot be pinned yet) — see
-  [Client IP attribution](#client-ip-attribution-proxy-trust). Direct API
-  traffic is attributed per real client address.
+- Requests proxied by the web app share one rate-limit bucket **until
+  `CLIENT_IP_SIGNING_SECRET` is configured on both the API and the web
+  deployment** (Stage A PR 2 implemented the signed client-identity header; the
+  owner controls activation) — see
+  [Signed client-IP forwarding](#signed-client-ip-forwarding-stage-a-pr-2--2026-12-06-checkpoint).
+  Direct API traffic is attributed per real client address.
 - **Alert delivery is local-only in M6** (`stub` channel + ledger). Real
   email/webhook/push needs an outbox + worker and provider credentials, and is
   deliberately deferred — see [alerts.md](./alerts.md#10-future-channelprovider-architecture).
@@ -534,3 +540,53 @@ reset) is now implemented; the others are unchanged. Full description in
   origin — never from a request.
 - **No lock-out:** `users.email_verified_at` is nullable and verification is
   not an access gate; existing users keep full access.
+
+## Signed client-IP forwarding (Stage A PR 2) — 2026-12-06 checkpoint
+
+Closes audit item **P0-2**: every browser behind the Vercel `/api/*` rewrite
+shared one rate-limit bucket (5 registrations/hour and 10 logins/minute for the
+whole site), because the rewrite leaves from a Vercel egress address that
+cannot be pinned in `TRUSTED_PROXY_CIDRS` and the project does not buy Vercel
+Static IPs.
+
+**Mechanism.** `apps/web/middleware.ts` (Edge runtime, matcher `/api/:path*`)
+runs before the rewrite. It reads the client address only from headers Vercel's
+edge overwrites (`x-vercel-forwarded-for`, then `x-real-ip`; never the raw
+`x-forwarded-for`), deletes any `X-VeltrixEye-Client` header the browser sent,
+and sets its own token `v1.<iat>.<nonce>.<ip>.<HMAC-SHA256>` as a *request*
+header (HMAC key `CLIENT_IP_SIGNING_SECRET`, Web Crypto, server-side only). The
+API (`apps/api/src/client-identity.ts`) verifies format/version, `net.isIP`,
+age ≤ 60 s, future skew ≤ 30 s, the HMAC in constant time against the current
+and (optionally) previous secret, and a single-use nonce in a bounded in-memory
+replay cache. The single global `keyGenerator` of `@fastify/rate-limit` returns
+the verified address when all checks pass and `req.ip` otherwise, so every
+route-level limit inherits the behaviour. Nothing else about `req.ip`,
+`audit_events.ip` or `sessions.ip` changes in this PR.
+
+**Threat coverage** (tests in `apps/api/test/client-identity.test.ts`, 29
+cases: 16 pure-verifier, 3 configuration, 10 through the real limiter):
+
+| Threat | Result |
+|---|---|
+| Browser chooses its own bucket via `X-Forwarded-For` | unchanged: ignored by the pinned trust list (F1 regressions still green) |
+| Browser sends its own `X-VeltrixEye-Client` | deleted by the middleware before signing; sent directly to the API it fails verification and the request is keyed on `req.ip` |
+| Forged / tampered / wrong-key token | `bad_signature` ⇒ fallback key; the claimed address is never keyed (tests 2, 12) |
+| Captured token replayed | `replay` ⇒ fallback key (single use) |
+| Expired (older than 60 s) or future (more than 30 s ahead) token | `expired` / `future` ⇒ fallback key |
+| Malformed token or non-address in the token | `malformed` / `invalid_ip` ⇒ fallback key; never a 5xx |
+| Attacker impersonates a victim to exhaust the victim's login quota | not possible without the secret; every attempt lands on the attacker's own/egress bucket while the victim's stays fresh (test 12) |
+| Secret disclosure | secret never leaves server-side code (not `NEXT_PUBLIC_*`, pinned by a web test that walks the web tree); log lines carry only a reason code; boot fails on a weak configured value |
+
+**What it does not do.** It does not change the trust list, does not trust any
+unsigned header, does not affect direct API traffic, health checks, webhooks or
+internal calls (no token ⇒ `req.ip`), and does not touch billing, auth logic or
+the database. It is **off until the owner configures the secret on both
+deployments**; with the secret absent on either side behaviour is exactly the
+pre-PR behaviour (shared egress bucket, never attacker-chosen). Replay
+protection is per API process (one instance on Render Free).
+
+**Operation.** Generation (`openssl rand -hex 32`), API-first rollout,
+rollback, rotation via `CLIENT_IP_SIGNING_SECRET_PREVIOUS`, and the
+missing-secret behaviour are documented in
+[environment.md](./environment.md#signed-client-ip-forwarding-client_ip_signing_secret).
+No production configuration, secret or deployment was changed by the PR.
