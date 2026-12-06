@@ -38,6 +38,34 @@ const COOKIE = 've_session';
 const PASSWORD = 'E2e-Journey-Passw0rd-2026!';
 const PASSWORD2 = 'E2e-Journey-Passw0rd-2027!';
 
+/**
+ * Every external provider is disabled EXPLICITLY, not merely by absence: the
+ * API child inherits this process's environment (see `child()`), so a
+ * developer shell that exports a real Paystack / Resend / SMTP / WhatsApp /
+ * VAPID credential would otherwise hand it to the journey and the "no
+ * provider → fail closed" expectations below would be tested against a live
+ * provider. Empty strings are the config schema's own defaults — the
+ * provider is simply not registered — so the journey behaves identically in
+ * CI (where none of these exist) and on a developer machine (where some
+ * might). No real payment, e-mail, message or push can leave the journey.
+ */
+const PROVIDERS_DISABLED = Object.freeze({
+  PAYSTACK_SECRET_KEY: '',
+  PAYSTACK_MODE: 'test',
+  RESEND_API_KEY: '',
+  NOTIFICATION_FROM: '',
+  SMTP_HOST: '',
+  SMTP_USER: '',
+  SMTP_PASS: '',
+  WHATSAPP_TOKEN: '',
+  WHATSAPP_PHONE_NUMBER_ID: '',
+  WHATSAPP_APP_SECRET: '',
+  ADMIN_ALERT_EMAIL: '',
+  ADMIN_ALERT_WHATSAPP: '',
+  VAPID_PUBLIC_KEY: '',
+  VAPID_PRIVATE_KEY: '',
+});
+
 const results = [];
 let fatal = null;
 
@@ -794,6 +822,7 @@ async function main() {
   writeFileSync(API_LOG, '');
   const ctx = { db, dbUrl: db.dbUrl, ip: (n) => `203.0.113.${n}` };
   const server = child('api', process.execPath, [TSX_BIN, 'apps/api/src/server.ts'], {
+    ...PROVIDERS_DISABLED,
     NODE_ENV: 'development',
     DATABASE_URL: db.dbUrl,
     DATABASE_SSL_MODE: 'disable',

@@ -11,17 +11,26 @@
  *     nothing. A tiny authenticated-free GET every 10 minutes keeps it awake.
  *
  * Three cron triggers (UTC, Cloudflare Workers Free allows 5 per account):
- *   every 10 min  keep-alive GET on the API health endpoint, then dispatch the
- *                  Monitoring workflow (workflow_dispatch; the workflow's own
- *                  `concurrency: monitoring` makes a duplicate harmless).
+ *   every 10 min  keep-alive GET on the API health endpoint (bounded by
+ *                  KEEPALIVE_TIMEOUT_MS), then dispatch the Monitoring workflow
+ *                  (workflow_dispatch; the workflow's own `concurrency:
+ *                  monitoring` makes a duplicate harmless).
  *   0 2 * * *      dispatch the encrypted Neon backup workflow (its own
  *                  `concurrency: neon-r2-backup` serialises duplicates).
- *   0 4 * * *      dead-man's switch: unless a backup workflow run succeeded in
- *                  the last BACKUP_MAX_AGE_HOURS, ping DEAD_MANS_SWITCH_FAIL_URL
- *                  (optional; no-op when the secret is unset).
+ *   0 4 * * *      dead-man's switch: unless a backup workflow run CONCLUDED
+ *                  SUCCESS within the last BACKUP_MAX_AGE_HOURS (24), ping
+ *                  DEAD_MANS_SWITCH_FAIL_URL (optional; no-op when the secret
+ *                  is unset). The window is deliberately shorter than 26 h:
+ *                  measured back from 04:00, yesterday's on-time success
+ *                  (~02:01) is already ~26 h old, so with 26 h it would still
+ *                  count as "recent" and a single missed day would never be
+ *                  reported. With 24 h only a run that finished after 04:00
+ *                  UTC yesterday satisfies the check — i.e. today's.
  *   (The exact expressions — including the every-10-minutes one — are the
  *   CRON_* constants below and the `[triggers]` block in wrangler.toml; they
- *   must match character for character because Cloudflare routes by string.)
+ *   must match character for character because Cloudflare routes by string.
+ *   An expression with no handler is reported as a FAILED tick, never as a
+ *   silent success.)
  *
  * GitHub's own `schedule:` entries stay in place as a fallback: an extra run
  * is harmless for both workflows.
@@ -56,7 +65,12 @@ export function resolveConfig(env) {
     apiHealthUrl: String(env.API_HEALTH_URL ?? 'https://veltrixeye-api.onrender.com/api/health').trim(),
     monitoringWorkflow: String(env.MONITORING_WORKFLOW ?? 'monitoring.yml').trim(),
     backupWorkflow: String(env.BACKUP_WORKFLOW ?? 'neon-r2-backup.yml').trim(),
-    backupMaxAgeHours: Number.parseInt(String(env.BACKUP_MAX_AGE_HOURS ?? '26'), 10) || 26,
+    backupMaxAgeHours: Number.parseInt(String(env.BACKUP_MAX_AGE_HOURS ?? '24'), 10) || 24,
+    // Upper bound on the keep-alive GET. Generous enough to cover a Render
+    // cold start (~1 min) so the request that wakes the instance still counts
+    // as a success, short enough that a hung origin cannot delay the
+    // Monitoring dispatch that follows it in the same tick.
+    keepAliveTimeoutMs: Number.parseInt(String(env.KEEPALIVE_TIMEOUT_MS ?? '60000'), 10) || 60_000,
     githubToken: String(env.GITHUB_TOKEN ?? '').trim(),
     failUrl: String(env.DEAD_MANS_SWITCH_FAIL_URL ?? '').trim(),
   };
@@ -71,14 +85,21 @@ function githubHeaders(token) {
   };
 }
 
-/** Keep-alive: one GET on the public health endpoint (no credentials involved). */
+/** Keep-alive: one GET on the public health endpoint (no credentials involved), bounded by a timeout. */
 export async function keepAlive(cfg, fetchImpl) {
   const startedAt = Date.now();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), cfg.keepAliveTimeoutMs);
   try {
-    const response = await fetchImpl(cfg.apiHealthUrl, { method: 'GET', headers: { 'user-agent': UA } });
+    const response = await fetchImpl(cfg.apiHealthUrl, { method: 'GET', headers: { 'user-agent': UA }, signal: controller.signal });
     return { action: 'keepalive', ok: response.ok, status: response.status, detail: `${response.status} in ${Date.now() - startedAt} ms` };
   } catch (error) {
+    if (controller.signal.aborted) {
+      return { action: 'keepalive', ok: false, status: null, detail: `no answer within ${cfg.keepAliveTimeoutMs} ms (instance cold, deploying or unreachable)` };
+    }
     return { action: 'keepalive', ok: false, status: null, detail: `request failed: ${error?.message ?? 'unknown error'}` };
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -149,7 +170,10 @@ export async function runCron(cron, cfg, deps = {}) {
   } else if (cron === CRON_BACKUP_CHECK) {
     results.push(await checkBackup(cfg, fetchImpl, now));
   } else {
-    results.push({ action: 'cron', ok: true, detail: `no handler for "${cron}" (wrangler.toml and worker.mjs disagree)` });
+    // A configured expression with no handler means wrangler.toml and this
+    // file disagree. Report it as a failure so the Cron Event turns red
+    // instead of looking healthy while nothing runs.
+    results.push({ action: 'cron', ok: false, detail: `no handler for "${cron}": wrangler.toml [triggers].crons and the CRON_* constants in worker.mjs disagree; nothing was done` });
   }
   return { cron, results, ok: results.every((r) => r.ok) };
 }
