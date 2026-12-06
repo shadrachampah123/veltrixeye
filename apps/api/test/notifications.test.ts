@@ -61,6 +61,14 @@ const DB_NAME = 'veltrixeye_test_notifications';
 const WORKER_TOKEN = 'test-worker-token-value';
 /** A fake SMTP password: the string that must never appear in a response. */
 const SMTP_SECRET = 'smtp-secret-DO-NOT-LEAK';
+/**
+ * Ceiling for waiting on the app's tracked background work before a process-
+ * wide I/O window opens. One account mail is bounded by two provider attempts
+ * (`NOTIFICATION_PROVIDER_TIMEOUT_MS`, default 15 s each) plus the retry delay;
+ * a DNS failure against the fake SMTP host settles in well under a second, so
+ * this ceiling is only ever reached when something is genuinely stuck.
+ */
+const BACKGROUND_DRAIN_MS = 45_000;
 
 let stopDb: () => Promise<void>;
 let pool: pg.Pool;
@@ -421,8 +429,33 @@ describe('m7.3 alert → outbox hand-off', () => {
     assert.equal(adminCtx.notificationProviders.list()[0]?.channel, 'email');
   });
 
+  test('registration on an SMTP-configured app tracks its background verification mail, so an I/O window can wait for it', async () => {
+    // Batch 2 mails the verification link AFTER the register response, with one
+    // retry on a transient failure. With SMTP configured that is a real provider
+    // attempt (Nodemailer resolves `smtp.example.com` via `dns.lookup`). It is
+    // account traffic, not alert generation — but the zero-I/O test below wraps
+    // `dns.lookup` process-wide, so it relies on being able to wait for this
+    // work. Pin that invariant: the send is registered with `ctx.background`
+    // and settles within the drain budget.
+    const trackedBefore = adminCtx.background.total;
+    await registerUser(adminApp);
+    assert.ok(adminCtx.background.total > trackedBefore, 'the verification mail is tracked background work');
+    const drained = await adminCtx.background.waitForInFlight(BACKGROUND_DRAIN_MS);
+    assert.equal(drained.timedOut, false, `background account mail did not settle within ${BACKGROUND_DRAIN_MS} ms`);
+    assert.equal(drained.pending, 0, 'nothing is left in flight');
+  });
+
   test('zero external I/O during generation, even with the email provider configured', async () => {
     const flow = await fullWorkflow(adminApp);
+    // `fullWorkflow` registered the owner on the SMTP-configured app, which
+    // mails the verification link in the background (see the test above). The
+    // wrappers below observe the WHOLE process, so let that unrelated work
+    // settle first; otherwise its DNS lookups are misattributed to the replay
+    // request (post-merge CI run 47676592506). The assertion itself is
+    // unchanged: the generation request must make zero outbound calls.
+    const drained = await adminCtx.background.waitForInFlight(BACKGROUND_DRAIN_MS);
+    assert.equal(drained.timedOut, false, `background account mail did not settle within ${BACKGROUND_DRAIN_MS} ms`);
+    assert.equal(drained.pending, 0, 'nothing is left in flight before the I/O window opens');
     const calls: string[] = [];
     const restores: Array<() => void> = [];
     const wrap = (obj: any, name: string, label: string) => {
