@@ -108,7 +108,7 @@ export function SupportView() {
               </a>{' '}
               and include the details listed below so the issue can be understood and acted on without back-and-forth. There is no phone line or live chat.
             </p>
-            <p className="mt-3 text-sm leading-relaxed text-ink-400">
+            <p className="mt-3 text-sm leading-relaxed text-ink-300">
               Please write from the e-mail address your account uses whenever the request is about that account.
             </p>
             <div className="mt-6 flex flex-wrap gap-3">
@@ -155,7 +155,7 @@ export function SupportView() {
                 {category.title}
               </h3>
               <p className="mt-2 text-sm leading-relaxed text-ink-300">{category.intro}</p>
-              <h4 className="mt-5 text-xs font-semibold uppercase tracking-wider text-ink-400">Include</h4>
+              <h4 className="mt-5 text-xs font-semibold uppercase tracking-wider text-ink-300">Include</h4>
               <ul className="mt-2 space-y-2 text-sm leading-relaxed text-ink-200">
                 {category.include.map((item) => (
                   <li key={item} className="flex gap-2">
@@ -164,7 +164,7 @@ export function SupportView() {
                   </li>
                 ))}
               </ul>
-              <h4 className="mt-5 text-xs font-semibold uppercase tracking-wider text-ink-400">Try first</h4>
+              <h4 className="mt-5 text-xs font-semibold uppercase tracking-wider text-ink-300">Try first</h4>
               <ul className="mt-2 space-y-1.5 text-sm">
                 {category.selfService.map((item) => (
                   <li key={item.href + item.label}>

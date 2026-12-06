@@ -65,11 +65,11 @@ function SetupAnatomy() {
         {rows.map(([label, hint]) => (
           <div key={label} className="flex items-baseline justify-between gap-4 py-2">
             <dt className="font-medium text-ink-100">{label}</dt>
-            <dd className="text-right text-xs text-ink-400">{hint}</dd>
+            <dd className="text-right text-xs text-ink-300">{hint}</dd>
           </div>
         ))}
       </dl>
-      <p className="mt-3 text-[11px] leading-relaxed text-ink-400">
+      <p className="mt-3 text-[11px] leading-relaxed text-ink-300">
         Schematic of the fields every setup and alert carries — the real values come from your rules and closed candles.
       </p>
     </div>
@@ -219,7 +219,7 @@ export function LandingView() {
               </div>
             ))}
           </div>
-          <p className="mt-6 text-sm leading-relaxed text-ink-400">{MARKETS_SECTION.note}</p>
+          <p className="mt-6 text-sm leading-relaxed text-ink-300">{MARKETS_SECTION.note}</p>
         </div>
       </section>
 
@@ -230,7 +230,7 @@ export function LandingView() {
           <dl className="mt-10 grid grid-cols-2 gap-4 md:grid-cols-3 lg:grid-cols-6">
             {SAFETY_SECTION.items.map((item) => (
               <div key={item.label} className="rounded-xl border border-ink-800 bg-ink-900/70 p-4 text-center">
-                <dt className="text-[11px] font-medium uppercase tracking-wider text-ink-400">{item.label}</dt>
+                <dt className="text-[11px] font-medium uppercase tracking-wider text-ink-300">{item.label}</dt>
                 <dd className="mt-2 font-mono text-2xl font-semibold text-signal-400">{item.value}</dd>
               </div>
             ))}
@@ -288,10 +288,10 @@ export function LandingView() {
                 <p className="mt-1 text-sm text-ink-300">{plan.tagline}</p>
                 <p className="mt-4 font-mono text-3xl font-semibold text-ink-50">
                   {plan.monthly ?? 'Free'}
-                  {plan.monthly && <span className="text-sm font-normal text-ink-400"> /mo</span>}
+                  {plan.monthly && <span className="text-sm font-normal text-ink-300"> /mo</span>}
                 </p>
                 {plan.annual && (
-                  <p className="text-xs text-ink-400">
+                  <p className="text-xs text-ink-300">
                     or {plan.annual} /yr · prices in {BILLING_CURRENCY}, charged in GHS
                   </p>
                 )}
@@ -360,7 +360,7 @@ export function LandingView() {
             </div>
           </div>
           <div className="mx-auto mt-10 max-w-3xl text-center">
-            <ul className="space-y-1 text-xs leading-relaxed text-ink-400" aria-label="Risk disclosure">
+            <ul className="space-y-1 text-xs leading-relaxed text-ink-300" aria-label="Risk disclosure">
               {RISK_DISCLAIMERS.map((line) => (
                 <li key={line}>{line}</li>
               ))}

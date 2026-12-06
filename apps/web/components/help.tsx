@@ -122,7 +122,7 @@ export function HelpSectionIndex({ activeSlug, variant }: { activeSlug?: string;
         }
         return (
           <li key={section.id}>
-            <h2 className="text-xs font-semibold uppercase tracking-wider text-ink-400">{section.title}</h2>
+            <h2 className="text-xs font-semibold uppercase tracking-wider text-ink-300">{section.title}</h2>
             <ul className="mt-1.5 space-y-1">
               {items.map((article) => {
                 const active = article.slug === activeSlug;
@@ -174,9 +174,9 @@ export function HelpHubView() {
               onChange={(event) => setQuery(event.target.value)}
               placeholder="Search guides — e.g. password, scanner, webhook, GHS"
               autoComplete="off"
-              className="w-full rounded-lg border border-ink-700 bg-ink-900 px-4 py-3 text-sm text-ink-50 placeholder:text-ink-400 focus:border-signal-500 focus:outline-none focus:ring-2 focus:ring-signal-500/30"
+              className="w-full rounded-lg border border-ink-700 bg-ink-900 px-4 py-3 text-sm text-ink-50 placeholder:text-ink-300 focus:border-signal-500 focus:outline-none focus:ring-2 focus:ring-signal-500/30"
             />
-            <p className="mt-2 text-xs text-ink-400" aria-live="polite">
+            <p className="mt-2 text-xs text-ink-300" aria-live="polite">
               {searching ? `${results.length} ${results.length === 1 ? 'guide' : 'guides'} match “${query.trim()}”` : `${HELP_ARTICLES.length} guides in ${HELP_SECTIONS.length} sections`}
             </p>
           </div>
@@ -206,7 +206,7 @@ export function HelpHubView() {
             <ul className="grid gap-4 md:grid-cols-2">
               {results.map((article) => (
                 <li key={article.slug} className="rounded-xl border border-ink-800 bg-ink-900/70 p-5">
-                  <p className="text-xs font-medium uppercase tracking-wider text-ink-400">{sectionById(article.section).title}</p>
+                  <p className="text-xs font-medium uppercase tracking-wider text-ink-300">{sectionById(article.section).title}</p>
                   <h2 className="mt-1 text-base font-semibold text-ink-50">
                     <Link href={`/help/${article.slug}`} className="hover:underline">
                       {article.title}
@@ -283,7 +283,7 @@ export function HelpArticleView({ slug }: { slug: string }) {
   return (
     <>
       <article className={`${CONTAINER} px-4 py-10 sm:px-6 sm:py-14`} aria-labelledby={`help-${normalise(article.slug)}`}>
-        <nav aria-label="Breadcrumb" className="text-xs text-ink-400">
+        <nav aria-label="Breadcrumb" className="text-xs text-ink-300">
           <ol className="flex flex-wrap items-center gap-1.5">
             <li>
               <Link href="/help" className="hover:text-ink-100 hover:underline">
@@ -326,7 +326,7 @@ export function HelpArticleView({ slug }: { slug: string }) {
             <nav aria-label="Guide pagination" className="mt-8 grid gap-3 sm:grid-cols-2">
               {previous ? (
                 <Link href={`/help/${previous.slug}`} className="rounded-lg border border-ink-800 bg-ink-900/70 p-4 hover:border-ink-600">
-                  <span className="block text-xs text-ink-400">Previous</span>
+                  <span className="block text-xs text-ink-300">Previous</span>
                   <span className="block text-sm font-medium text-ink-50">{previous.title}</span>
                 </Link>
               ) : (
@@ -334,7 +334,7 @@ export function HelpArticleView({ slug }: { slug: string }) {
               )}
               {next && (
                 <Link href={`/help/${next.slug}`} className="rounded-lg border border-ink-800 bg-ink-900/70 p-4 text-right hover:border-ink-600">
-                  <span className="block text-xs text-ink-400">Next</span>
+                  <span className="block text-xs text-ink-300">Next</span>
                   <span className="block text-sm font-medium text-ink-50">{next.title}</span>
                 </Link>
               )}

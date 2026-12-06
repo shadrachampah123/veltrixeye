@@ -52,6 +52,13 @@ function Cta() {
 
 export function PublicHeader() {
   const pathname = usePathname();
+  // The mobile disclosure is native (<details>); close it after a navigation so the panel
+  // does not stay open over the next page.
+  const menuRef = React.useRef<HTMLDetailsElement>(null);
+  const closeMenu = () => {
+    const menu = menuRef.current;
+    if (menu) menu.open = false;
+  };
   return (
     <header className="sticky top-0 z-20 border-b border-ink-800/80 bg-ink-950/85 backdrop-blur">
       <div className="mx-auto flex max-w-6xl items-center justify-between gap-4 px-4 py-3 sm:px-6">
@@ -80,14 +87,14 @@ export function PublicHeader() {
           <Cta />
         </div>
 
-        <details className="relative md:hidden">
+        <details ref={menuRef} className="relative md:hidden">
           <summary
             className="cursor-pointer list-none rounded-md border border-ink-700 bg-ink-800 px-3 py-2 text-sm font-medium text-ink-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-signal-500 [&::-webkit-details-marker]:hidden"
             aria-label="Open menu"
           >
             Menu
           </summary>
-          <div className="absolute right-0 mt-2 w-60 rounded-lg border border-ink-700 bg-ink-900 p-2 shadow-lg shadow-black/40">
+          <div className="absolute right-0 mt-2 w-60 rounded-lg border border-ink-700 bg-ink-900 p-2 shadow-lg shadow-black/40" onClick={closeMenu}>
             <nav aria-label="Mobile" className="flex flex-col">
               <Link href="/" className={`${LINK_CLASS} ${isActive(pathname, '/') ? 'bg-ink-800 text-ink-50' : ''}`} aria-current={isActive(pathname, '/') ? 'page' : undefined}>
                 Overview

@@ -37,8 +37,8 @@ export function PublicFooter() {
             </span>
             <span className="text-sm font-semibold text-ink-50">{BRAND.name}</span>
           </div>
-          <p className="mt-3 max-w-sm text-xs leading-relaxed text-ink-400">{BRAND.description}</p>
-          <p className="mt-3 max-w-sm text-xs leading-relaxed text-ink-400">
+          <p className="mt-3 max-w-sm text-xs leading-relaxed text-ink-300">{BRAND.description}</p>
+          <p className="mt-3 max-w-sm text-xs leading-relaxed text-ink-300">
             {BRAND.safety.executionNote}. {BRAND.safety.riskNote}. VeltrixEye provides information and analysis tools only and does not provide investment advice.
           </p>
         </div>
@@ -77,7 +77,7 @@ export function PublicFooter() {
           <div className="mt-3">
             <LegalFooter className="flex-col items-start! justify-start! gap-2! text-sm! text-ink-300!" />
           </div>
-          <p className="mt-4 text-xs leading-relaxed text-ink-400">
+          <p className="mt-4 text-xs leading-relaxed text-ink-300">
             Questions?{' '}
             <a href={`mailto:${BRAND.supportEmail}`} className={COLUMN_LINK}>
               {BRAND.supportEmail}
@@ -86,7 +86,7 @@ export function PublicFooter() {
         </div>
       </div>
       <div className="border-t border-ink-800">
-        <div className="mx-auto flex max-w-6xl flex-col gap-2 px-4 py-5 text-xs text-ink-400 sm:flex-row sm:items-center sm:justify-between sm:px-6">
+        <div className="mx-auto flex max-w-6xl flex-col gap-2 px-4 py-5 text-xs text-ink-300 sm:flex-row sm:items-center sm:justify-between sm:px-6">
           <span>© {new Date().getFullYear()} VeltrixEye. All rights reserved.</span>
           <span>Paper simulation only · no orders are placed · risk ceilings enforced server-side</span>
         </div>

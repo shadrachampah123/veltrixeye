@@ -597,6 +597,31 @@ function SignedOutChrome() {
   });
 }
 
+test('public views keep informational text at AA contrast (ink-300 or lighter) and expose landmarks, labels and state', () => {
+  // `ink-400` on `ink-900` is ≈3.6:1 — below WCAG AA for small text — so the public views use
+  // ink-300 (≈6.3:1) for captions, notes and table text. Decorative glyphs are not text.
+  for (const rel of ['../components/landing.tsx', '../components/pricing.tsx', '../components/help.tsx', '../components/support.tsx', '../components/public-footer.tsx', '../components/public-header.tsx', '../components/public-page.tsx']) {
+    const source = code(rel);
+    for (const tag of source.matchAll(/<[a-z]+\b[^>]*>/g)) {
+      if (/text-ink-[45]00\b/.test(tag[0])) {
+        assert.ok(tag[0].includes('aria-hidden="true"'), `${rel}: sub-AA token only on decorative, hidden glyphs (${tag[0].slice(0, 80)})`);
+      }
+    }
+  }
+  const pricing = render(React.createElement(PricingView));
+  assert.ok(pricing.includes('<caption class="sr-only">'), 'comparison table caption');
+  const hub = render(React.createElement(HelpHubView));
+  assert.ok(hub.includes('<label for="help-search" class="sr-only">'), 'search input has a programmatic label');
+  assert.ok(hub.includes('<details'), 'FAQ uses native disclosures');
+  const landing = render(React.createElement(LandingView));
+  assert.ok(landing.includes('<ol'), 'the how-it-works steps are an ordered list');
+  assert.ok(landing.includes('<details'), 'the landing FAQ uses native disclosures');
+  const support = render(React.createElement(SupportView));
+  assert.ok(support.includes('role="note"'), 'the never-send list is a note landmark');
+  const footer = render(React.createElement(PublicFooter));
+  assert.equal((footer.match(/<nav /g) ?? []).length, 3, 'product, account and the shared legal navigation are the footer landmarks');
+});
+
 test('copy never promises profits or guaranteed outcomes, and invents no testimonials or statistics', () => {
   const modules = ['../lib/site-content.ts', '../lib/pricing-content.ts', '../lib/help-content.ts'].map((rel) => src(rel)).join('\n');
   for (const match of modules.matchAll(/guarantee/gi)) {

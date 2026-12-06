@@ -29,7 +29,7 @@ function priceLine(plan: PublicPlan) {
     return (
       <p className="font-mono text-3xl font-semibold text-ink-50">
         Free
-        <span className="text-sm font-normal text-ink-400"> · included</span>
+        <span className="text-sm font-normal text-ink-300"> · included</span>
       </p>
     );
   }
@@ -37,9 +37,9 @@ function priceLine(plan: PublicPlan) {
     <>
       <p className="font-mono text-3xl font-semibold text-ink-50">
         {plan.monthly}
-        <span className="text-sm font-normal text-ink-400"> / month</span>
+        <span className="text-sm font-normal text-ink-300"> / month</span>
       </p>
-      <p className="mt-1 text-xs text-ink-400">
+      <p className="mt-1 text-xs text-ink-300">
         or {plan.annual} / year · billed via {BILLING_STATUS.provider}
       </p>
     </>
@@ -62,23 +62,23 @@ function PlanCard({ plan, highlight = false }: { plan: PublicPlan; highlight?: b
       <div className="mt-5">{priceLine(plan)}</div>
       <dl className="mt-5 space-y-2 border-t border-ink-800 pt-4 text-sm">
         <div className="flex justify-between gap-3">
-          <dt className="text-ink-400">Strategies</dt>
+          <dt className="text-ink-300">Strategies</dt>
           <dd className="font-medium text-ink-100">{plan.strategyAllowance}</dd>
         </div>
         <div className="flex justify-between gap-3">
-          <dt className="text-ink-400">Backtests / month</dt>
+          <dt className="text-ink-300">Backtests / month</dt>
           <dd className="font-medium text-ink-100">{plan.limits.maxBacktestsPerMonth.toLocaleString('en-US')}</dd>
         </div>
         <div className="flex justify-between gap-3">
-          <dt className="text-ink-400">Alerts / month</dt>
+          <dt className="text-ink-300">Alerts / month</dt>
           <dd className="font-medium text-ink-100">{plan.limits.maxAlertsPerMonth.toLocaleString('en-US')}</dd>
         </div>
         <div className="flex justify-between gap-3">
-          <dt className="text-ink-400">Live scanner</dt>
+          <dt className="text-ink-300">Live scanner</dt>
           <dd className="font-medium text-ink-100">{plan.limits.canAccessScanner ? 'Included' : '—'}</dd>
         </div>
         <div className="flex justify-between gap-3">
-          <dt className="text-ink-400">Market coverage</dt>
+          <dt className="text-ink-300">Market coverage</dt>
           <dd className="text-right font-medium text-ink-100">{plan.marketCoverage}</dd>
         </div>
       </dl>
@@ -88,7 +88,7 @@ function PlanCard({ plan, highlight = false }: { plan: PublicPlan; highlight?: b
             {plan.cta.label}
           </LinkButton>
         ) : (
-          <p className="text-center text-xs text-ink-400">Catalogue concept only — not sold in this build.</p>
+          <p className="text-center text-xs text-ink-300">Catalogue concept only — not sold in this build.</p>
         )}
       </div>
     </div>
@@ -158,7 +158,7 @@ export function PricingView() {
               <PlanCard key={plan.id} plan={plan} highlight={plan.id === 'pro'} />
             ))}
           </div>
-          <p className="mt-6 text-xs leading-relaxed text-ink-400">
+          <p className="mt-6 text-xs leading-relaxed text-ink-300">
             Annual prices are the yearly catalogue prices for the same plan. Starter is listed because it exists in the catalogue as a documented concept; it has no
             separate entitlement tier, cannot be purchased, and the free tier already applies the same one-strategy allowance.
           </p>
@@ -190,10 +190,10 @@ export function PricingView() {
                   <tr key={row.label} className="bg-ink-900/60 align-top">
                     <th scope="row" className="px-4 py-3 text-left font-medium text-ink-100">
                       {row.label}
-                      {row.note && <span className="mt-1 block text-xs font-normal text-ink-400">{row.note}</span>}
+                      {row.note && <span className="mt-1 block text-xs font-normal text-ink-300">{row.note}</span>}
                     </th>
                     <td className="px-4 py-3 text-ink-200">{row.values.free}</td>
-                    <td className="px-4 py-3 text-ink-400">{row.values.starter}</td>
+                    <td className="px-4 py-3 text-ink-300">{row.values.starter}</td>
                     <td className="px-4 py-3 text-ink-100">{row.values.pro}</td>
                     <td className="px-4 py-3 text-ink-200">{row.values.elite}</td>
                   </tr>
@@ -271,7 +271,7 @@ export function PricingView() {
               Sign in
             </LinkButton>
           </div>
-          <p className="mt-6 text-xs text-ink-400">
+          <p className="mt-6 text-xs text-ink-300">
             VeltrixEye provides information and analysis tools only and does not provide investment advice. It never places orders.
           </p>
           <div className="mt-6">
