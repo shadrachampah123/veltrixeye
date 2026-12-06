@@ -32,20 +32,32 @@ plus a keep-alive.
 ```
 Cloudflare Worker "veltrixeye-scheduler" (infra/scheduler/worker.mjs, Free plan)
   */10 * * * *  GET https://veltrixeye-api.onrender.com/api/health      → Render stays awake → in-process tickers keep running
+                (bounded by KEEPALIVE_TIMEOUT_MS = 60 s)
                 POST …/actions/workflows/monitoring.yml/dispatches        → one Monitoring run (workflow_dispatch)
   0 2 * * *     POST …/actions/workflows/neon-r2-backup.yml/dispatches    → one backup run (concurrency: neon-r2-backup serialises with any scheduled run)
-  0 4 * * *     GET  …/actions/workflows/neon-r2-backup.yml/runs           → dead-man's switch: no success in 26 h → GET DEAD_MANS_SWITCH_FAIL_URL
+  0 4 * * *     GET  …/actions/workflows/neon-r2-backup.yml/runs          → dead-man's switch: no run concluded success in the last 24 h → GET DEAD_MANS_SWITCH_FAIL_URL
 ```
 
 * GitHub `schedule:` entries stay in both workflows as a fallback. Duplicate
   runs are harmless: Monitoring has `concurrency: monitoring` (cancel-in-progress),
-  the backup has `concurrency: neon-r2-backup` (queued, never parallel).
+  the backup has `concurrency: neon-r2-backup` (queued, never parallel). A
+  duplicate *backup* is nevertheless paid for in Neon egress and R2 storage
+  (two `pg_dump` downloads a day) — see §4.1.1 and §6.
 * **Backup dead-man's switch, two layers:** (a) the backup job itself pings
   `secrets.BACKUP_DEAD_MANS_SWITCH_URL` on success and
   `secrets.BACKUP_DEAD_MANS_SWITCH_FAIL_URL` on failure (new optional steps in
   `neon-r2-backup.yml`; no-op while unset) — this is the only signal that does
   not depend on GitHub's schedule *or* on the Monitoring workflow having run;
-  (b) the Worker's 04:00 check covers a job that never started.
+  (b) the Worker's 04:00 check covers a job that never started. Layer (b)
+  requires a run that concluded `success` within the last **24 h**
+  (`BACKUP_MAX_AGE_HOURS`). The window is deliberately shorter than
+  "24 h + 2 h grace": backups finish ~1 min after the 02:00 schedule, so at
+  04:00 yesterday's success is already ~26 h old — with a 26 h window it
+  would still count as recent and a single missed day would never be reported
+  (only two consecutive misses would, and not at all if the job resumed
+  meanwhile). With 24 h only a run that finished after 04:00 UTC yesterday
+  satisfies the check — in practice today's. `worker.test.mjs` pins this
+  scenario.
 * **Permissions:** one fine-grained PAT — this repository only, **Actions:
   Read and write**, Metadata: read (mandatory). Stored as a Worker secret
   (`wrangler secret put GITHUB_TOKEN`), never committed. The Worker's only
@@ -53,8 +65,19 @@ Cloudflare Worker "veltrixeye-scheduler" (infra/scheduler/worker.mjs, Free plan)
   exists in the Worker**.
 * **Logs:** action names, HTTP statuses and durations only — never a token,
   capability URL or response body. A failed tick rejects its `waitUntil`
-  promise so the Cloudflare dashboard shows the Cron Event in red.
-* **Cost:** $0 — Cloudflare Workers Free, and GitHub Actions on standard runners is free for **public** repositories. Caveat: 144 Monitoring dispatches a day would not fit a private repository's Free-plan minutes; if visibility changes, drop the Monitoring trigger to hourly first. **Rollback:** `npx wrangler delete` — GitHub `schedule:` continues.
+  promise so the Cloudflare dashboard shows the Cron Event in red — that
+  includes an unknown cron expression ("no handler … nothing was done":
+  `wrangler.toml` and `worker.mjs` disagree) and a keep-alive that did not
+  answer within `KEEPALIVE_TIMEOUT_MS` (60 s, sized to cover a Render cold
+  start so the waking request still counts as a success while a hung origin
+  cannot delay the Monitoring dispatch that follows it in the same tick).
+* **Cost:** $0 in new services — Cloudflare Workers Free, and GitHub Actions on
+  standard runners is free for **public** repositories. Caveat: 144 Monitoring
+  dispatches a day would not fit a private repository's Free-plan minutes; if
+  visibility changes, drop the Monitoring trigger to hourly first. The
+  keep-alive itself is free but changes how fast the **Neon Free allowances**
+  are consumed — see §4.1.1 before activating. **Rollback:** `npx wrangler
+  delete` — GitHub `schedule:` continues.
 * **Backup dead-man's-switch pings are non-fatal:** a ping service outage produces a `::warning::`, never a failed job, because the Monitoring prober classifies the backup by job conclusion (a failed ping must not turn a successful backup into `backup_workflow = fail`).
 
 Setup, verification and rotation: [`infra/scheduler/README.md`](../infra/scheduler/README.md).
@@ -79,7 +102,52 @@ What it guarantees / does not:
 | Deploys / Render restarts | instance restarts (~1 min); the ticker resumes on boot; the next keep-alive wakes it if it slept |
 | Render outage | nothing runs until Render is back; pending e-mails are delivered on the next worker tick (outbox backoff, 5 attempts) |
 | Instance-hours | Render free allowance is 750 h/month; one always-on instance is ≈ 730 h — within the allowance, but **no headroom for a second instance** |
-| Cost | $0 |
+| Cost | $0 in new services — but the awake process consumes the **Neon Free** compute-hour and data-transfer allowances continuously (§4.1.1); that is the real budget of this design |
+
+### 4.1.1 What an always-awake instance does to the downstream free-tier budgets
+
+The keep-alive does not query the database itself (`GET /api/health` never
+touches it), but it keeps the process alive, and the process polls Neon every
+60 s (notification worker, `NOTIFICATION_WORKER_INTERVAL_MS=60000`), every 5
+min (scanner, `SCANNER_INTERVAL_MS=300000`) and every 15 min (candle
+ingestion). **Neon suspends its compute after 5 minutes without a query**;
+today, with the instance asleep most of the time, that scale-to-zero is what
+keeps the Neon Free allowances almost untouched. The keep-alive indirectly
+disables it — the largest cost of this design, paid out of free allowances
+rather than dollars.
+
+| budget | before (instance sleeps) | after (always awake) | when exhausted |
+|---|---|---|---|
+| Neon compute hours — current Free plan: **100 CU-hours per project per month** (CU-hours = CU × active hours); legacy Free plan: 191.9 compute hours (fits a 0.25 CU compute 24/7, nothing more) | near zero | ≈ 6 CU-hours a day at 0.25 CU (≈ 180 a month) → the current Free allowance is used up around mid-month, earlier if autoscaling exceeds 0.25 CU | **Neon suspends the compute until the next billing period** → the API fails readiness (`database: down`): a full outage, worse than the spin-down being fixed |
+| Neon data transfer — Free: 5 GB per month (reported 100 % exhausted on 2026-11-14, `deployment.md`) | low | continuous scanner/candle reads plus one `pg_dump` download per backup (two while GitHub `schedule:` also fires) | compute suspended until the next billing period → API down |
+| Twelve Data credits (plan allowance not recorded in this repository) | low | warm cycle every 15 min (`INGESTION_MIN_INTERVAL_MS=900000`) with up to 8 requests per cycle (`INGESTION_MAX_REQUESTS_PER_CYCLE=8`) → **up to 768 requests a day**, plus fetch-through misses | market-data routes answer 429/502 until the next day |
+| Render instance hours — Free: 750 h/month | low | ≈ 730 h | service paused until the next month |
+| GitHub Actions minutes | `schedule:` only | 144 Monitoring runs a day | free while the repository is public |
+
+**Before activation (owner, read-only, ~10 minutes)** — record next to the
+activation date: the Neon plan (Free / legacy Free / paid), compute size
+(min/max CU, autoscaling) and month-to-date CU-hours and data transfer
+(Neon → Project → Usage); the Twelve Data plan's daily credit allowance
+versus the ≤ 768 requests/day above; the R2 bucket usage (two dumps a day
+while `schedule:` remains). If the Neon projection already exceeds the
+allowance, do not activate the `*/10` trigger until the owner has decided.
+
+**After activation (owner)** — inspect Neon usage after **24 hours** (expect
+≈ 6 CU-hours for the day at 0.25 CU; multiply by 30 and compare with the
+monthly allowance; note the day's transfer) and again after **7 days** (trend
+linear, no growing scan window, one backup run a day, healthchecks.io
+green). If a projection exceeds an allowance, disable the `*/10` trigger
+(Monitoring falls back to GitHub `schedule:`; the backup dispatch and the
+04:00 check keep running) and raise the trade-off.
+
+Options if a projection does not fit — **each is an owner decision, none is
+done by this change**: lengthen the API's polling (`NOTIFICATION_WORKER_INTERVAL_MS`
+lets Neon scale to zero between polls, at the price of slower delivery — a
+production environment change that needs explicit approval); lower the
+ingestion cadence or per-cycle cap (`INGESTION_*`); remove the backup's
+GitHub `schedule:` (one dump a day); or a paid Neon plan (paid infrastructure
+— requires explicit approval). No polling interval is changed by this
+repository change.
 
 ### 4.2 Alternative considered: external trigger of the internal worker endpoints
 `POST /api/internal/scanner/run` was built as a "sleep-safe external scheduler
@@ -104,10 +172,15 @@ requirement needs *exact* scan timing instead of "the ticker runs whenever
 the process is awake".
 
 ### 4.3 Owner decision needed
-Approve the Worker setup (§3) and the keep-alive cadence (10 min). If a second
-always-on instance is ever needed, Render Free's 750 h/month cannot hold two —
-that is the point at which a paid plan becomes necessary; it is not necessary
-for one instance.
+Approve the Worker setup (§3) and the keep-alive cadence (10 min) — after
+the read-only capacity checks in §4.1.1 confirm that the Neon Free
+compute-hour and transfer allowances can hold an always-awake instance (or
+the owner consciously accepts the trade-off). Inspect Neon usage after 24
+hours and after 7 days. Polling intervals, ingestion cadence and any paid
+plan are separate, explicitly approved changes. If a second always-on
+instance is ever needed, Render Free's 750 h/month cannot hold two — that is
+the point at which a paid plan becomes necessary; it is not necessary for
+one instance.
 
 ## 5. Verifying branch protection on `main` (owner; read-only)
 
@@ -134,7 +207,10 @@ a direct `git push origin main` must be rejected by the server.
 
 ## 6. Pending owner decisions
 
-1. Create the fine-grained PAT (Actions RW, this repo only) and the Worker secrets; deploy the Worker — `infra/scheduler/README.md`.
-2. Optional: healthchecks.io check + the two backup repository secrets for the dead-man's switch.
-3. Branch protection: enable/verify per §5; add the `e2e` check as required.
-4. Keep GitHub `schedule:` as the fallback (recommended) or remove it once the Worker has run reliably for a week (removing it eliminates the occasional 8-hour-late duplicate run).
+1. **Before activation:** read-only capacity checks per §4.1.1 — Neon plan, compute size, month-to-date CU-hours and transfer; Twelve Data daily credit allowance; R2 usage. Do not activate the `*/10` trigger if the Neon projection exceeds the allowance.
+2. Create the fine-grained PAT (Actions RW, this repo only) and the Worker secrets; deploy the Worker — `infra/scheduler/README.md`.
+3. Optional: healthchecks.io check + the two backup repository secrets for the dead-man's switch.
+4. **After activation:** inspect Neon usage after 24 hours and after 7 days (§4.1.1); disable the `*/10` trigger if a projection exceeds an allowance.
+5. Branch protection: enable/verify per §5; add the `e2e` check as required.
+6. Keep GitHub `schedule:` as the fallback (recommended) or remove it once the Worker has run reliably for a week (removing it eliminates the occasional 8-hour-late duplicate run). For the **backup** workflow the case is stronger: a duplicate is a second `pg_dump` download a day, i.e. twice the Neon egress and R2 objects, while Monitoring duplicates are harmless — remove the backup's `schedule:` first if any.
+7. If the Neon Free compute-hour allowance cannot hold an always-awake instance: choose between a longer `NOTIFICATION_WORKER_INTERVAL_MS` (slower delivery), a lower ingestion cadence, or a paid Neon plan — none is done without explicit approval.
