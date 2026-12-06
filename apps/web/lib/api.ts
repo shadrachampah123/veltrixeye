@@ -298,7 +298,10 @@ export class ApiError extends Error {
 
 /** Infrastructure statuses a proxy emits when the upstream is asleep/waking. */
 const UNAVAILABLE_STATUSES = new Set([500, 502, 503, 504]);
-/** Per-attempt budget. A waking Render Free instance is usually answered (or cut) by the proxy well inside this. */
+/**
+ * Per-attempt budget: long enough for a cold-start wake-up to answer, short
+ * enough that a hung request never holds a page indefinitely.
+ */
 const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
 /** Bounded backoff for SAFE (GET) reads only; never for mutations. */
 const DEFAULT_RETRY_DELAYS_MS = [1_500, 4_000] as const;
@@ -393,7 +396,8 @@ async function attempt<T>(path: string, init: RequestInit): Promise<{ value: T }
     }
     return { value: body as T };
   } catch (err) {
-    const aborted = err instanceof Error && err.name === 'AbortError';
+    // `fetch` rejects with a DOMException named 'AbortError' when the signal fires (browsers and Node/undici alike).
+    const aborted = (err instanceof Error ? err.name : (err as { name?: unknown } | null)?.name) === 'AbortError';
     return {
       error: unavailableError(
         0,
