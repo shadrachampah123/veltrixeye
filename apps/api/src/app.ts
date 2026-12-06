@@ -82,6 +82,7 @@ import type { PaystackFetchFn } from '@veltrixeye/provider-paystack';
 import { authRoutes } from './routes/auth.js';
 import { accountRecoveryRoutes } from './routes/account-recovery.js';
 import { AccountEmailSender } from './account-emails.js';
+import { BackgroundTasks } from './background-tasks.js';
 import { userRoutes } from './routes/users.js';
 import { strategyRoutes } from './routes/strategies.js';
 import { marketDataRoutes } from './routes/market-data.js';
@@ -172,6 +173,8 @@ export interface AppContext {
   accountTokens: AccountTokenService;
   /** Batch 2: sends account links through the registered e-mail adapter (no outbox). */
   accountEmails: AccountEmailSender;
+  /** Batch 2: post-response work (account recovery / verification mail) drained on shutdown. */
+  background: BackgroundTasks;
   /** 0041: per-user channel/category switches (essential categories locked). */
   notificationSettings: UserNotificationSettingsService;
   /** 0041: administrative alert state (dedupe/cooldown/escalation) — never user-facing. */
@@ -687,6 +690,7 @@ export function createAppContext(
     messageDispatcher,
     phoneVerification,
     accountTokens: new AccountTokenService(pool),
+    background: new BackgroundTasks(),
     accountEmails: new AccountEmailSender({
       provider: emailProviderRegistered ?? null,
       appOrigin: config.PUBLIC_APPLICATION_ORIGIN,
@@ -912,6 +916,9 @@ export async function buildApp(
 
   app.addHook('onClose', async () => {
     await ctx.scanner.waitForInFlight().catch(() => {});
+    // Batch 2: let a mail that was promised just before the shutdown leave the
+    // process (bounded by the provider budget; never hangs on a stuck provider).
+    await ctx.background.waitForInFlight(2 * config.notification.email.timeoutMs + 1_000).catch(() => {});
   });
 
   return app;

@@ -500,13 +500,25 @@ reset) is now implemented; the others are unchanged. Full description in
   request, purpose- and address-bound. Never logged, never returned, never
   persisted in raw form (which is why account mail bypasses the outbox).
 - **Enumeration:** `POST /api/auth/forgot-password` returns a byte-identical
-  generic body for known, unknown and throttled addresses; both paths run an
-  Argon2 verify for timing parity. Verification endpoints answer generically
-  and the resend throttle is only visible to the authenticated owner.
+  generic body for known, unknown and throttled addresses, and sends it
+  **before** any account-specific work starts (the lookup, mint, audit row and
+  mail run afterwards as tracked background work), so response timing cannot
+  depend on account existence or on the mail provider. Verification endpoints
+  answer generically and the resend throttle is only visible to the
+  authenticated owner.
 - **Brute force / abuse:** per-IP route limits (5/10/20/5 per 15 min per
   route, under the global 300/min) **and** per-account limits (1 / 60 s,
-  5 / hour, serialised by an advisory lock). A wrong reset token never
-  reaches Argon2.
+  5 / hour, serialised by a non-blocking advisory lock — a concurrent loser is
+  refused at once instead of waiting on a pooled connection). A wrong reset
+  token never reaches Argon2.
+- **Links travel in the URL fragment** (`/reset-password#token=…`), never in
+  the query string: fragments are not sent to servers, so the token stays out
+  of hosting access logs, `Referer` headers and analytics; the page scrubs it
+  from the address bar after reading it. A password **change** revokes every
+  outstanding reset link (same transaction as the session revocation), so a
+  link requested before a change is dead afterwards. Post-response mail sends
+  are drained by `onClose` (`BackgroundTasks`) so a Render SIGTERM during a
+  deploy does not drop a mail that was promised a moment earlier.
 - **Reset:** one transaction — consume token, replace the Argon2id hash
   (existing `hashPassword`, existing `passwordSchema`), revoke **every**
   session, revoke sibling links; requester gets a fresh session. Exactly one

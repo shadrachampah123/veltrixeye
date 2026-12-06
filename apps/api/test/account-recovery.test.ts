@@ -42,7 +42,7 @@ const APP_ORIGIN = 'https://app.example.test';
 const STUB_KEY = 're_test_stub_key_never_real';
 const TOKEN_RE = /^[A-Za-z0-9_-]{43}$/;
 
-type StubMode = 'ok' | 'reject' | 'permanent' | 'error';
+type StubMode = 'ok' | 'reject' | 'permanent' | 'error' | 'slow';
 interface StubRequest {
   url: string;
   method: string;
@@ -62,7 +62,7 @@ const isResetMail = (r: StubRequest): boolean => String(r.body.subject).startsWi
 const isVerificationMail = (r: StubRequest): boolean => String(r.body.subject).startsWith('Verify');
 
 function tokenFromLink(text: string): string {
-  const match = /[?&]token=([A-Za-z0-9_-]{43})/.exec(text);
+  const match = /#token=([A-Za-z0-9_-]{43})/.exec(text);
   assert.ok(match, `no token link in: ${text.slice(0, 200)}`);
   return match[1]!;
 }
@@ -151,7 +151,7 @@ const verify = (token: string) => app.inject({ method: 'POST', url: '/api/auth/v
 const resend = (cookie: string) => app.inject({ method: 'POST', url: '/api/auth/verify-email/resend', headers: { cookie } });
 const verificationStatus = (cookie: string) => app.inject({ method: 'GET', url: '/api/auth/email-verification', headers: { cookie } });
 
-/** Request a reset link for `email` and return the token that was mailed. */
+/** Request a reset link for `email`, wait for the background work's mail, return the token that was mailed. */
 async function requestReset(email: string): Promise<string> {
   const from = stub.requests.length;
   assert.equal((await forgot(email)).statusCode, 200);
@@ -197,6 +197,14 @@ before(async () => {
       if (stub.mode === 'permanent') {
         res.writeHead(422, { 'content-type': 'application/json' });
         res.end(JSON.stringify({ name: 'validation_error', message: 'recipient rejected' }));
+        return;
+      }
+      if (stub.mode === 'slow') {
+        // A slow provider: the HTTP answer must not wait for it.
+        setTimeout(() => {
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ id: `re_stub_${stub.requests.length}` }));
+        }, 1_500);
         return;
       }
       res.writeHead(200, { 'content-type': 'application/json' });
@@ -287,6 +295,7 @@ describe('POST /api/auth/forgot-password', () => {
     assert.equal(res.statusCode, 200);
     assert.equal(res.json().ok, true);
     assert.match(res.json().message, /If an account exists/);
+    await ctx.background.waitForInFlight();
     await settle();
     assert.equal(stub.requests.length, before, 'nothing is sent for an unknown address');
     const rows = await pool.query('SELECT count(*)::int AS n FROM account_tokens WHERE recipient = $1', [ghost]);
@@ -302,11 +311,10 @@ describe('POST /api/auth/forgot-password', () => {
   test('known e-mail: identical generic 200, one mail with the link, only the digest stored', async () => {
     const user = await register();
     const registrationLink = await registrationToken(user.email, 0);
-    const from = stub.requests.length;
     const res = track(await forgot(user.email));
     assert.equal(res.statusCode, 200);
     assert.equal(res.json().ok, true);
-    const mail = await waitForMail((r) => mailTo(r) === user.email && isResetMail(r), from);
+    const mail = await waitForMail((r) => mailTo(r) === user.email && isResetMail(r), 0);
     assert.equal(mail.method, 'POST');
     assert.equal(mail.url, '/emails');
     assert.equal(mail.headers.authorization, `Bearer ${STUB_KEY}`);
@@ -318,8 +326,9 @@ describe('POST /api/auth/forgot-password', () => {
     const html = String(mail.body.html);
     const token = tokenFromLink(text);
     rawTokens.add(token);
-    assert.ok(text.includes(`${APP_ORIGIN}/reset-password?token=${token}`));
-    assert.ok(html.includes(`${APP_ORIGIN}/reset-password?token=${token}`), 'HTML alternative carries the same link');
+    assert.ok(text.includes(`${APP_ORIGIN}/reset-password#token=${token}`), 'the link carries the token in the URL fragment');
+    assert.ok(html.includes(`${APP_ORIGIN}/reset-password#token=${token}`), 'HTML alternative carries the same link');
+    assert.ok(!text.includes('?token=') && !html.includes('?token='), 'no query-string variant of the link anywhere in the mail');
     assert.ok(text.includes('30 minutes'));
     assert.ok(!text.includes('correct-horse'), 'no password in mail');
     assert.notEqual(token, registrationLink, 'a different token from the verification link');
@@ -348,6 +357,7 @@ describe('POST /api/auth/forgot-password', () => {
     const unknown = track(await forgot(`ghost-${seq()}@example.test`));
     assert.equal(known.statusCode, unknown.statusCode);
     assert.equal(known.body, unknown.body);
+    await ctx.background.waitForInFlight();
   });
 
   test('a second request inside the 60 s cooldown answers the same generic body and mints nothing', async () => {
@@ -355,16 +365,21 @@ describe('POST /api/auth/forgot-password', () => {
     const first = track(await forgot(user.email));
     const second = track(await forgot(user.email));
     assert.equal(second.body, first.body);
-    await settle();
+    await waitForMailCount((r) => mailTo(r) === user.email && isResetMail(r), 0, 1);
+    await ctx.background.waitForInFlight();
     const mails = stub.requests.filter((r) => mailTo(r) === user.email && isResetMail(r));
     assert.equal(mails.length, 1, 'no second reset mail inside the cooldown');
     const rows = await pool.query('SELECT count(*)::int AS n FROM account_tokens WHERE user_id = $1 AND purpose = $2', [user.id, 'password_reset']);
-    assert.equal(rows.rows[0]!.n, 1);
+    assert.equal(rows.rows[0]!.n, 1, 'exactly one link minted');
     const audit = await pool.query<{ metadata: Record<string, unknown> }>(
-      `SELECT metadata FROM audit_events WHERE user_id = $1 AND action = 'auth.password_reset_requested' ORDER BY created_at DESC LIMIT 1`,
+      `SELECT metadata FROM audit_events WHERE user_id = $1 AND action = 'auth.password_reset_requested'`,
       [user.id],
     );
-    assert.deepEqual(audit.rows[0]!.metadata, { link: 'throttled' });
+    assert.deepEqual(
+      audit.rows.map((r) => r.metadata.link).sort(),
+      ['issued', 'throttled'],
+      'one request minted the link, the concurrent one was throttled (order-independent)',
+    );
   });
 
   test('malformed bodies are rejected before any lookup', async () => {
@@ -377,6 +392,34 @@ describe('POST /api/auth/forgot-password', () => {
     }
     await settle();
     assert.equal(stub.requests.length, before);
+  });
+
+  test('structural timing parity: the answer goes out before any lookup, mint or provider call (a 1.5 s slow provider is not felt)', async () => {
+    const user = await makeUser();
+    const ghost = `ghost-${seq()}@example.test`;
+    stub.mode = 'slow';
+    try {
+      const from = stub.requests.length;
+      const t0 = process.hrtime.bigint();
+      const known = track(await forgot(user.email));
+      const knownMs = Number(process.hrtime.bigint() - t0) / 1e6;
+      const t1 = process.hrtime.bigint();
+      const unknown = track(await forgot(ghost));
+      const unknownMs = Number(process.hrtime.bigint() - t1) / 1e6;
+      assert.equal(known.statusCode, 200);
+      assert.equal(unknown.statusCode, 200);
+      assert.equal(known.body, unknown.body);
+      assert.equal(stub.requests.length, from, 'no provider call has even started when the answers are out');
+      assert.ok(knownMs < 1_000, `known address answered in ${knownMs.toFixed(0)} ms — without waiting for the 1.5 s provider`);
+      assert.ok(unknownMs < 1_000, `unknown address answered in ${unknownMs.toFixed(0)} ms`);
+      const mail = await waitForMail((r) => mailTo(r) === user.email && isResetMail(r), from);
+      rawTokens.add(tokenFromLink(String(mail.body.text)));
+      await ctx.background.waitForInFlight();
+      assert.ok(ctx.background.total >= 2, 'both requests were tracked as background work');
+      assert.equal(ctx.background.pending, 0, 'nothing is left in flight');
+    } finally {
+      stub.mode = 'ok';
+    }
   });
 
   test('per-IP limit: the sixth request in 15 minutes is refused', async () => {
@@ -524,8 +567,9 @@ describe('e-mail verification', () => {
     const token = await registrationToken(user.email, 0);
     const mail = stub.requests.find((r) => mailTo(r) === user.email && isVerificationMail(r))!;
     assert.equal(mail.body.subject, 'Verify your email');
-    assert.ok(String(mail.body.text).includes(`${APP_ORIGIN}/verify-email?token=${token}`));
-    assert.ok(String(mail.body.html).includes('/verify-email?token='));
+    assert.ok(String(mail.body.text).includes(`${APP_ORIGIN}/verify-email#token=${token}`));
+    assert.ok(String(mail.body.html).includes('/verify-email#token='));
+    assert.ok(!String(mail.body.text).includes('?token='), 'the token never travels in a query string');
     assert.ok(String(mail.body.text).includes('24 hours'));
     const stored = await pool.query<{ token_hash: string }>('SELECT token_hash FROM account_tokens WHERE user_id = $1', [user.id]);
     assert.deepEqual(stored.rows.map((r) => r.token_hash), [hashAccountToken(token)], 'only the digest of the registration link is stored');
@@ -695,7 +739,7 @@ describe('delivery honesty', () => {
       assert.equal(res.statusCode, 200);
       assert.match(res.json().message, /If an account exists/);
       const resetMails = await waitForMailCount((r) => mailTo(r) === user.email && isResetMail(r), from, 2);
-      await settle();
+      await ctx.background.waitForInFlight();
       assert.equal(stub.requests.slice(from).filter((r) => mailTo(r) === user.email && isResetMail(r)).length, 2, 'one attempt + one retry for a retryable provider failure');
       const first = resetMails[0]!;
       const retry = resetMails[1]!;
@@ -722,6 +766,7 @@ describe('delivery honesty', () => {
       const res = track(await forgot(user.email));
       assert.equal(res.statusCode, 200);
       await waitForMail((r) => mailTo(r) === user.email && isResetMail(r), from);
+      await ctx.background.waitForInFlight();
       await settle(400);
       const resetMails = stub.requests.slice(from).filter((r) => mailTo(r) === user.email && isResetMail(r));
       assert.equal(resetMails.length, 1, 'a permanent rejection is not retried');
@@ -739,7 +784,8 @@ describe('delivery honesty', () => {
       const from = stub.requests.length;
       const res = track(await forgot(user.email));
       assert.equal(res.statusCode, 200);
-      await waitForMail((r) => mailTo(r) === user.email && isResetMail(r), from);
+      await waitForMailCount((r) => mailTo(r) === user.email && isResetMail(r), from, 2);
+      await ctx.background.waitForInFlight();
       await settle(400);
       const resetMails = stub.requests.slice(from).filter((r) => mailTo(r) === user.email && isResetMail(r));
       assert.equal(resetMails.length, 2, 'a connection error is retried once');
@@ -763,6 +809,7 @@ describe('delivery honesty', () => {
       const res = track(await bareApp.inject({ method: 'POST', url: '/api/auth/forgot-password', payload: { email: `bare-${seq()}@example.test` } }));
       assert.equal(res.statusCode, 200);
       assert.match(res.json().message, /If an account exists/);
+      await bareCtx.background.waitForInFlight();
       await settle();
       assert.equal(stub.requests.length, before, 'nothing can be sent — and nothing pretends to');
 

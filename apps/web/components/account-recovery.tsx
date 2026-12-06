@@ -21,7 +21,6 @@
  */
 import * as React from 'react';
 import Link from 'next/link';
-import { useSearchParams } from 'next/navigation';
 import { api, ApiError } from '@/lib/api';
 import { useAuth } from '@/components/auth-context';
 import { Alert, Badge, Button, Field, Input, Spinner, buttonClass } from '@/components/ui';
@@ -33,7 +32,8 @@ import {
   formatCountdown,
   newPasswordProblems,
   retryAfterMsFromMessage,
-  tokenFromSearchParams,
+  readAccountToken,
+  stripTokenFromUrl,
 } from '@/lib/account-recovery';
 
 const CARD = 'space-y-4 rounded-lg border border-ink-700 bg-ink-800 p-6';
@@ -238,14 +238,23 @@ export function ResetPasswordForm({ token, onSignedIn }: { token: string; onSign
 /* Verify email                                                        */
 /* ------------------------------------------------------------------ */
 
-export function VerifyEmailPanel({ token }: { token: string | null }) {
-  const [state, setState] = React.useState<'idle' | 'verifying' | 'verified' | 'already' | 'invalid' | 'error'>(
-    token ? 'verifying' : 'invalid',
+export function VerifyEmailPanel({ token }: { token: string | null | undefined }) {
+  // `undefined` = still reading the link (client-only fragment), `null` = no
+  // valid token. The initial state is derived from the prop so the very first
+  // paint is already right (an invalid link never flashes a spinner).
+  const [state, setState] = React.useState<'verifying' | 'verified' | 'already' | 'invalid' | 'error'>(
+    token === null ? 'invalid' : 'verifying',
   );
+  const [attempt, setAttempt] = React.useState(0);
 
   React.useEffect(() => {
-    if (!token) return;
+    if (token === undefined) return; // still reading the link (client-only fragment)
+    if (token === null) {
+      setState('invalid');
+      return;
+    }
     let cancelled = false;
+    setState('verifying');
     api
       .verifyEmail({ token })
       .then((res) => {
@@ -259,12 +268,12 @@ export function VerifyEmailPanel({ token }: { token: string | null }) {
     return () => {
       cancelled = true;
     };
-  }, [token]);
+  }, [token, attempt]);
 
   if (state === 'verifying') {
     return (
       <div className={CARD}>
-        <Spinner label="Verifying your email address" />
+        <Spinner label={token === undefined ? 'Reading your verification link' : 'Verifying your email address'} />
       </div>
     );
   }
@@ -300,8 +309,11 @@ export function VerifyEmailPanel({ token }: { token: string | null }) {
     return (
       <div className={CARD}>
         <Alert tone="danger" title="Verification failed" role="alert">
-          Something went wrong on our side. Please try the link again in a moment.
+          Something went wrong on our side. Please try again in a moment.
         </Alert>
+        <Button type="button" className="w-full" onClick={() => setAttempt((n) => n + 1)}>
+          Try again
+        </Button>
         <BackToSignIn />
       </div>
     );
@@ -458,18 +470,35 @@ export function AccountScreen({ children }: { children: React.ReactNode }) {
 /* ------------------------------------------------------------------ */
 
 /**
- * Reads `?token=` from the link. Must be rendered inside a `<Suspense>`
- * boundary (Next 15: `useSearchParams` during prerender). The token is kept
- * in component state only — never persisted, never rendered.
+ * Reads the token from the URL fragment (`#token=…`) on mount — the fragment
+ * exists only in the browser, never on the server — then scrubs it from the
+ * address bar so it does not linger in history, synced URLs or screenshots.
+ * `undefined` = still reading (spinner), `null` = no valid token.
  */
+function useLinkToken(): string | null | undefined {
+  const [token, setToken] = React.useState<string | null | undefined>(undefined);
+  React.useEffect(() => {
+    if (typeof window === 'undefined') return;
+    setToken(readAccountToken({ hash: window.location.hash, search: window.location.search }));
+    const { pathname, search, hash } = window.location;
+    if (search.includes('token=') || hash.includes('token=')) {
+      window.history.replaceState(window.history.state, '', stripTokenFromUrl({ pathname, search, hash }));
+    }
+  }, []);
+  return token;
+}
+
 export function ResetPasswordScreen() {
-  const params = useSearchParams();
   const { refresh } = useAuth();
-  // Captured once; the address bar is then scrubbed so the token does not
-  // linger in history, screenshots or browser-synced URLs.
-  const [token] = React.useState(() => tokenFromSearchParams(params));
-  useScrubTokenFromAddressBar(token !== null);
-  if (!token) {
+  const token = useLinkToken();
+  if (token === undefined) {
+    return (
+      <div className={CARD}>
+        <Spinner label="Reading your reset link" />
+      </div>
+    );
+  }
+  if (token === null) {
     return (
       <div className={CARD}>
         <Alert tone="danger" title="This link is not valid" role="alert">
@@ -486,18 +515,6 @@ export function ResetPasswordScreen() {
 }
 
 export function VerifyEmailScreen() {
-  const params = useSearchParams();
-  const [token] = React.useState(() => tokenFromSearchParams(params));
-  useScrubTokenFromAddressBar(token !== null);
+  const token = useLinkToken();
   return <VerifyEmailPanel token={token} />;
-}
-
-function useScrubTokenFromAddressBar(active: boolean) {
-  React.useEffect(() => {
-    if (!active || typeof window === 'undefined') return;
-    const url = new URL(window.location.href);
-    if (!url.searchParams.has('token')) return;
-    url.searchParams.delete('token');
-    window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`);
-  }, [active]);
 }

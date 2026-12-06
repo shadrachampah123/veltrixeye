@@ -79,8 +79,10 @@ export async function authRoutes(app: FastifyInstance, ctx: AppContext, config: 
       .catch(() => null);
     void reply.code(201).send({ user });
     if (verification?.issued) {
-      void ctx.accountEmails
-        .sendEmailVerification({ userId: user.id, recipient: user.email, token: verification.token, kind: 'verify', displayName: user.name })
+      void ctx.background
+        .track(
+          ctx.accountEmails.sendEmailVerification({ userId: user.id, recipient: user.email, token: verification.token, kind: 'verify', displayName: user.name }),
+        )
         .catch(() => console.error('[account-email] verification send failed'));
     }
     return reply;
@@ -151,7 +153,7 @@ export async function authRoutes(app: FastifyInstance, ctx: AppContext, config: 
  * whether the email is registered.
  */
 let dummyHashPromise: Promise<string> | null = null;
-export async function dummyVerify(password: string): Promise<boolean> {
+async function dummyVerify(password: string): Promise<boolean> {
   dummyHashPromise ??= hashPassword('veltrixeye-dummy-hash-password');
   const hash = await dummyHashPromise;
   return verifyPassword(hash, password);

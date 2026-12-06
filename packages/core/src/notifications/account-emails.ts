@@ -66,9 +66,16 @@ export function resolveAppOrigin(origin: string | null | undefined): string {
   return DEFAULT_APP_ORIGIN;
 }
 
-/** Build a link; the token is URL-component encoded (base64url is already URL-safe). */
+/**
+ * Build a link. The token travels in the URL FRAGMENT (`#token=…`), never in
+ * the query string: fragments are not sent to any server, so the token cannot
+ * show up in hosting access logs, in the `Referer` header of the page's
+ * same-origin `/api/*` calls (proxied to the API host), in analytics, or in
+ * link-scanner fetches. The browser keeps the fragment client-side only;
+ * the page reads it once and scrubs it from the address bar.
+ */
 export function accountLinkUrl(appOrigin: string, path: '/reset-password' | '/verify-email', token: string): string {
-  return `${resolveAppOrigin(appOrigin)}${path}?token=${encodeURIComponent(token)}`;
+  return `${resolveAppOrigin(appOrigin)}${path}#token=${encodeURIComponent(token)}`;
 }
 
 export function escapeHtml(value: string): string {

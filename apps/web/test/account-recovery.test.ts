@@ -25,24 +25,37 @@ import {
   newPasswordProblems,
   passwordProblem,
   retryAfterMsFromMessage,
-  tokenFromSearchParams,
+  readAccountToken,
+  stripTokenFromUrl,
 } from '../lib/account-recovery';
 
 const TOKEN = 'A'.repeat(42) + 'b';
 const render = (element: React.ReactElement) => renderToStaticMarkup(element);
 
-test('tokenFromSearchParams — accepts exactly one well-formed 43-char base64url token', () => {
-  assert.equal(tokenFromSearchParams(new URLSearchParams(`?token=${TOKEN}`)), TOKEN);
-  assert.equal(tokenFromSearchParams(new URLSearchParams('?token=abc')), null, 'too short');
-  assert.equal(tokenFromSearchParams(new URLSearchParams('?token=')), null, 'empty');
-  assert.equal(tokenFromSearchParams(new URLSearchParams('')), null, 'missing');
-  assert.equal(tokenFromSearchParams(new URLSearchParams('?code=xyz')), null, 'other parameter');
-  assert.equal(tokenFromSearchParams(new URLSearchParams(`?token=${'a'.repeat(44)}`)), null, 'too long');
-  assert.equal(tokenFromSearchParams(new URLSearchParams(`?token=${'a'.repeat(42)}+`)), null, 'wrong alphabet (+)');
-  assert.equal(tokenFromSearchParams(new URLSearchParams(`?token=${'a'.repeat(42)}/`)), null, 'wrong alphabet (/)');
-  assert.equal(tokenFromSearchParams(new URLSearchParams(`?token=${TOKEN}&token=${TOKEN}`)), null, 'duplicated parameter');
-  assert.equal(tokenFromSearchParams(new URLSearchParams('?token=%3Cscript%3Ealert(1)%3C%2Fscript%3E')), null, 'markup is not a token');
-  assert.equal(tokenFromSearchParams(new URLSearchParams('?token=javascript%3Aalert(1)')), null);
+test('readAccountToken — the token comes from the URL fragment (never sent to a server); exactly one well-formed 43-char base64url value', () => {
+  assert.equal(readAccountToken({ hash: `#token=${TOKEN}` }), TOKEN, 'fragment');
+  assert.equal(readAccountToken({ search: `?token=${TOKEN}` }), TOKEN, 'query fallback for a hand-edited link');
+  assert.equal(readAccountToken({ hash: `#token=${TOKEN}`, search: '?token=other' }), TOKEN, 'fragment wins over query');
+  assert.equal(readAccountToken({ hash: '#token=abc' }), null, 'too short');
+  assert.equal(readAccountToken({ hash: '#token=' }), null, 'empty');
+  assert.equal(readAccountToken({}), null, 'missing');
+  assert.equal(readAccountToken({ hash: '#code=xyz' }), null, 'other parameter');
+  assert.equal(readAccountToken({ hash: `#token=${'a'.repeat(44)}` }), null, 'too long');
+  assert.equal(readAccountToken({ hash: `#token=${'a'.repeat(42)}+` }), null, 'wrong alphabet (+)');
+  assert.equal(readAccountToken({ hash: `#token=${'a'.repeat(42)}/` }), null, 'wrong alphabet (/)');
+  assert.equal(readAccountToken({ hash: `#token=${TOKEN}&token=${TOKEN}` }), null, 'duplicated parameter');
+  assert.equal(readAccountToken({ hash: '#token=%3Cscript%3Ealert(1)%3C%2Fscript%3E' }), null, 'markup is not a token');
+  assert.equal(readAccountToken({ hash: '#token=javascript%3Aalert(1)' }), null);
+  // A malformed fragment never falls through to a query value.
+  assert.equal(readAccountToken({ hash: '#token=abc', search: `?token=${TOKEN}` }), null);
+});
+
+test('stripTokenFromUrl — removes the token from both hash and query, keeps everything else', () => {
+  assert.equal(stripTokenFromUrl({ pathname: '/reset-password', search: '', hash: `#token=${TOKEN}` }), '/reset-password');
+  assert.equal(stripTokenFromUrl({ pathname: '/verify-email', search: `?token=${TOKEN}&utm=x`, hash: '' }), '/verify-email?utm=x');
+  assert.equal(stripTokenFromUrl({ pathname: '/verify-email', search: '?a=1', hash: `#token=${TOKEN}` }), '/verify-email?a=1');
+  assert.equal(stripTokenFromUrl({ pathname: '/reset-password', search: '', hash: '' }), '/reset-password');
+  assert.ok(!stripTokenFromUrl({ pathname: '/reset-password', search: `?token=${TOKEN}`, hash: `#token=${TOKEN}` }).includes(TOKEN));
 });
 
 test('password policy helper mirrors the API policy and adds the confirmation check', () => {
@@ -102,6 +115,9 @@ test('VerifyEmailPanel — invalid link: alert with a way forward; valid token: 
   assert.match(invalid, /role="alert"/);
   assert.match(invalid, /not valid/);
   assert.match(invalid, /href="\/login"/);
+  const reading = render(React.createElement(VerifyEmailPanel, { token: undefined }));
+  assert.match(reading, /Reading your verification link/);
+  assert.match(reading, /role="status"/);
   const verifying = render(React.createElement(VerifyEmailPanel, { token: TOKEN }));
   assert.match(verifying, /Verifying your email address/);
   assert.match(verifying, /role="status"/);

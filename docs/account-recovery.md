@@ -13,8 +13,8 @@ activated** — see [Remaining manual configuration](#remaining-manual-configura
 | Journey | Where | What happens |
 | --- | --- | --- |
 | Forgot password | `/forgot-password` (linked from `/login`) | Enters an e-mail address. The screen always shows the same confirmation, whether or not the address is registered. If it is, a single-use link is mailed. |
-| Reset password | `/reset-password?token=…` (from the e-mail) | Chooses a new password under the existing policy (8–128 chars, ≥1 letter, ≥1 digit), with confirmation and show/hide toggles. On success every other device is signed out and this device is signed in. |
-| Verify e-mail | `/verify-email?token=…` (from the e-mail, also sent at registration) | Confirms the address. Opening a used link again is harmless (`already_verified`). |
+| Reset password | `/reset-password#token=…` (from the e-mail) | Chooses a new password under the existing policy (8–128 chars, ≥1 letter, ≥1 digit), with confirmation and show/hide toggles. On success every other device is signed out and this device is signed in. |
+| Verify e-mail | `/verify-email#token=…` (from the e-mail, also sent at registration) | Confirms the address. Opening a used link again is harmless (`already_verified`). |
 | Resend verification | Settings → Profile card, or the dashboard banner while unverified | Sends a new link (previous links die). 60 s cooldown, 5 per hour, 5 per 15 min per IP. |
 
 Verification is a **trust signal, never an access gate**: accounts whose
@@ -70,7 +70,8 @@ involved (Render Free has none; see `docs/operations-scheduling.md`).
 | Supersession | Issuing a link revokes every unconsumed link of the same purpose for that user; a completed reset also revokes the remaining reset links. |
 | Purpose-bound | A reset token cannot verify an e-mail and vice versa (`purpose` is in every lookup). |
 | Address-bound | A verification link only verifies the address it was mailed to (`recipient` vs `users.email`). |
-| Per-account throttle | 1 issue / 60 s and 5 / rolling hour per user **and purpose**, serialised with a transaction-scoped advisory lock so concurrent requests cannot both pass. Refusals return `{ issued: false, reason, retryAfterMs }` and mint nothing. |
+| Per-account throttle | 1 issue / 60 s and 5 / rolling hour per user **and purpose**, serialised with a transaction-scoped advisory lock taken **non-blocking** (`pg_try_advisory_xact_lock`) so concurrent requests cannot both pass — and a request that finds the lock held is refused immediately as `cooldown` instead of waiting on a pooled connection (a burst for one account cannot pin the pool). Refusals return `{ issued: false, reason, retryAfterMs }` and mint nothing. |
+| Dies with the password | A password **change** (`POST /api/users/me/password`) revokes every outstanding reset link in the same transaction as the session revocation, as does a completed reset. A link requested before a change can therefore never be used after it. |
 | Per-IP throttle | Fastify route limits keyed on `req.ip` (trust-proxy pinned; see `docs/security.md`): forgot-password 5 / 15 min, reset-password 10 / 15 min, verify-email 20 / 15 min, resend 5 / 15 min, under the global 300 / min. |
 
 Password reset is **one transaction**: consume token → replace `users.password_hash`
@@ -88,7 +89,7 @@ of a used link returns `already_verified` and changes nothing.
 
 | Method & path | Auth | Rate limit (IP) | Responses |
 | --- | --- | --- | --- |
-| `POST /api/auth/forgot-password` `{email}` | anonymous | 5 / 15 min | **Always** `200 {ok:true, message}` with the identical `FORGOT_PASSWORD_MESSAGE` (contracts) — known, unknown, throttled. Body validation errors → 400 `invalid_input`. Timing parity: both known and unknown paths run an Argon2 verify. |
+| `POST /api/auth/forgot-password` `{email}` | anonymous | 5 / 15 min | **Always** `200 {ok:true, message}` with the identical `FORGOT_PASSWORD_MESSAGE` (contracts) — known, unknown, throttled. Body validation errors → 400 `invalid_input`. Timing parity is **structural**: the generic answer is sent *before* any account-specific work (lookup, mint, audit, mail) starts — that work runs afterwards as tracked background work — so the response latency cannot depend on whether the address exists or on the provider. |
 | `POST /api/auth/reset-password` `{token, password}` | anonymous | 10 / 15 min | `200 {ok:true}` + fresh session cookie; `400 invalid_input` ("Invalid or expired link") for unknown/used/expired/revoked/race-lost tokens; `400` with `fields.password` / `fields.token` for policy or shape failures (the token is **not** consumed by a refused password). |
 | `POST /api/auth/verify-email` `{token}` | anonymous | 20 / 15 min | `200 {verified:true, status:'verified'}` · `200 {verified:true, status:'already_verified'}` · `400 invalid_input` ("This verification link is invalid, has expired or has already been used.") |
 | `GET /api/auth/email-verification` | session | — | `{verified, verifiedAt, pending, expiresAt, resendAfterMs, emailConfigured}` |
@@ -121,7 +122,12 @@ fallback. The Resend adapter now sends the optional `html` alternative from
 `AccountEmailSender` (`apps/api/src/account-emails.ts`) sends **after** the
 HTTP response (provider latency never widens the timing gap, provider failures
 never fail the request), with **one retry** for `retryable`/`timeout` and the
-same `Idempotency-Key` on both attempts. It deliberately does **not** use the
+same `Idempotency-Key` on both attempts. Every post-response send (and the
+forgot-password lookup/mint/audit) is registered with `BackgroundTasks`
+(`apps/api/src/background-tasks.ts`); the API's `onClose` — which the Render
+shutdown handler (`SIGTERM` → stop tickers → `app.close()`) awaits before
+`pool.end()` — drains in-flight work (bounded by `2 × email timeout + 1 s`) so a
+mail promised just before a deploy is not lost to `process.exit`. It deliberately does **not** use the
 outbox: the outbox persists rendered bodies, which would store a bearer token
 in the database.
 
@@ -189,20 +195,29 @@ production web origin, which is what a real recipient needs anyway.
   announcements), `VerifyEmailPanel` (named spinner, success / already /
   invalid / error states), `EmailVerificationControl` (badge + resend with
   `mm:ss` countdown), `EmailVerificationBanner` (dashboard, only while
-  unverified), screen wrappers that read `?token=` inside `<Suspense>`.
+  unverified), screen wrappers that read `#token=` from the URL fragment on
+  mount (client-only; no `<Suspense>` needed).
 * `apps/web/lib/account-recovery.ts` — pure helpers: token shape check before
   any request, password policy mirror, 429 wait parsing, countdown format.
 * `/login` gained a "Forgot password?" link; Settings → Profile shows the
   verified/unverified badge and the resend control.
 
 The token is kept in component state only — never in `localStorage`, a cookie
-or the rendered markup — and is sent once. Because the link itself carries the
-token in its query string, the screens remove it from the address bar
-(`history.replaceState`) as soon as it has been read, so it does not linger in
-browser history, synced URLs or screenshots. What cannot be controlled is the
-web host's request log for the initial page load (Vercel) — a property of every
-e-mail-link flow; the token is single-use and short-lived, which bounds the
-exposure.
+or the rendered markup — and is sent once. The link carries the token in the
+**URL fragment** (`/reset-password#token=…`), never in the query string: a
+fragment is not sent to any server, so the token is absent from the web host's
+and API host's request logs, from `Referer` headers (the page's same-origin
+`/api/*` calls are proxied to the API host), from analytics and from
+link-scanner fetches. The screens read the fragment once on mount and then
+scrub it from the address bar (`history.replaceState`) so it does not linger in
+browser history, synced URLs or screenshots. The web app sets
+`Referrer-Policy: strict-origin-when-cross-origin` (API responses:
+`no-referrer`) as defence in depth; there is no analytics script on these
+pages. Links issued by earlier builds used `?token=` — the screens still accept
+such a value (same validation, same scrub) but no `?token=` link is produced
+any more. What cannot be controlled is a screenshot or a copied URL taken by
+the recipient before the scrub — the token is single-use and short-lived,
+which bounds the exposure.
 
 ## 9. Remaining manual configuration (owner)
 

@@ -10,7 +10,6 @@ import type { AppContext } from '../app.js';
 import type { AppConfig } from '../config.js';
 import { sendZodError } from '../errors.js';
 import { createSessionAuth, setSessionCookie, clearSessionCookie, type AuthenticatedRequest } from '../session-auth.js';
-import { dummyVerify } from './auth.js';
 
 /**
  * Account recovery + e-mail verification routes (Batch 2, migration 0042).
@@ -20,7 +19,11 @@ import { dummyVerify } from './auth.js';
  *  POST /api/auth/forgot-password        (anonymous)
  *    - Account enumeration: the response is byte-for-byte identical whether or
  *      not the address exists, and whether or not the per-account throttle
- *      refused a new link. Timing parity: both paths run an Argon2 verify.
+ *      refused a new link. Timing parity is STRUCTURAL: the generic response
+ *      is sent before any account-specific work starts, so its latency cannot
+ *      depend on a lookup, a transaction or a provider. The lookup, the token
+ *      mint, the audit row and the mail run afterwards as tracked background
+ *      work (drained on shutdown — see BackgroundTasks).
  *    - E-mail bombing: per-IP 5 / 15 min (plugin) AND per-account 1 / 60 s,
  *      5 / hour (AccountTokenService, serialised by an advisory lock).
  *    - The link is single-use, 30 min, stored only as a SHA-256 digest.
@@ -67,47 +70,41 @@ export async function accountRecoveryRoutes(app: FastifyInstance, ctx: AppContex
         return;
       }
       const { email } = parsed.data;
-      const user = await ctx.users.findByEmail(email);
+      const ip = req.ip;
+      const userAgent = userAgentOf(req);
 
-      // Timing parity: a known address costs one Argon2 verify + one small
-      // transaction; an unknown one costs the same verify. The response body
-      // is identical in every case.
-      const parity = dummyVerify(email);
-      let issued: { token: string } | null = null;
-      if (user) {
-        const result = await ctx.accountTokens.issue({
-          userId: user.id,
-          purpose: 'password_reset',
-          recipient: user.email,
-          ip: req.ip,
-        });
-        if (result.issued) issued = { token: result.token };
-        await ctx.audit.log({
-          userId: user.id,
-          action: 'auth.password_reset_requested',
-          ip: req.ip,
-          userAgent: userAgentOf(req),
-          // No address, no token: just whether a link was minted or throttled.
-          metadata: { link: issued ? 'issued' : 'throttled' },
-        });
-      } else {
-        await ctx.audit.log({
-          action: 'auth.password_reset_requested',
-          ip: req.ip,
-          userAgent: userAgentOf(req),
-          metadata: { account: 'unknown' },
-        });
-      }
-      await parity;
-
+      // Structural timing parity: the answer goes out BEFORE anything that
+      // could depend on the account — no lookup, no transaction, no provider
+      // call is observable from the client, for existing and non-existing
+      // addresses alike.
       void reply.code(200).send({ ok: true, message: FORGOT_PASSWORD_MESSAGE });
-      if (user && issued) {
-        // After the response: provider latency must not widen the timing gap
-        // and a provider failure must not fail the request.
-        void ctx.accountEmails
-          .sendPasswordReset({ userId: user.id, recipient: user.email, token: issued.token, displayName: user.name })
-          .catch(() => console.error('[account-email] password reset send failed'));
-      }
+
+      void ctx.background
+        .track(
+          (async () => {
+            const user = await ctx.users.findByEmail(email);
+            if (!user) {
+              await ctx.audit.log({ action: 'auth.password_reset_requested', ip, userAgent, metadata: { account: 'unknown' } });
+              return;
+            }
+            const result = await ctx.accountTokens.issue({ userId: user.id, purpose: 'password_reset', recipient: user.email, ip });
+            await ctx.audit.log({
+              userId: user.id,
+              action: 'auth.password_reset_requested',
+              ip,
+              userAgent,
+              // No address, no token: just whether a link was minted or throttled.
+              metadata: { link: result.issued ? 'issued' : 'throttled' },
+            });
+            if (result.issued) {
+              // A provider failure must not fail (or delay) the request.
+              await ctx.accountEmails
+                .sendPasswordReset({ userId: user.id, recipient: user.email, token: result.token, displayName: user.name })
+                .catch(() => console.error('[account-email] password reset send failed'));
+            }
+          })(),
+        )
+        .catch(() => console.error('[account-recovery] forgot-password background processing failed'));
     },
   );
 
@@ -244,8 +241,8 @@ export async function accountRecoveryRoutes(app: FastifyInstance, ctx: AppContex
       }
       await ctx.audit.log({ userId: user.id, action: 'auth.email_verification_resent', ip: req.ip, userAgent: userAgentOf(req), metadata: { link: 'issued' } });
       void reply.code(200).send({ status: 'sent', resendAfterMs: ACCOUNT_TOKEN_RESEND_COOLDOWN_MS });
-      void ctx.accountEmails
-        .sendEmailVerification({ userId: user.id, recipient: user.email, token: issued.token, kind: 'resend', displayName: user.name })
+      void ctx.background
+        .track(ctx.accountEmails.sendEmailVerification({ userId: user.id, recipient: user.email, token: issued.token, kind: 'resend', displayName: user.name }))
         .catch(() => console.error('[account-email] verification resend failed'));
     },
   );

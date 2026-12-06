@@ -163,8 +163,9 @@ none of which this repository change performs:
 2. **After deploy:** `/api/health/ready` must report 42/42 migrations
    (`0042_account_email_verification.sql` applied; additive, no data rewrite).
 3. **Smoke test (team mailbox only):** `/forgot-password` → mail from the
-   verified sender → `/reset-password?token=…` → new password works, other
-   devices signed out. Registration → verification mail → `/verify-email?token=…`
+   verified sender → `/reset-password#token=…` (token in the URL fragment) →
+   new password works, other devices signed out. Registration → verification
+   mail → `/verify-email#token=…`
    → Settings shows **Verified**. Opening the same link again shows
    "Already verified".
 4. **If reset mail does not arrive:** Render log, grep `account-email`.

@@ -104,6 +104,13 @@ export class AccountTokenService {
    * purpose. Enforces the per-account cooldown and hourly cap; a refused issue
    * returns `{ issued: false }` and the caller MUST answer exactly as it would
    * for a successful one (no account-existence or throttle oracle).
+   *
+   * Concurrency: issuance for one user + purpose is serialised by a
+   * transaction-scoped advisory lock, taken NON-BLOCKING (`pg_try_…`). Two
+   * simultaneous requests cannot both pass the cooldown check (the loser is
+   * refused as `cooldown`), and the loser never waits while holding a pooled
+   * connection — a burst of concurrent requests for one account therefore
+   * costs one connection, not one per request.
    */
   async issue(input: { userId: string; purpose: AccountTokenPurpose; recipient: string; ip?: string | null }): Promise<IssueResult> {
     const now = this.now();
@@ -112,8 +119,17 @@ export class AccountTokenService {
     try {
       await client.query('BEGIN');
       // Serialise issuance per user + purpose: two concurrent requests must not
-      // both pass the cooldown/cap check and mint two live tokens.
-      await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`account-token:${input.purpose}:${input.userId}`]);
+      // both pass the cooldown/cap check and mint two live tokens. The lock is
+      // tried, not waited for: a request that cannot take it is treated exactly
+      // like a request inside the cooldown (which, in effect, it is).
+      const locked = await client.query<{ locked: boolean }>(
+        'SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0)) AS locked',
+        [`account-token:${input.purpose}:${input.userId}`],
+      );
+      if (locked.rows[0]?.locked !== true) {
+        await client.query('ROLLBACK');
+        return { issued: false, reason: 'cooldown', retryAfterMs: ACCOUNT_TOKEN_RESEND_COOLDOWN_MS };
+      }
 
       const recent = await client.query<{ created_at: Date }>(
         `SELECT created_at FROM account_tokens

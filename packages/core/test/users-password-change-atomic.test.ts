@@ -6,12 +6,14 @@ import { fileURLToPath } from 'node:url';
 import type pg from 'pg';
 import { startEmbeddedPostgres, stopEmbeddedPostgres } from '../../../scripts/db/embedded.mjs';
 import { createPool } from '../src/db/pool.js';
-import { runMigrations, MIGRATIONS_DIR, UserService, SessionService } from '../src/index.js';
+import { runMigrations, MIGRATIONS_DIR, UserService, SessionService, AccountTokenService, hashPassword } from '../src/index.js';
 
 // ---------------------------------------------------------------------------
-// Password change must replace the hash and revoke every session ATOMICALLY.
-// Before this method existed the route ran the two writes separately, so a
-// crash between them left other devices signed in after the password changed.
+// Password change must replace the hash, revoke every session AND revoke every
+// outstanding password-reset link ATOMICALLY (Batch 2 review finding: a reset
+// link requested before the change used to survive it and could then be used
+// to take the account over). Before this method existed the route ran the
+// writes separately, so a crash between them left other devices signed in.
 // ---------------------------------------------------------------------------
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -34,13 +36,14 @@ describe('UserService.replacePasswordAndRevokeSessions — transaction wiring', 
     return { log, pool: { connect: async () => client } as unknown as pg.Pool };
   }
 
-  test('happy path: BEGIN → UPDATE users → UPDATE sessions → COMMIT on one client, then release', async () => {
+  test('happy path: BEGIN → UPDATE users → UPDATE sessions → UPDATE account_tokens → COMMIT on one client, then release', async () => {
     const { log, pool } = fakePool();
     await new UserService(pool).replacePasswordAndRevokeSessions('user-1', 'new-hash');
     assert.deepEqual(log, [
       'BEGIN',
       'UPDATE users SET password_hash = $2 WHERE id = $1 AND deleted_at IS NULL',
       'UPDATE sessions SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL',
+      "UPDATE account_tokens SET revoked_at = now() WHERE user_id = $1 AND purpose = 'password_reset' AND consumed_at IS NULL AND revoked_at IS NULL",
       'COMMIT',
       'RELEASE',
     ]);
@@ -64,6 +67,16 @@ describe('UserService.replacePasswordAndRevokeSessions — transaction wiring', 
     assert.ok(!log.some((l) => l.startsWith('UPDATE sessions')), 'sessions untouched');
     assert.equal(log.filter((l) => l === 'ROLLBACK').length, 1);
     assert.equal(log.at(-1), 'RELEASE');
+  });
+
+  test('a failure while revoking the reset links rolls back everything — the hash and the sessions are NOT committed', async () => {
+    const { log, pool } = fakePool(/UPDATE account_tokens/);
+    const users = new UserService(pool);
+    await assert.rejects(() => users.replacePasswordAndRevokeSessions('u1', 'new-hash'), /injected failure/);
+    assert.ok(!log.includes('COMMIT'), 'no COMMIT after a failed statement');
+    assert.equal(log.filter((l) => l === 'ROLLBACK').length, 1, 'exactly one ROLLBACK');
+    assert.ok(log.indexOf('ROLLBACK') > log.indexOf('UPDATE sessions'), 'rollback follows the session write');
+    assert.equal(log.at(-1), 'RELEASE', 'the client is always released');
   });
 
   test('unknown user → not found, rolled back, no session write', async () => {
@@ -127,6 +140,46 @@ describe('UserService.replacePasswordAndRevokeSessions — real effects (embedde
     );
     assert.equal(stillActive.rows[0]?.n, '0', 'no session survives the password change');
     for (const s of created) assert.equal(await sessions.findByToken(s.token), null, 'every token is now invalid');
+  });
+
+  test('a password change revokes every outstanding password-reset link; the link can no longer reset the password', async () => {
+    assert.ok(pool);
+    const users = new UserService(pool);
+    const tokens = new AccountTokenService(pool);
+    const passwordHash = await hashPassword('correct-horse-1');
+    const user = await users.create({ email: 'stale-link@example.com', passwordHash, name: 'Stale' });
+    const issued = await tokens.issue({ userId: user.id, purpose: 'password_reset', recipient: user.email });
+    assert.equal(issued.issued, true);
+    assert.ok(issued.token);
+    assert.equal(await tokens.isValid(issued.token, 'password_reset'), true, 'the link is live before the change');
+
+    await users.replacePasswordAndRevokeSessions(user.id, 'changed-hash');
+
+    assert.equal(await tokens.isValid(issued.token, 'password_reset'), false, 'the link is dead after the change');
+    assert.equal(await tokens.consumePasswordReset(issued.token, 'attacker-hash'), null, 'presenting it resets nothing');
+    const row = await users.findById(user.id);
+    assert.equal(row?.password_hash, 'changed-hash', 'the hash written by the password change is untouched');
+    const live = await pool!.query<{ n: string }>(
+      `SELECT count(*)::text AS n FROM account_tokens WHERE user_id = $1 AND purpose = 'password_reset' AND consumed_at IS NULL AND revoked_at IS NULL`,
+      [user.id],
+    );
+    assert.equal(live.rows[0]?.n, '0');
+    const revoked = await pool!.query<{ n: string }>(
+      `SELECT count(*)::text AS n FROM account_tokens WHERE user_id = $1 AND purpose = 'password_reset' AND revoked_at IS NOT NULL`,
+      [user.id],
+    );
+    assert.equal(revoked.rows[0]?.n, '1', 'the row is marked revoked (kept for audit, not deleted)');
+  });
+
+  test('a password change leaves verification links alone', async () => {
+    assert.ok(pool);
+    const users = new UserService(pool);
+    const tokens = new AccountTokenService(pool);
+    const user = await users.create({ email: 'verify-kept@example.com', passwordHash: 'h', name: 'Verify' });
+    const issued = await tokens.issue({ userId: user.id, purpose: 'email_verification', recipient: user.email });
+    assert.equal(issued.issued, true);
+    await users.replacePasswordAndRevokeSessions(user.id, 'h2');
+    assert.equal(await tokens.isValid(issued.token, 'email_verification'), true, 'verification links are unrelated to the password');
   });
 
   test('an unknown user id changes nothing', async () => {

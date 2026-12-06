@@ -17,15 +17,35 @@ export const FORGOT_PASSWORD_HINT =
   'If an account exists for that email address, a password reset link is on its way. The link expires in 30 minutes.';
 
 /**
- * Extract the token from a link's query string. Returns `null` for anything
- * that is not exactly a 43-character base64url token (missing, empty, wrong
- * length, wrong alphabet, repeated parameter).
+ * Extract the token from the link the e-mail opened. The token lives in the
+ * URL FRAGMENT (`/reset-password#token=…`), which browsers never send to a
+ * server — so it is absent from hosting access logs, `Referer` headers,
+ * analytics and link-scanner fetches. A `?token=` query value is still
+ * accepted as a fallback (same validation), e.g. for a hand-edited link.
+ *
+ * Returns `null` for anything that is not exactly one well-formed
+ * 43-character base64url token (missing, empty, wrong length, wrong
+ * alphabet, repeated parameter).
  */
-export function tokenFromSearchParams(params: URLSearchParams): string | null {
-  const all = params.getAll('token');
-  if (all.length !== 1) return null;
-  const value = all[0];
-  return ACCOUNT_TOKEN_PATTERN.test(value) ? value : null;
+export function readAccountToken(location: { hash?: string; search?: string }): string | null {
+  const from = (raw: string | undefined) => {
+    const params = new URLSearchParams((raw ?? '').replace(/^[?#]/, ''));
+    const all = params.getAll('token');
+    return all.length === 1 ? all[0] : null;
+  };
+  const candidate = from(location.hash) ?? from(location.search);
+  return candidate !== null && ACCOUNT_TOKEN_PATTERN.test(candidate) ? candidate : null;
+}
+
+/** Path + search + hash with every `token` value removed (address-bar scrub). */
+export function stripTokenFromUrl(url: { pathname: string; search: string; hash: string }): string {
+  const strip = (raw: string, prefix: string) => {
+    const params = new URLSearchParams(raw.replace(/^[?#]/, ''));
+    params.delete('token');
+    const text = params.toString();
+    return text ? `${prefix}${text}` : '';
+  };
+  return `${url.pathname}${strip(url.search, '?')}${strip(url.hash, '#')}`;
 }
 
 /** The policy problem with `password`, or null when it is acceptable. */

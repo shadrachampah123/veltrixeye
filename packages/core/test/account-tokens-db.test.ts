@@ -11,7 +11,9 @@
  *  - TTLs are 30 min (reset) / 24 h (verification) and expiry is enforced;
  *  - issuance is single-use-superseding: a new link revokes the previous one;
  *  - the per-account throttle (60 s cooldown, 5 per hour) holds even for
- *    concurrent issuance (advisory-lock serialisation);
+ *    concurrent issuance (advisory-lock serialisation); the lock is taken
+ *    NON-BLOCKING, so a burst for one account never pins the pool (review
+ *    finding: a loser used to wait, holding a connection, for the winner);
  *  - a password reset is ONE transaction: token consumed, password replaced,
  *    every session revoked, every other reset link revoked — and of many
  *    concurrent presenters of the same link exactly one wins;
@@ -53,6 +55,7 @@ const HOUR = 60 * MINUTE;
 
 let stopDb: () => Promise<void>;
 let pool: pg.Pool;
+let dbUrl: string;
 
 before(async () => {
   const testDir = path.join(REPO_ROOT, '.test');
@@ -65,6 +68,7 @@ before(async () => {
     password: randomBytes(16).toString('hex'),
     database: 'veltrixeye_account_tokens',
   });
+  dbUrl = db.dbUrl;
   pool = createPool({ databaseUrl: db.dbUrl });
   await runMigrations(pool, MIGRATIONS_DIR);
   stopDb = async () => {
@@ -283,6 +287,61 @@ describe('AccountTokenService.issue', () => {
     );
     assert.equal(results.filter((r) => r.issued).length, 1, 'the cooldown + advisory lock admit one request');
     assert.equal((await liveTokens(user.id, 'password_reset')).length, 1);
+  });
+
+  test('the issuance lock is NON-BLOCKING: a request arriving while another holds it is refused as cooldown at once, not parked on a connection', async () => {
+    // A dedicated 2-connection pool so the scenario is fully deterministic:
+    // one connection holds the per-account lock inside an open transaction.
+    const small = createPool({ databaseUrl: dbUrl, max: 2 });
+    try {
+      const service = new AccountTokenService(small);
+      const user = await createUser(`lock-holder-${randomBytes(4).toString('hex')}@example.com`);
+      const holder = await small.connect();
+      try {
+        await holder.query('BEGIN');
+        await holder.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`account-token:password_reset:${user.id}`]);
+
+        const t0 = Date.now();
+        const refused = await service.issue({ userId: user.id, purpose: 'password_reset', recipient: user.email });
+        const elapsed = Date.now() - t0;
+        assert.deepEqual(refused, { issued: false, reason: 'cooldown', retryAfterMs: ACCOUNT_TOKEN_RESEND_COOLDOWN_MS });
+        assert.ok(elapsed < 2_000, `the loser does not wait for the lock holder: answered in ${elapsed} ms`);
+        assert.equal(small.totalCount, 2, 'the second connection is back in the pool, not parked');
+        assert.equal(small.waitingCount, 0);
+        assert.equal((await liveTokens(user.id, 'password_reset')).length, 0, 'nothing was minted behind the lock');
+      } finally {
+        await holder.query('ROLLBACK').catch(() => {});
+        holder.release();
+      }
+      // Once the holder is gone, issuance works normally.
+      const minted = await service.issue({ userId: user.id, purpose: 'password_reset', recipient: user.email });
+      assert.equal(minted.issued, true);
+      assert.equal((await liveTokens(user.id, 'password_reset')).length, 1);
+    } finally {
+      await small.end();
+    }
+  });
+
+  test('a burst of concurrent requests for one account neither rejects nor exhausts the pool (one connection per request is never pinned)', async () => {
+    // 12 simultaneous requests on a 3-connection pool: with a blocking lock the
+    // losers would each sit on a connection waiting for the winner and the
+    // pool would be pinned for the whole burst.
+    const small = createPool({ databaseUrl: dbUrl, max: 3 });
+    try {
+      const service = new AccountTokenService(small);
+      const user = await createUser(`burst-${randomBytes(4).toString('hex')}@example.com`);
+      const settled = await Promise.allSettled(
+        Array.from({ length: 12 }, () => service.issue({ userId: user.id, purpose: 'password_reset', recipient: user.email })),
+      );
+      assert.equal(settled.filter((r) => r.status === 'rejected').length, 0, 'no request fails — losers are refused, not errored');
+      const results = settled.map((r) => (r.status === 'fulfilled' ? r.value : null));
+      assert.equal(results.filter((r) => r?.issued).length, 1, 'exactly one link');
+      assert.equal(results.filter((r) => r && !r.issued && r.reason === 'cooldown').length, 11, 'every other request is a cooldown refusal');
+      assert.equal((await liveTokens(user.id, 'password_reset')).length, 1);
+      assert.ok(small.waitingCount === 0, 'nothing is queued on the pool afterwards');
+    } finally {
+      await small.end();
+    }
   });
 });
 

@@ -48,11 +48,16 @@ describe('resolveAppOrigin / accountLinkUrl', () => {
     assert.equal(resolveAppOrigin('javascript:alert(1)'), 'https://www.veltrixeye.com');
   });
 
-  test('the link carries the token as a URL component on the fixed route', () => {
-    assert.equal(accountLinkUrl(ORIGIN, '/reset-password', TOKEN), `${ORIGIN}/reset-password?token=${TOKEN}`);
-    assert.equal(accountLinkUrl(ORIGIN, '/verify-email', 'a-b_c'), `${ORIGIN}/verify-email?token=a-b_c`);
-    assert.equal(accountLinkUrl('', '/reset-password', TOKEN), `https://www.veltrixeye.com/reset-password?token=${TOKEN}`);
-    assert.equal(accountLinkUrl(ORIGIN, '/reset-password', 'x y'), `${ORIGIN}/reset-password?token=x%20y`, 'encoded, never concatenated raw');
+  test('the token travels in the URL FRAGMENT on the fixed route — never in the query string', () => {
+    assert.equal(accountLinkUrl(ORIGIN, '/reset-password', TOKEN), `${ORIGIN}/reset-password#token=${TOKEN}`);
+    assert.equal(accountLinkUrl(ORIGIN, '/verify-email', 'a-b_c'), `${ORIGIN}/verify-email#token=a-b_c`);
+    assert.equal(accountLinkUrl('', '/reset-password', TOKEN), `https://www.veltrixeye.com/reset-password#token=${TOKEN}`);
+    assert.equal(accountLinkUrl(ORIGIN, '/reset-password', 'x y'), `${ORIGIN}/reset-password#token=x%20y`, 'encoded, never concatenated raw');
+    for (const link of [accountLinkUrl(ORIGIN, '/reset-password', TOKEN), accountLinkUrl(ORIGIN, '/verify-email', TOKEN)]) {
+      const url = new URL(link);
+      assert.equal(url.search, '', 'nothing in the query string: fragments are never sent to a server, never appear in Referer or access logs');
+      assert.equal(url.hash, `#token=${TOKEN}`);
+    }
   });
 });
 
@@ -68,7 +73,7 @@ describe('renderPasswordResetEmail', () => {
   });
 
   test('the link (and only the link) carries the token; the TTL is stated', () => {
-    const link = `${ORIGIN}/reset-password?token=${TOKEN}`;
+    const link = `${ORIGIN}/reset-password#token=${TOKEN}`;
     assert.ok(content.text.includes(link));
     assert.equal(content.text.split(TOKEN).length - 1, 1, 'text mentions the token once (inside the link)');
     assert.ok(content.html.includes(link));
@@ -86,7 +91,8 @@ describe('renderPasswordResetEmail', () => {
     assert.match(content.html, /<meta name="viewport" content="width=device-width, initial-scale=1" \/>/);
     assert.match(content.html, /max-width:560px/);
     assert.doesNotMatch(content.html, /<script|<img|<link|@import|url\(|https?:\/\/(?!app\.example\.com|www\.w3\.org)/i, 'no scripts, no remote assets, no foreign origins (the XHTML namespace is the only exception)');
-    assert.match(content.html, /<a href="https:\/\/app\.example\.com\/reset-password\?token=[A-Za-z0-9_-]{43}" style=/);
+    assert.match(content.html, /<a href="https:\/\/app\.example\.com\/reset-password#token=[A-Za-z0-9_-]{43}" style=/);
+    assert.doesNotMatch(content.html, /reset-password\?token=/, 'no query-string variant of the link');
     assert.equal(escapeHtml(`<&>"'`), '&lt;&amp;&gt;&quot;&#39;');
   });
 
@@ -108,7 +114,7 @@ describe('renderEmailVerificationEmail', () => {
     const resend = renderEmailVerificationEmail({ appOrigin: ORIGIN, token: TOKEN, ttlMs: EMAIL_VERIFICATION_TTL_MS, kind: 'resend' });
     for (const content of [first, resend]) {
       assert.equal(content.template, EMAIL_VERIFICATION_TEMPLATE);
-      const link = `${ORIGIN}/verify-email?token=${TOKEN}`;
+      const link = `${ORIGIN}/verify-email#token=${TOKEN}`;
       assert.ok(content.text.includes(link));
       assert.equal(content.text.split(TOKEN).length - 1, 1);
       assert.equal(content.html.split(HTML_ESCAPED_TOKEN).length - 1, 3);

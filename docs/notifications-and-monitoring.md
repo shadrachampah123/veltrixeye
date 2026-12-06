@@ -633,7 +633,16 @@ Differences from alert mail, by design:
   overstated: `unavailable` when no adapter is configured, `failed` when the
   provider rejected or stayed unreachable — never "delivered";
 - a failed send leaves exactly one valid token row, so the account state is
-  consistent and the user can request another link after the 60 s cooldown.
+  consistent and the user can request another link after the 60 s cooldown;
+- **the link carries the token in the URL fragment** (`#token=…`), never in
+  the query string, so it cannot appear in hosting access logs, `Referer`
+  headers, analytics or link-scanner fetches;
+- **post-response work is tracked** (`BackgroundTasks`, `apps/api/src/
+  background-tasks.ts`) and drained by the API's `onClose` hook — bounded by
+  `2 × email timeout + 1 s` — so the Render `SIGTERM` shutdown path does not
+  drop a mail that was promised just before a deploy. The forgot-password
+  route answers its generic body *before* the lookup/mint/mail run, which is
+  what makes its timing independent of account existence.
 
 Log lines (secret-free by construction; no recipient, no token, no provider
 error text):
