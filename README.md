@@ -3,8 +3,8 @@
 > **Milestones M1–M8.7 + M9.1 + M9.2 + M10.0/Gate 9 (incl. B1, B2) — Foundation
 > through Risk Management, Paper Execution, Broker Boundary, Reconciliation,
 > Safety Controls, Notification Delivery and the non-live execution transport
-> foundation. Billing is in progress (PR1: commercial catalogue · PR2: billing
-> persistence + provider seam).**
+> foundation. Billing runs against the Paystack **sandbox** only, with a
+> read-only portal (see Status below).**
 > A general-purpose SaaS platform where traders define **their own** deterministic trading strategies, scan markets against them, and receive explained, scored alerts.
 
 ## Status
@@ -33,9 +33,12 @@ packages/contracts   Shared types + Zod schemas (used by API and Web)
 packages/core        Server-side domain: DB access, migrations, auth, strategy services,
                      ingestion + candle store (no HTTP)
 packages/providers/twelve-data   First market-data provider (historical OHLCV)
+packages/providers/paystack      Paystack billing provider (SANDBOX ONLY, fail-closed)
+packages/providers/bank-of-ghana Bank of Ghana FX source reader (read-only observations)
 apps/api             Fastify HTTP layer (routes, validation, sessions, rate limits)
 apps/web             Next.js UI (auth, dashboard, strategies, markets, settings)
 scripts/             Dev/test database bootstrap, setup, migration CLI
+infra/scheduler/     External scheduler (Cloudflare Worker) — implemented, not activated
 docs/                Architecture, domain model, strategy model, market data,
                      provider licensing, security, environment
 ```
@@ -59,8 +62,8 @@ Open **http://localhost:3000**, register an account, and start building strategi
 | `npm run setup` | Create local `.env` files with generated dev secrets |
 | `npm run dev` | Run embedded DB + API + Web together |
 | `npm run db:migrate` | Apply SQL migrations to `DATABASE_URL` (add `-- --status` to list applied migrations without changing anything) |
-| `npm test` | Run all test suites (contracts, core, API — real Postgres) |
-| `npm run typecheck` | Strict TypeScript check across all 4 workspaces |
+| `npm test` | Run all test suites: contracts, core, the three provider packages (Twelve Data, Paystack, Bank of Ghana), API, web, plus the diagnostics, backup-script, monitoring-script and scheduler-script suites. Core and API tests run against an embedded real PostgreSQL. |
+| `npm run typecheck` | Strict TypeScript check across all 7 workspaces plus the diagnostics scripts |
 | `npm run lint` | ESLint |
 | `npm run build` | Production build of API and Web |
 | `node scripts/qa/e2e-journey.mjs` | End-to-end journey against the **real** API process (embedded PostgreSQL + synthetic Twelve-Data-shaped stub in `scripts/qa/`): auth/sessions, strategies, ingestion, evaluation, detection → setup → alert, scanner + entitlement gating, execution boundary, DB outage/recovery. `WITH_WEB=1` also starts the production web build against it. Local only — no provider, broker or payment is contacted. |
