@@ -14,6 +14,7 @@ import {
   billingCheckoutReference, billingSubscriptionActivationIdempotencyKey,
   billingVerifiedTransactionEvidenceHash, billingVerifiedTransactionIdempotencyKey,
   createPool, runMigrations, MIGRATIONS_DIR, BILLING_CATALOGUE_VERSION,
+  derivePaidThroughPeriodEnd,
   BILLING_PRICING_POLICY_VERSION, BillingPricingSnapshotStore,
   cataloguePriceMinor, computePaymentAmountMinor, priceFromProviderPlanEpoch,
 } from '../../src/index.js';
@@ -472,6 +473,8 @@ export async function activateSeededSubscription(
     activationReason?: string;
     activatedAt?: Date;
     paymentAmountMinor?: number;
+    /** The evidence instant the fact was reconciled against; defaults to AS_OF (deterministic). */
+    paidAt?: Date;
   } = {},
 ): Promise<string> {
   const { rows } = await pool.query<{ provider_plan_id: string }>(
@@ -501,6 +504,20 @@ export async function activateSeededSubscription(
       (options.activatedAt ?? AS_OF).toISOString(),
       idempotencyKey],
   );
+  // The derived paid-through period is persisted ONCE (written by activation,
+  // never recomputed): paidAt + the locked interval, UTC, clamped. Historical
+  // rows that never carry one stay NULL — a date is never invented.
+  const paidAt = (options.paidAt ?? AS_OF).toISOString();
+  const derivedEnd = derivePaidThroughPeriodEnd(paidAt, commercial.interval);
+  await pool.query(
+    `UPDATE subscriptions
+        SET current_period_start = $2,
+            current_period_end = $3,
+            state_version = state_version + 1
+      WHERE id = $1
+        AND current_period_end IS NULL`,
+    [commercial.subscriptionId, paidAt, derivedEnd.toISOString()],
+  );
   return inserted.rows[0]!.id;
 }
 
@@ -515,7 +532,11 @@ export async function seedActivatedSubscription(
   options: SeedCommercialOptions & SeedActivationOptions = {},
 ): Promise<SeededCommercial & { evidenceId: string; activationId: string }> {
   const commercial = await seedCommercialSubscription(pool, userId, options);
-  const evidence = await seedPaymentEvidence(pool, userId, commercial, options);
-  const activationId = await activateSeededSubscription(pool, userId, commercial, evidence, options);
+  // A seeded ACTIVATION fixture models a completed purchase: its evidence
+  // defaults to NOW, so the derived paid-through period (paidAt + interval)
+  // is in the future and the fixture reads as paid. Explicit `paidAt` always
+  // wins (deterministic tests pin it).
+  const evidence = await seedPaymentEvidence(pool, userId, commercial, { ...options, paidAt: options.paidAt ?? new Date() });
+  const activationId = await activateSeededSubscription(pool, userId, commercial, evidence, { ...options, paidAt: options.paidAt ?? new Date() });
   return { ...commercial, evidenceId: evidence.evidenceId, activationId };
 }

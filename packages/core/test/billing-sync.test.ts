@@ -59,9 +59,14 @@ const local = (
   customer: { provider_customer_id: string | null; provider_customer_code: string | null } | null = null,
   providerSubscriptionId: string | null = null,
   providerSubscriptionCode: string | null = null,
+  cancelAtPeriodEnd: boolean | null = false,
 ) => ({
   reference: REFERENCE,
-  row: { provider_subscription_id: providerSubscriptionId, provider_subscription_code: providerSubscriptionCode },
+  row: {
+    provider_subscription_id: providerSubscriptionId,
+    provider_subscription_code: providerSubscriptionCode,
+    cancel_at_period_end: cancelAtPeriodEnd,
+  },
   customer,
 });
 
@@ -86,6 +91,15 @@ describe('PR #7 — planSync applies state ONLY through the canonical mapping', 
             assert.equal(plan.syncRequired, true);
             assert.equal(plan.reason, BILLING_SYNC_REASONS.reviewRequired);
           }
+        } else if (state === 'cancelled' || state === 'unsubscribed') {
+          // Scheduling signals never move the authoritative status: the paid
+          // period keeps its entitlement until the derived paid-through end.
+          assert.equal(plan.toStatus, from, 'scheduling keeps the authoritative status');
+          assert.equal(plan.outcome, 'updated', 'first scheduling observation records the schedule');
+          assert.equal(plan.syncState, 'synced');
+          assert.equal(plan.syncRequired, false);
+          assert.equal(plan.reason, null);
+          assert.equal(plan.cancellationScheduled, true);
         } else {
           assert.equal(plan.toStatus, target);
           assert.equal(plan.outcome, target === from ? 'unchanged' : 'updated');
@@ -96,6 +110,21 @@ describe('PR #7 — planSync applies state ONLY through the canonical mapping', 
       });
     }
   }
+
+  it('a scheduling signal is a fixed point once the schedule is recorded', () => {
+    for (const state of ['cancelled', 'unsubscribed'] as const) {
+      for (const from of FROM) {
+        const plan = planSync(from, observed({ state }), local(null, null, null, true));
+        assert.equal(plan.outcome, 'unchanged', `${state}: a recorded schedule is not re-applied`);
+        assert.equal(plan.toStatus, from, `${state}: status untouched`);
+        assert.equal(plan.providerState, state);
+        assert.equal(plan.cancellationScheduled, false, 'no scheduling write on the fixed point');
+        assert.equal(plan.syncState, 'synced');
+        assert.equal(plan.syncRequired, false);
+        assert.equal(plan.reason, null);
+      }
+    }
+  });
 
   it('cancellation-shaped fields never move status on their own', () => {
     const plan = planSync('active', observed({
@@ -184,11 +213,12 @@ describe('PR #7 — errors, keys and reasons', () => {
 });
 
 describe('PR #7 — source boundaries', () => {
-  it('sync never writes plan or any commercial, lock, period or cancellation column', () => {
+  it('sync never writes plan or any commercial, lock or period column (only the will-not-renew pair)', () => {
     const updates = [...SYNC_SOURCE.matchAll(/UPDATE subscriptions\s+SET([\s\S]*?)WHERE/g)].map((m) => m[1]!);
     assert.equal(updates.length, 1, 'exactly one subscriptions UPDATE');
     const assigned = [...updates[0]!.matchAll(/(\w+)\s*=/g)].map((m) => m[1]!).sort();
     assert.deepEqual(assigned, [
+      'cancel_at', 'cancel_at_period_end',
       'last_event_idempotency_key', 'last_sync_source', 'last_synced_at', 'provider_state',
       'provider_subscription_id', 'state_version', 'status', 'sync_required', 'sync_state',
     ]);

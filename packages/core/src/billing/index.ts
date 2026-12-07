@@ -1,4 +1,5 @@
 export * from './catalogue.js';
+export * from './period.js';
 export * from './entitlements.js';
 export * from './entitlement-resolution.js';
 export * from './entitlement-grants.js';

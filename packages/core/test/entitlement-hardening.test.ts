@@ -413,9 +413,11 @@ describe('getBillingState — provider-backed subscriptions are fail-closed', ()
       assert.deepEqual(before.entitlements, FREE_ENTITLEMENTS);
       assert.equal(before.providerStatus.paymentConfirmed, false);
 
+      const paidAt = new Date();
       await activateSeededSubscription(
         pool, user.id, commercial,
-        await seedPaymentEvidence(pool, user.id, commercial),
+        await seedPaymentEvidence(pool, user.id, commercial, { paidAt }),
+        { paidAt },
       );
 
       const after = await getBillingState(pool, user.id);
@@ -887,7 +889,16 @@ describe('static boundaries — the plan matrix stays provider-agnostic', () => 
     assert.doesNotMatch(activation, /canAccessAutomation|grantsExecution:\s*true/);
     assert.doesNotMatch(activation, /verifySubscription|initializeCheckout|findCustomer|synchronizeSubscription/,
       'activation never calls a provider');
-    assert.doesNotMatch(activation, /UPDATE\s+subscriptions/i, 'activation moves no subscription column');
+    // The ONLY subscription write is the derived paid-through period, guarded
+    // IS NULL (write-once), inside the activation transaction. Nothing else —
+    // no status, plan, provider state or cancellation columns.
+    const updateStatements = activation.match(/UPDATE\s+subscriptions[^;]*?`/gs) ?? [];
+    assert.equal(updateStatements.length, 1, 'activation issues exactly one UPDATE subscriptions statement');
+    assert.match(updateStatements[0]!, /current_period_start/);
+    assert.match(updateStatements[0]!, /current_period_end/);
+    assert.doesNotMatch(updateStatements[0]!, /status|plan|provider_state|cancel_at|cancelled_at|state_version\s*=\s*state_version\s*\+\s*1\s*,\s*$/i);
+    assert.match(updateStatements[0]!, /current_period_end IS NULL/, 'the derived-period write is IS NULL guarded');
+    assert.doesNotMatch(activation, /INSERT\s+INTO\s+subscriptions|DELETE\s+FROM\s+subscriptions/i);
     assert.doesNotMatch(activation, /UPDATE\s+users|INSERT\s+INTO\s+users/i, 'users.plan is never written');
     assert.match(activation, /billing_subscription_activations/);
     assert.match(activation, /recordAuditEvent/);

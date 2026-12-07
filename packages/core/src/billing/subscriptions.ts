@@ -9,6 +9,7 @@ import {
 import type { Entitlements } from './entitlements.js';
 import { resolveEntitlements } from './entitlement-resolution.js';
 import { grantableEntitlementPlan } from './entitlement-grants.js';
+import { isPeriodLapsed } from './period.js';
 
 /** Columns the billing-state read needs beyond the 0014 subscription shape. */
 interface SubscriptionStateRow {
@@ -65,6 +66,62 @@ export interface BillingState {
    * money changed hands. It carries no operator identity and no reason.
    */
   entitlementGrant: BillingEntitlementGrantDisclosure | null;
+}
+
+/**
+ * A paid lifecycle whose DERIVED paid-through end (`current_period_end`) is at
+ * or before now has lapsed, whatever the persisted `status` says. The rule is
+ * deliberately the one already used for the portal: ends at-or-before now are
+ * lapsed. `canceled` and `expired` are terminal and never resurrect; a
+ * missing/unreadable end is NEVER treated as lapsed (fail-open on missing
+ * data, fail-closed on entitlement stripping).
+ */
+const PAID_LIFECYCLE_STATUSES: ReadonlySet<string> = new Set(['active', 'trialing', 'past_due']);
+
+function derivedExpiredStatus(row: { status: string; current_period_end: Date | null }): boolean {
+  if (!PAID_LIFECYCLE_STATUSES.has(row.status)) return false;
+  const end = row.current_period_end;
+  if (end === null) return false;
+  return isPeriodLapsed(end);
+}
+
+/**
+ * Best-effort, idempotent write-back of the derived lapse. Never throws: the
+ * DERIVED answer above is authoritative for this read, and a failed write is
+ * repaired by the next read or by the guarded sync instead of turning a
+ * successful read into a 500.
+ *
+ * `state_version` is bumped so a provider synchronization verified against
+ * the pre-lapse version is rejected by its own optimistic-concurrency guard
+ * instead of overwriting the lapse. `cancelled_at` is stamped only when the
+ * paid period lapses (scheduled or not); when the user asked to cancel, the
+ * reason stays `user`, otherwise it becomes `expired`. The guard
+ * (`status IN ('active','trialing','past_due') AND current_period_end <= now()`)
+ * makes the write idempotent and race-safe: concurrent readers both derive
+ * `expired`, at most one write lands, and a newer provider verdict
+ * (`sync_state` guarded writes) is never clobbered — this statement only
+ * moves the lapse facts.
+ */
+async function expirePaidLifecycleRow(db: Pool, subscriptionId: string): Promise<void> {
+  try {
+    await db.query(
+      `UPDATE subscriptions
+          SET status = 'expired',
+              cancelled_at = COALESCE(cancelled_at, now()),
+              cancellation_reason = CASE
+                WHEN cancel_at_period_end THEN COALESCE(cancellation_reason, 'user')
+                ELSE 'expired'
+              END,
+              state_version = state_version + 1
+        WHERE id = $1
+          AND status IN ('active', 'trialing', 'past_due')
+          AND current_period_end IS NOT NULL
+          AND current_period_end <= now()`,
+      [subscriptionId],
+    );
+  } catch {
+    // Deliberately swallowed: see docstring. The derived answer is returned.
+  }
 }
 
 /** No subscription row at all: nothing was ever sold, so nothing is provider-backed. */
@@ -173,9 +230,17 @@ export async function getBillingState(
     };
   }
 
+  // A lapsed paid period reads as `expired` NOW, before the DTO and the
+  // entitlement resolution see the row, and before any other caller does.
+  const lapsed = derivedExpiredStatus(row);
+  if (lapsed) {
+    await expirePaidLifecycleRow(db, row.id!);
+  }
+  const effectiveRow = lapsed ? { ...row, status: 'expired' } : row;
+
   // Narrowed above: `row.id` is non-null on this path, so the DTO is the real
   // row (and not the documented `''` placeholder of the free state).
-  const sub = toSubscriptionDto({ ...row, id: row.id! });
+  const sub = toSubscriptionDto({ ...effectiveRow, id: row.id! });
   return {
     mode,
     subscription: sub,
@@ -187,11 +252,11 @@ export async function getBillingState(
     entitlements: resolveEntitlements(
       sub.plan,
       sub.status,
-      row.provider,
-      row.activated === true,
-      row.granted_plan as UserPlan | null,
+      effectiveRow.provider,
+      effectiveRow.activated === true,
+      effectiveRow.granted_plan as UserPlan | null,
     ),
-    providerStatus: toProviderStatus(row),
+    providerStatus: toProviderStatus(effectiveRow),
     entitlementGrant: toEntitlementGrant(row),
   };
 }
