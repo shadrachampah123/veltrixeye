@@ -814,10 +814,11 @@ describe('static boundaries — the plan matrix stays provider-agnostic', () => 
     // Later-billing-PR #7 added exactly ONE sanctioned write route: the
     // verification + synchronization trigger. Billing Step 6 added exactly one
     // more: customer provisioning. Billing Step 7 adds one more: payment-evidence
-    // verification (POST /api/billing/verify). Nothing else.
+    // verification (POST /api/billing/verify). Batch B adds one more: non-immediate
+    // cancellation (POST /api/billing/cancel) — stops future renewals only. Nothing else.
     assert.deepEqual(writes, [
-      ['post', '/api/billing/checkout'], ['post', '/api/billing/sync'], ['post', '/api/billing/customer'], ['post', '/api/billing/verify'],
-    ], 'no billing write route beyond checkout + the PR #7 sync trigger + Step 6 customer provisioning + Step 7 verify');
+      ['post', '/api/billing/checkout'], ['post', '/api/billing/sync'], ['post', '/api/billing/customer'], ['post', '/api/billing/verify'], ['post', '/api/billing/cancel'],
+    ], 'no billing write route beyond checkout + the PR #7 sync trigger + Step 6 customer provisioning + Step 7 verify + the Batch B non-immediate cancel');
 
     // Billing Step 6: customer provisioning is identity bookkeeping only. It
     // resolves no entitlement, never touches subscriptions or users, grants

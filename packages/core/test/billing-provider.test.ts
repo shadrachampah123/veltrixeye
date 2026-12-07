@@ -416,8 +416,8 @@ describe('billing PR2 — entitlement safety', () => {
       .map((match) => [match[1], match[2]]);
     assert.deepEqual(
       writes,
-      [['post', '/api/billing/checkout'], ['post', '/api/billing/sync'], ['post', '/api/billing/customer'], ['post', '/api/billing/verify']],
-      'only PR-C checkout, the Later-billing-PR #7 sync route, Billing Step 6 customer route and Billing Step 7 verify route may write inline',
+      [['post', '/api/billing/checkout'], ['post', '/api/billing/sync'], ['post', '/api/billing/customer'], ['post', '/api/billing/verify'], ['post', '/api/billing/cancel']],
+      'only PR-C checkout, the Later-billing-PR #7 sync route, Billing Step 6 customer route, Billing Step 7 verify route and the Batch B cancel route may write inline',
     );
     // Billing Portal v1 adds one session-scoped read; Billing Step 9b-R1 adds
     // a separate bounded evidence read. Neither accepts a client-selected
