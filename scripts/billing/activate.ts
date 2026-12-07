@@ -190,20 +190,10 @@ async function main(): Promise<number> {
           data: { plan: activation.cataloguePlan ?? undefined, interval: activation.billingInterval ?? undefined, link: '/settings' },
           dedupeKey: `subscription_activated:${activation.id}`,
         });
-        if (typeof activation.paymentAmountMinor === 'number') {
-          await notifications.notify({
-            userId: activation.userId,
-            eventType: 'payment_receipt',
-            data: {
-              amountMinor: activation.paymentAmountMinor,
-              currency: activation.paymentCurrency ?? undefined,
-              plan: activation.cataloguePlan ?? undefined,
-              interval: activation.billingInterval ?? undefined,
-              link: '/settings',
-            },
-            dedupeKey: `payment_receipt:${activation.id}`,
-          });
-        }
+        // The payment receipt is sent ONLY by server-side verification
+        // (POST /api/billing/verify) with dedupeKey `payment_receipt:{evidence_hash}`.
+        // This CLI deliberately sends none — the single receipt path stays the
+        // verified-evidence path, so an operator replay can never double-notify.
       } catch (error) {
         console.error('[billing:activate] activation recorded, but the user notification could not be created:', error instanceof Error ? error.message : error);
       }
