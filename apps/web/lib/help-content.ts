@@ -483,7 +483,7 @@ export const HELP_ARTICLES: readonly HelpArticle[] = [
       { type: 'h', text: 'What exists and what does not' },
       { type: 'list', items: [
         'Existing: checkout (sandbox), verified payment records (read-only, newest 25), a read-only Billing Overview with plan, interval and provider-stated renewal, and your current entitlements.',
-        'Not yet: self-service cancellation, plan change, payment-method management, invoices, refunds or proration. For any of these, contact support.',
+        'Existing also: non-immediate cancellation in Settings (stops future renewals; paid access is preserved). Not yet: plan change, payment-method management, invoices, refunds or proration — for those, contact support.',
       ] },
       { type: 'links', items: [
         { href: '/pricing', label: 'Plans and pricing' },
@@ -602,7 +602,7 @@ export const HELP_FAQ: readonly { q: string; a: string; href: string }[] = [
   { q: 'What is the difference between the free tier and the paid plans?', a: 'The free tier holds one strategy with manual detection, alerts and 100 backtests a month. Pro and Elite add the live scanner and higher allowances; Elite removes the strategy limit.', href: '/pricing' },
   { q: 'Why is the price in USD but the charge in GHS?', a: 'Prices are defined in USD and Paystack charges in GHS. The exact GHS amount, the rate and its timestamp are shown before you pay.', href: '/pricing' },
   { q: 'I paid — why has my plan not changed?', a: 'Activation is recorded by the operator after the payment is verified. Settings shows the state and the evidence until then.', href: '/help/billing-problems' },
-  { q: 'Can I cancel or change my plan in the app?', a: 'Not yet. Contact support and the operator handles cancellation and plan changes.', href: '/support' },
+  { q: 'Can I cancel or change my plan in the app?', a: 'Cancellation, yes — Settings → Subscription & billing stops future renewals; access runs to the end of the paid period. Plan changes are handled by support.', href: '/support' },
   { q: 'I did not receive a reset or verification e-mail.', a: 'Check spam, confirm the address, respect the resend cooldown, and contact support if it still does not arrive.', href: '/help/reset-your-password' },
   { q: 'The page says the service is waking up.', a: 'Free-tier infrastructure sleeps when idle; the first request after a quiet period can take up to about a minute. Reload and try again.', href: '/help/service-waking-up' },
   { q: 'Why did the scanner find nothing?', a: 'Usually correct behaviour: conditions not met on closed candles, stale data, or a setup below your minimum quality score. The outcomes list shows which.', href: '/help/why-no-alert' },

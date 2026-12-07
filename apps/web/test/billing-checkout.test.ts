@@ -523,19 +523,31 @@ describe('Billing Step 9 — source pins', () => {
       /billingCheckoutSessionDtoSchema\.parse/,
       'and the answer is parsed through the strict disclosed DTO',
     );
-    // Billing Portal v1 added exactly ONE more call: the read-only
-    // `GET /api/billing/portal`, which sends no method, no body and no
-    // identity — the subject is the session. Nothing self-service exists: no
-    // callback, activation, cancellation, invoice or payment-method call.
+    // Billing Portal v1 added the read-only `GET /api/billing/portal`: no
+    // method, no body and no identity — the subject is the session. Batch B
+    // added exactly ONE self-service write: `POST /api/billing/cancel`
+    // (non-immediate; stops future renewals; the paid period is untouched),
+    // which takes the empty `{}` body and parses the strict answer. No
+    // callback, activation, invoice, payment-method or refund call exists.
     assert.match(
       apiSource,
       /getBillingPortalSummary:[\s\S]{0,240}?request<BillingPortalSummaryDto>\('\/billing\/portal'\)/,
       'the portal overview is a body-less read of the session user\'s own summary',
     );
+    assert.match(
+      apiSource,
+      /cancelBillingSubscription:[\s\S]{0,320}?body: EMPTY_JSON_BODY/,
+      'cancellation takes the empty JSON body (the subject is the session)',
+    );
+    assert.match(
+      apiSource,
+      /billingCancellationResultDtoSchema\.parse/,
+      'and the answer is parsed through the strict cancellation DTO',
+    );
     assert.doesNotMatch(
       apiSource,
-      /\/billing\/(callback|activate|activations|cancel|invoices|payment-methods|refund)/,
-      'no callback, activation, cancellation, invoice, payment-method or refund call',
+      /\/billing\/(callback|activate|activations|invoices|payment-methods|refund)/,
+      'no callback, activation, invoice, payment-method or refund call',
     );
   });
 });

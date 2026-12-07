@@ -383,7 +383,7 @@ test('the pricing view renders prices, limits, the sandbox notice, the Starter d
   assert.ok(html.includes('Unlimited'), 'Elite strategy allowance');
   assert.ok(html.includes('Never'), 'automated/live trading row says never for every plan');
   assert.ok(html.includes('activation'), 'operator activation explained');
-  assert.ok(html.includes('cancellation'), 'absence of self-service cancellation stated');
+  assert.ok(html.includes('cancellation'), 'non-immediate self-service cancellation stated');
   for (const forbidden of ['discount', 'early-bird', 'money-back', 'refund guarantee', 'cancel anytime', 'per-user', 'seat']) {
     assert.ok(!html.toLowerCase().includes(forbidden.toLowerCase()), `no invented commercial claim: ${forbidden}`);
   }

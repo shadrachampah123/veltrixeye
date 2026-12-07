@@ -17,6 +17,7 @@ import type {
 } from '@veltrixeye/contracts';
 import { SubscriptionPanel, PlanComparison } from '@/components/subscription-panel';
 import { BillingCheckoutPanel } from '@/components/billing-checkout';
+import { BillingCancelPanel } from '@/components/billing-cancel';
 import { BillingPortalPanel } from '@/components/billing-portal';
 import { BillingPaymentRecordsPanel } from '@/components/billing-payment-records';
 import { WatchlistPanel } from '@/components/watchlist';
@@ -406,7 +407,7 @@ function SettingsContent() {
             <NotificationPreferencesPanel />
           </Section>
 
-          {/* Subscription & billing — five display-only cards; the checkout is the only action. */}
+          {/* Subscription & billing — display-only cards; the actions are the checkout and (non-immediate) cancellation. */}
           <Section id="subscription" title="Subscription & billing" description="Your plan and limits, the billing overview, checkout, payment records and the plan comparison.">
             <SubscriptionPanel
               billing={billing}
@@ -419,10 +420,18 @@ function SettingsContent() {
               (free / awaiting verification / evidence awaiting activation /
               activated / unknown / unavailable), the server-derived plan and
               interval, the trusted persisted period end and the authoritative
-              cancellation state. Display only — no cancellation, invoice,
-              payment-method or plan-editing action is available.
+              cancellation state. Display only — no invoice, payment-method
+              or plan-editing action is available here (cancellation is
+              the separate card below).
             */}
             <BillingPortalPanel portal={portal} unavailable={portalUnavailable} />
+            {/*
+              Batch B — the one self-service billing action: scheduling a
+              non-immediate cancellation (stops future renewals; paid access
+              runs to the derived paid-through end). Hidden entirely when the
+              server states no cancellation posture.
+            */}
+            <BillingCancelPanel portal={portal} onCancelled={reloadBillingSurfaces} />
 
             {/*
               Billing Step 9 — the sandbox checkout surface: four choices

@@ -32,9 +32,10 @@ import { formatDateTime } from '@/lib/formats';
  *  - Not self-service billing. There is NO cancellation control, NO invoice or
  *    payment-history surface, NO payment-method management, NO plan change and
  *    NO subscription editing anywhere in this file — and no API call at all:
- *    the component takes its data as a prop and performs no fetch. The only
- *    billing action in the product remains the sandbox checkout surface
- *    (`billing-checkout.tsx`).
+ *    the component takes its data as a prop and performs no fetch. The two
+ *    billing actions in the product live elsewhere: the sandbox checkout
+ *    surface (`billing-checkout.tsx`) and the non-immediate cancellation
+ *    card (`billing-cancel.tsx`).
  *  - Not a payment confirmation and not an entitlement. `activated` is the
  *    server's reading of the immutable operator activation fact; nothing
  *    rendered here confirms a payment, moves a plan or widens a limit.

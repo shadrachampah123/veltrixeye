@@ -49,12 +49,12 @@ const CATEGORIES: Category[] = [
   {
     id: 'billing',
     title: 'Billing and subscriptions',
-    intro: `Payments, activation, plan state shown in Settings, and requests the app cannot handle itself (cancellation, plan changes, refunds). Checkout runs through ${BILLING_STATUS.provider}.`,
+    intro: `Payments, activation, plan state shown in Settings, and requests the app cannot handle itself (plan changes, refunds). Cancellation is self-service in Settings (stops renewals only). Checkout runs through ${BILLING_STATUS.provider}.`,
     include: [
       'The e-mail address of the account and the plan and interval (monthly or yearly) you paid for',
       'The payment reference from the provider receipt, the amount, the currency and the date and time of the payment',
       'What Settings → Subscription shows (the state label, for example “awaiting activation”)',
-      'If a plan change, cancellation or refund is what you need: say so explicitly — there is no in-app control for it, the operator handles these',
+      'If a plan change or refund is what you need: say so explicitly — there is no in-app control for either; the operator handles these. Cancellation is self-service in Settings (non-immediate)',
     ],
     selfService: [
       { href: '/help/billing-problems', label: 'Guide: when a payment looks stuck' },
@@ -188,7 +188,7 @@ export function SupportView() {
             <ul className="mt-5 space-y-3 text-sm leading-relaxed text-ink-200">
               <li>Replies come to the e-mail address you wrote from. Support cannot act on an account from a different address.</li>
               <li>Account-specific requests may take longer than general questions because they are checked against the account record.</li>
-              <li>Billing changes — activation, cancellation, plan changes, refunds — are processed by the operator; the app has no self-service control for them.</li>
+              <li>Billing changes — activation, plan changes, refunds — are processed by the operator; cancellation is self-service in Settings (non-immediate), everything else them.</li>
               <li>The service runs on free-tier infrastructure: after a quiet period the first request can take up to about a minute while it wakes. If a page says the service is waking up, reload after a minute before reporting it.</li>
             </ul>
           </div>
