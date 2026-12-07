@@ -594,3 +594,152 @@ type and enabled for **Production only** — Preview only when preview testing i
 deliberately required — because every environment that holds the key is a
 client-identity authority for the API's rate limiter (review finding, medium).
 No production configuration, secret or deployment was changed by the PR.
+
+## Web security headers (B3-4 Stage C) — 2026-12-07 checkpoint
+
+Web-only change (`apps/web/next.config.mjs`). Nothing here touches the API
+(its helmet headers are unchanged — see
+[Transport & header hardening](#transport--header-hardening-helmet--app-config)),
+the middleware, Vercel/Render configuration or any environment variable.
+
+### Where they live and what is sent
+
+All web headers are produced by `headers()` in `apps/web/next.config.mjs` —
+the single source; `apps/web/test/security-headers.test.ts` imports that file
+and pins every value, and the E2E journey compares the served headers against
+it. Next.js does **not** apply `headers()` to the external `/api/*` rewrite,
+so proxied API responses carry the API's own helmet headers only (verified
+over HTTP; pinned by the E2E journey). `middleware.ts` is unchanged: it still
+runs for `/api/*` only, writes request headers only (the signed client-IP
+token) and no response header.
+
+| Header | Value | Applies to |
+|---|---|---|
+| `X-Content-Type-Options` | `nosniff` | every non-API response (unchanged) |
+| `X-Frame-Options` | `DENY` | every non-API response (unchanged; legacy browsers) |
+| `Referrer-Policy` | `strict-origin-when-cross-origin` | every non-API response (unchanged) |
+| `Content-Security-Policy` | enforcing policy below | every non-API response |
+| `Content-Security-Policy-Report-Only` | full policy below | every non-API response |
+| `Permissions-Policy` | deny list below | every non-API response |
+| `Strict-Transport-Security` | `max-age=63072000` | **only** when the request arrived over HTTPS (`x-forwarded-proto: https`, set by Vercel) |
+| `X-Powered-By` | removed (`poweredByHeader: false`) | — |
+
+No header is set in more than one place, and `vercel.json` defines no
+`headers`, so nothing is duplicated or conflicting (the E2E journey counts raw
+header lines).
+
+### Content-Security-Policy
+
+Two headers generated from **one** directive list in `next.config.mjs`:
+
+```
+default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline';
+img-src 'self' data:; font-src 'self'; connect-src 'self'; worker-src 'self';
+frame-src 'none'; object-src 'none'; base-uri 'self'; form-action 'self';
+frame-ancestors 'none'; upgrade-insecure-requests
+```
+
+- `Content-Security-Policy-Report-Only` sends the whole list (reports, never
+  blocks).
+- `Content-Security-Policy` sends the whole list **except `default-src` and
+  `script-src`**, which are enforced today for everything else: no plugins
+  (`object-src 'none'`), no `<base>` hijacking (`base-uri 'self'`), no
+  cross-origin form posts (`form-action 'self'`), **no framing**
+  (`frame-ancestors 'none'`, with `X-Frame-Options: DENY` for legacy
+  browsers), fetch/XHR/WebSocket only to this origin (`connect-src 'self'` —
+  every browser call is the same-origin `/api/*` proxy), workers only from
+  this origin (`worker-src 'self'` — `public/sw.js` for Web Push), no frames
+  (`frame-src 'none'`), images only same-origin or `data:`, fonts same-origin,
+  styles same-origin plus inline.
+
+Why `script-src` and `default-src` are report-only (measured, not assumed):
+
+- Every App Router page streams its RSC payload as inline `<script>` tags —
+  11–25 per page in the production build of this app. Only a per-request
+  nonce can allow them under a strict `script-src`.
+- A nonce is applied at render time from the request's CSP header, so
+  Next.js requires **dynamic rendering for every page** when nonces are used
+  (Next.js docs, "How nonces work in Next.js"). Verified on the installed
+  15.5.29: with a nonce-setting middleware the routes still prerender, the
+  HTML is served from the prerender cache and **none** of the inline scripts
+  carries the nonce — an enforcing policy would block hydration.
+- Forcing every page dynamic (`await connection()`) disables static
+  optimisation and ISR and CDN caching of HTML and adds a render per request
+  — the reverse of the B3-2 static-prerendering design. That trade-off is an
+  owner decision, so until it is taken the script directives report instead
+  of block. `'unsafe-inline'` for scripts was **not** used as a shortcut.
+
+Why `'unsafe-inline'` appears in `style-src` only: React `style` props with
+data-driven values (e.g. `flex` in `components/scanner-observability.tsx`)
+can neither carry a nonce nor be hashed. CSS injection cannot execute script.
+If every inline style is eventually replaced by classes, drop
+`'unsafe-inline'` from `style-src` (the test pins where it may appear).
+
+`upgrade-insecure-requests` is omitted in development (`NODE_ENV`) so the
+dev server and its HMR websocket are untouched; on the HTTPS production origin
+it upgrades any `http://` subresource.
+
+No third-party origins, no wildcards, no `'unsafe-eval'`, no `'unsafe-hashes'`.
+
+### Permissions-Policy
+
+`accelerometer=(), autoplay=(), browsing-topics=(), camera=(),
+clipboard-read=(), clipboard-write=(), display-capture=(), encrypted-media=(),
+fullscreen=(), geolocation=(), gyroscope=(), magnetometer=(), microphone=(),
+payment=(), picture-in-picture=(), usb=()`
+
+Every powerful feature the app does not use is denied outright; nothing is
+allow-listed. Web Push (`lib/push.ts`) needs none of them (notifications are
+a permission prompt, not a Permissions-Policy feature); Paystack checkout is a
+top-level link to Paystack's own origin, not an embedded payment sheet. To
+allow a feature, change its entry to `=(self)` and say why in the test.
+
+### Strict-Transport-Security
+
+- HTTPS is enforced by the platform: Vercel redirects every `http://` request
+  to `https://` (308) before the app runs, and already sends
+  `strict-transport-security: max-age=63072000` for custom domains. An
+  application-set header **replaces** that default, so the app sends the
+  same `max-age=63072000` — never a shorter value, which would weaken the
+  policy already in force for returning visitors.
+- **No `includeSubDomains`** (the API host and any other subdomain are not
+  verified for it) and **no `preload`** (effectively irreversible).
+- Sent only when the request came over HTTPS (`x-forwarded-proto: https`),
+  as RFC 6797 §7.2 requires; over plain HTTP (local `next start`, the E2E
+  journey) it is absent. On a non-Vercel HTTPS host the same header applies.
+
+### Changing the policy safely
+
+1. Edit the directive list or the deny list in `next.config.mjs`. Both CSP
+   headers derive from it, so they cannot drift.
+2. Extend `apps/web/test/security-headers.test.ts` — it pins every directive,
+   forbids wildcards/external origins/`unsafe-eval`, and allows
+   `'unsafe-inline'` only in `style-src`.
+3. Before promoting a directive from report-only to enforcing, deploy and read
+   the browser console on each page type (landing, pricing, help, support,
+   legal, login, dashboard, scanner, settings) for
+   `Content-Security-Policy-Report-Only` violations. The only expected ones
+   today are inline-script reports from the document itself (the RSC payload
+   the nonce would cover); anything naming an external URL, or any violation
+   under `img/connect/font/frame/object/base-uri/form-action`, is a real finding.
+4. `npm run web:build`, then `curl -sI http://127.0.0.1:3000/pricing` (and
+   with `-H 'x-forwarded-proto: https'` for HSTS); the E2E journey asserts the
+   same on a real `next start`.
+
+### Remaining work / limitations
+
+- `default-src` and `script-src` are report-only until nonce-based CSP
+  (dynamic rendering on every page) is approved; the enforcing policy
+  therefore does not restrict scripts. Moving to a nonce requires a layout/
+  page change (`await connection()` or `export const dynamic = 'force-dynamic'`)
+  and accepting the loss of static/ISR/CDN-cached HTML.
+- There is no `report-to` / `report-uri` endpoint: report-only violations are
+  visible only in a developer's browser console, not collected from visitors.
+  A reporting endpoint would be new API surface and is out of Stage C scope.
+- The Vercel Toolbar on preview deployments (if enabled) posts to
+  `https://vercel.com`, which `connect-src 'self'` blocks; the application
+  itself is unaffected. Allow `https://vercel.com` for `VERCEL_ENV=preview`
+  builds only if the toolbar is needed.
+- Production verification is the owner's: after deploy,
+  `curl -sI https://www.veltrixeye.com/pricing | grep -iE 'content-security|permissions|strict|referrer|x-frame|x-content|powered'`
+  should show each header once, HSTS `max-age=63072000`, and no `x-powered-by`.

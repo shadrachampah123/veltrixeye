@@ -16,6 +16,7 @@
 // Logs: .test/e2e-journey/api.log (full server output).
 
 import { spawn } from 'node:child_process';
+import { request as httpRequest } from 'node:http';
 import { randomBytes } from 'node:crypto';
 import { mkdirSync, rmSync, createWriteStream, writeFileSync } from 'node:fs';
 import path from 'node:path';
@@ -931,6 +932,63 @@ async function webSmoke(ctx) {
       '',
     );
 
+    // Stage C (B3-4) — web security headers. Raw responses over node:http so that DUPLICATE header
+    // lines are visible (fetch() merges them), compared against the values this build was configured
+    // with: next.config.mjs `headers()` is the single source, imported here read-only.
+    const { default: nextConfig } = await import(path.join(WEB_DIR, 'next.config.mjs'));
+    const configuredHeaders = Object.fromEntries((await nextConfig.headers()).flatMap((rule) => rule.headers).map((h) => [h.key.toLowerCase(), h.value]));
+    const rawResponse = (p, extraHeaders = {}) =>
+      new Promise((resolve, reject) => {
+        const req = httpRequest({ host: '127.0.0.1', port: WEB_PORT, path: p, method: 'GET', headers: extraHeaders }, (res) => {
+          const counts = {};
+          const values = {};
+          for (let i = 0; i < res.rawHeaders.length; i += 2) {
+            const key = res.rawHeaders[i].toLowerCase();
+            counts[key] = (counts[key] ?? 0) + 1;
+            values[key] = res.rawHeaders[i + 1];
+          }
+          res.resume();
+          res.on('end', () => resolve({ status: res.statusCode, counts, values }));
+        });
+        req.on('error', reject);
+        req.end();
+      });
+    const securityHeaderNames = ['x-content-type-options', 'x-frame-options', 'referrer-policy', 'content-security-policy', 'content-security-policy-report-only', 'permissions-policy'];
+    const documentPaths = ['/', '/pricing', '/help/create-an-account', '/legal/terms', '/login', '/register', '/dashboard', '/this-page-does-not-exist'];
+    const headerIssues = [];
+    for (const p of documentPaths) {
+      const r = await rawResponse(p);
+      for (const name of securityHeaderNames) {
+        if (r.counts[name] !== 1) headerIssues.push(`${p}: ${name} x${r.counts[name] ?? 0}`);
+        else if (r.values[name] !== configuredHeaders[name]) headerIssues.push(`${p}: ${name} differs from next.config.mjs`);
+      }
+      if ((r.counts['strict-transport-security'] ?? 0) !== 0) headerIssues.push(`${p}: HSTS over plain HTTP`);
+      if ((r.counts['x-powered-by'] ?? 0) !== 0) headerIssues.push(`${p}: X-Powered-By present`);
+    }
+    check(
+      'web: security headers (nosniff, DENY, referrer, CSP enforcing + report-only, Permissions-Policy) exactly once with the configured values on public, auth, authenticated-shell and 404 documents; no HSTS over HTTP; no X-Powered-By',
+      headerIssues.length === 0,
+      headerIssues.slice(0, 4).join(' | ') || `${documentPaths.length} documents x ${securityHeaderNames.length} headers`,
+    );
+    const httpsProbe = await rawResponse('/pricing', { 'x-forwarded-proto': 'https' });
+    const hsts = httpsProbe.values['strict-transport-security'];
+    check(
+      'web: HSTS sent exactly once when the request arrived over HTTPS (x-forwarded-proto), value max-age=63072000, no includeSubDomains/preload',
+      httpsProbe.counts['strict-transport-security'] === 1 && hsts === configuredHeaders['strict-transport-security'] && hsts === 'max-age=63072000',
+      hsts ?? 'absent',
+    );
+    const assetProbe = await rawResponse('/sw.js');
+    check(
+      'web: a static file (public/sw.js) gets the same headers exactly once and no HSTS over HTTP',
+      assetProbe.status === 200 && securityHeaderNames.every((n) => assetProbe.counts[n] === 1) && (assetProbe.counts['strict-transport-security'] ?? 0) === 0,
+      securityHeaderNames.map((n) => `${n} x${assetProbe.counts[n] ?? 0}`).join(', '),
+    );
+    const apiProbe = await rawResponse('/api/health');
+    check(
+      'web: proxied /api/* carries the API\'s own helmet headers only — the web CSP/Permissions-Policy are not layered on and nothing is duplicated',
+      apiProbe.status === 200 && apiProbe.counts['content-security-policy'] === 1 && (apiProbe.values['content-security-policy'] ?? '').startsWith("default-src 'none'") && apiProbe.counts['x-content-type-options'] === 1 && (apiProbe.counts['permissions-policy'] ?? 0) === 0 && (apiProbe.counts['content-security-policy-report-only'] ?? 0) === 0,
+      `csp x${apiProbe.counts['content-security-policy'] ?? 0}=${apiProbe.values['content-security-policy'] ?? ''} permissions-policy x${apiProbe.counts['permissions-policy'] ?? 0}`,
+    );
     const proxiedHealth = await fetch(`${WEB}/api/health`);
     const proxiedHealthJson = await proxiedHealth.json().catch(() => null);
     check('web: /api/health through the server-side proxy → 200 {status:"ok"}', proxiedHealth.status === 200 && proxiedHealthJson?.status === 'ok', `HTTP ${proxiedHealth.status}`);
