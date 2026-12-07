@@ -32,6 +32,7 @@ import { fileURLToPath } from 'node:url';
 import type pg from 'pg';
 import { startEmbeddedPostgres } from '../../../scripts/db/embedded.mjs';
 import { createPool, MIGRATIONS_DIR, runMigrations, migrationStatus, hashAccountToken, hashPassword } from '@veltrixeye/core';
+import { LEGAL_DOCUMENT_VERSIONS } from '@veltrixeye/contracts';
 import { buildApp, createAppContext, type AppContext } from '../src/app.js';
 import { loadConfig, type AppConfig } from '../src/config.js';
 
@@ -129,7 +130,7 @@ const seq = () => randomBytes(5).toString('hex');
 async function register(): Promise<{ cookie: string; id: string; email: string }> {
   const email = `user-${seq()}@example.test`;
   const from = stub.requests.length;
-  const res = await app.inject({ method: 'POST', url: '/api/auth/register', payload: { email, name: 'Batch Two', password: 'correct-horse-1' } });
+  const res = await app.inject({ method: 'POST', url: '/api/auth/register', payload: { acceptedLegalVersions: LEGAL_DOCUMENT_VERSIONS, email, name: 'Batch Two', password: 'correct-horse-1' } });
   assert.equal(res.statusCode, 201, res.body);
   await waitForMail((r) => mailTo(r) === email && isVerificationMail(r), from);
   return { cookie: cookieOf(res), id: res.json().user.id, email };
@@ -250,7 +251,7 @@ after(async () => {
 describe('migration + composition', () => {
   test('the app boots with the account services wired and e-mail configured', async () => {
     const status = await migrationStatus(pool, MIGRATIONS_DIR);
-    assert.equal(status.latestApplied, '0042_account_email_verification.sql');
+    assert.equal(status.latestApplied, '0043_legal_consents_and_data_requests.sql');
     assert.equal(ctx.accountEmails.configured, true);
     assert.equal(config.notification.resend.baseUrl, `http://127.0.0.1:${STUB_PORT}`);
     for (const [method, url] of [
@@ -815,7 +816,7 @@ describe('delivery honesty', () => {
 
       const email = `bare-user-${seq()}@example.test`;
       const from = stub.requests.length;
-      const reg = await bareApp.inject({ method: 'POST', url: '/api/auth/register', payload: { email, name: 'Bare', password: 'correct-horse-1' } });
+      const reg = await bareApp.inject({ method: 'POST', url: '/api/auth/register', payload: { acceptedLegalVersions: LEGAL_DOCUMENT_VERSIONS, email, name: 'Bare', password: 'correct-horse-1' } });
       assert.equal(reg.statusCode, 201, 'registration never depends on mail');
       const cookie = cookieOf(reg);
       await settle();

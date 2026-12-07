@@ -10,6 +10,7 @@ import type pg from 'pg';
 import { buildApp, createAppContext } from '../src/app.js';
 import { loadConfig, type AppConfig } from '../src/config.js';
 import { createPool, runMigrations, MIGRATIONS_DIR } from '@veltrixeye/core';
+import { LEGAL_DOCUMENT_VERSIONS } from '@veltrixeye/contracts';
 
 /**
  * M8.1 — execution architecture API security suite.
@@ -94,7 +95,7 @@ async function registerUser(plan: 'free' | 'pro' | 'premium' = 'free'): Promise<
     method: 'POST',
     url: '/api/auth/register',
     headers: { 'x-forwarded-for': freshIp() },
-    payload: { email: uniqueEmail(), password: 'correct-horse-42', name: 'Exec API Tester' },
+    payload: { acceptedLegalVersions: LEGAL_DOCUMENT_VERSIONS, email: uniqueEmail(), password: 'correct-horse-42', name: 'Exec API Tester' },
   });
   assert.equal(res.statusCode, 201, res.body);
   const user = res.json().user;

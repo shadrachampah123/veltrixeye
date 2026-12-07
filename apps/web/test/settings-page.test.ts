@@ -52,6 +52,8 @@ const SETTINGS_SURFACES = [
   '../components/notification-center.tsx',
   '../components/watchlist.tsx',
   '../components/account-recovery.tsx',
+  '../components/data-requests-panel.tsx',
+  '../components/legal-consent.tsx',
   '../components/ui.tsx',
   '../components/app-shell.tsx',
 ] as const;
@@ -143,12 +145,12 @@ test('the Settings page shows no developer-facing cards or internal jargon', () 
 
 test('the Settings page is grouped into anchored sections the help centre refers to', () => {
   const page = code('../app/settings/page.tsx');
-  for (const id of ['profile', 'notifications', 'subscription', 'watchlist']) {
+  for (const id of ['profile', 'notifications', 'subscription', 'privacy', 'watchlist']) {
     assert.ok(page.includes(`id: '${id}'`), `section ${id} is declared`);
   }
   assert.match(page, /aria-label="Settings sections"/, 'the in-page navigation is a labelled landmark');
   // Card titles the help centre quotes by name.
-  for (const title of ['Profile', 'Change Password', 'Active Sessions']) {
+  for (const title of ['Profile', 'Change Password', 'Active Sessions', 'Your data & privacy']) {
     assert.ok(page.includes(`title="${title}"`), `card "${title}" exists`);
   }
 });

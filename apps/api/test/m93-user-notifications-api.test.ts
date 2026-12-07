@@ -22,6 +22,7 @@ import { fileURLToPath } from 'node:url';
 import type pg from 'pg';
 import { startEmbeddedPostgres } from '../../../scripts/db/embedded.mjs';
 import { createPool, MIGRATIONS_DIR, runMigrations } from '@veltrixeye/core';
+import { LEGAL_DOCUMENT_VERSIONS } from '@veltrixeye/contracts';
 import { buildApp, createAppContext } from '../src/app.js';
 import { loadConfig, type AppConfig } from '../src/config.js';
 
@@ -56,7 +57,7 @@ function cookie(res: { headers: Record<string, string | number | string[] | unde
   return String(Array.isArray(value) ? value[0] : value ?? '').split(';')[0] ?? '';
 }
 async function register(target: typeof app = app): Promise<{ cookie: string; id: string }> {
-  const res = await target.inject({ method: 'POST', url: '/api/auth/register', payload: { email: email(), name: 'M93', password: 'correct-horse-42' } });
+  const res = await target.inject({ method: 'POST', url: '/api/auth/register', payload: { acceptedLegalVersions: LEGAL_DOCUMENT_VERSIONS, email: email(), name: 'M93', password: 'correct-horse-42' } });
   assert.equal(res.statusCode, 201, res.body);
   return { cookie: cookie(res), id: res.json().user.id };
 }

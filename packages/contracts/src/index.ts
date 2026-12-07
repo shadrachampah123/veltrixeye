@@ -14,6 +14,7 @@ export * from './backtest.js';
 export * from './alerts.js';
 export * from './notifications.js';
 export * from './auth.js';
+export * from './legal.js';
 export * from './users.js';
 export * from './errors.js';
 export * from './billing.js';

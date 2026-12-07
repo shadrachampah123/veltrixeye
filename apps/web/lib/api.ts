@@ -10,6 +10,9 @@ import type {
   UpdateProfileInput,
   ForgotPasswordInput,
   ResetPasswordInput,
+  LegalConsentDto,
+  DataRequestDto,
+  DataRequestKind,
   VerifyEmailInput,
   ForgotPasswordResponse,
   ResetPasswordResponse,
@@ -111,6 +114,7 @@ import type {
   QuietHours,
 } from '@veltrixeye/contracts';
 import {
+  LEGAL_DOCUMENT_VERSIONS,
   billingCheckoutRequestDtoSchema,
   billingCheckoutSessionDtoSchema,
   billingPortalSummaryDtoSchema,
@@ -426,7 +430,15 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 
 export const api = {
   // auth
-  register: (input: RegisterInput) => request<{ user: UserDto }>('/auth/register', { method: 'POST', body: JSON.stringify(input) }),
+  // Batch A: the server accepts a registration only when it names the CURRENT
+  // legal document versions. The register page gates its submit on the
+  // consent checkbox; this is the one place the identifiers are attached, so
+  // every caller sends exactly what the legal pages render.
+  register: (input: Omit<RegisterInput, 'acceptedLegalVersions'>) =>
+    request<{ user: UserDto }>('/auth/register', {
+      method: 'POST',
+      body: JSON.stringify({ ...input, acceptedLegalVersions: LEGAL_DOCUMENT_VERSIONS }),
+    }),
   login: (input: LoginInput) => request<{ user: UserDto }>('/auth/login', { method: 'POST', body: JSON.stringify(input) }),
   logout: () => request<{ ok: boolean }>('/auth/logout', { method: 'POST' }),
   // Batch 2 — account recovery + e-mail verification. The reset/verify calls
@@ -453,6 +465,13 @@ export const api = {
   changePassword: (input: ChangePasswordInput) =>
     request<{ ok: boolean }>('/users/me/password', { method: 'POST', body: JSON.stringify(input) }),
   deleteSession: (sessionId: string) => request<{ ok: boolean }>(`/users/me/sessions/${sessionId}`, { method: 'DELETE' }),
+  // Batch A: legal consent read-back + export/deletion requests (records only).
+  legalConsents: () => request<{ consents: LegalConsentDto[] }>('/users/me/legal-consents'),
+  listDataRequests: () => request<{ requests: DataRequestDto[] }>('/users/me/data-requests'),
+  createDataRequest: (kind: DataRequestKind) =>
+    request<{ request: DataRequestDto }>('/users/me/data-requests', { method: 'POST', body: JSON.stringify({ kind }) }),
+  cancelDataRequest: (requestId: string) =>
+    request<{ request: DataRequestDto }>(`/users/me/data-requests/${encodeURIComponent(requestId)}/cancel`, { method: 'POST' }),
 
   // strategies
   listStrategies: () => request<{ strategies: StrategySummary[] }>('/strategies'),

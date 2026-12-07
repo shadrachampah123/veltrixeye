@@ -22,11 +22,11 @@ Run from any machine with browser access; the only secret used is the owner's ow
 | 2 | Vercel | Dashboard → Project `veltrixeye` → **Deployments → Production**; read the commit SHA and state. Cross-check from GitHub: the `Vercel` status on the `main` commit reads *Deployment has completed* / success (readable with `gh api graphql` on the commit's `statusCheckRollup`). | Production SHA == release SHA, state **Ready**. At the time of writing GitHub shows Vercel success for `0bc8c7b` at 2026-12-02T19:21Z. |
 | 3 | Render | Dashboard → API service → **Events** / **Deploys**: the *Live* deploy's commit SHA, status `live`, no `Timed Out`. | Live SHA == release SHA. **Render does not report to GitHub; this can only be read in Render.** Last verified live: `3881bed` (Nov 15). |
 | 4 | API liveness | `curl -sS https://<api-host>/api/health` | 200 `{ "status": "ok", "workers": {…}, "retention": {…} }`. `workers.*.lastSuccessAt` must be recent for the scanner / notification / FX workers (a stale value = that worker is not cycling). |
-| 5 | API readiness | `curl -sS -i https://<api-host>/api/health/ready` | 200 `{ "status": "ready", "database": "up", "schema": { "applied": 40, "expected": 40, "pending": [], "checksumsMatch": true } }`. Any 503 → §4. |
+| 5 | API readiness | `curl -sS -i https://<api-host>/api/health/ready` | 200 `{ "status": "ready", "database": "up", "schema": { "applied": 43, "expected": 43, "pending": [], "checksumsMatch": true } }`. Any 503 → §4. |
 | 6 | Web (signed out) | Open `https://<web-host>/dashboard` | Redirect to login; no blank page / error overlay. (The redirect is client-side — pages are gated by `RequireAuth`, which calls `/api/users/me` and sends the browser to `/login` on 401; the page shell itself answers 200 and contains no user data.) |
 | 7 | Web (Free account) | Sign in with a **Free** test account | Dashboard renders; scanner card says *Requires Pro or Elite* (not *Loading…*); Subscription panel shows the plan (not *Loading billing state…*); Strategy → New renders the form (not blank). This confirms PR #162 is live. |
 | 8 | Neon | Console → Project → **Usage** (current month) and **Settings → Backups** | Network transfer below the plan allowance (the November exhaustion has reset if usage is near zero at month start); compute hours within allowance; a backup/history policy present. See §6. |
-| 9 | Database (optional, read-only) | `psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -c "SELECT count(*) AS applied, max(version) AS latest FROM schema_migrations;"` | `40 | 0040`. Costs a few KB of Neon transfer; skip if the allowance is constrained. |
+| 9 | Database (optional, read-only) | `psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -c "SELECT count(*) AS applied, max(version) AS latest FROM schema_migrations;"` | `43 | 0043`. Costs a few KB of Neon transfer; skip if the allowance is constrained. |
 | 10 | Encrypted backups (R2) | `gh run list -R shadrachampah123/veltrixeye --workflow neon-r2-backup.yml --limit 3` | Latest run `success` and **less than 25 h old**, with the dump, encrypt/verify, upload/verify, *recovery rehearsal* and retention steps all green in its log. A red or missing run means no fresh off-platform backup: see `neon-backup-recovery.md` §7 and §4 Phase 3. |
 
 `<api-host>`: the API's public URL (historically `https://veltrixeye-api.onrender.com`). `<web-host>`: Vercel → Project → Settings → Domains.
@@ -160,8 +160,8 @@ none of which this repository change performs:
    `NOTIFICATION_FROM` and `PUBLIC_APPLICATION_ORIGIN` are already set on
    Render. Confirm `RESEND_BASE_URL` is **not** set (production boot refuses a
    custom value).
-2. **After deploy:** `/api/health/ready` must report 42/42 migrations
-   (`0042_account_email_verification.sql` applied; additive, no data rewrite).
+2. **After deploy:** `/api/health/ready` must report 43/43 migrations
+   (`0043_legal_consents_and_data_requests.sql` applied: additive — two new tables (`legal_document_consents`, `account_data_requests`) with check constraints and triggers; no existing row is rewritten).
 3. **Smoke test (team mailbox only):** `/forgot-password` → mail from the
    verified sender → `/reset-password#token=…` (token in the URL fragment) →
    new password works, other devices signed out. Registration → verification

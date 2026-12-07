@@ -36,8 +36,7 @@ import {
   alertGenerateResponseSchema,
   notificationListResponseSchema,
   notificationMaintenanceResponseSchema,
-  notificationRunResponseSchema,
-} from '@veltrixeye/contracts';
+  notificationRunResponseSchema, LEGAL_DOCUMENT_VERSIONS } from '@veltrixeye/contracts';
 import {
   CandleStore,
   createPool,
@@ -173,7 +172,7 @@ async function registerUser(target: Awaited<ReturnType<typeof buildApp>> = app):
     method: 'POST',
     url: '/api/auth/register',
     headers: { 'x-forwarded-for': freshIp() },
-    payload: { email, password: PASSWORD, name: 'Notification Trader' },
+    payload: { acceptedLegalVersions: LEGAL_DOCUMENT_VERSIONS, email, password: PASSWORD, name: 'Notification Trader' },
   });
   assert.equal(res.statusCode, 201, res.body);
   return { cookie: cookieFrom(res), userId: res.json().user.id, email };

@@ -10,7 +10,7 @@ import type pg from 'pg';
 import { buildApp, createAppContext } from '../src/app.js';
 import { loadConfig, type AppConfig } from '../src/config.js';
 import { createPool, runMigrations, MIGRATIONS_DIR } from '@veltrixeye/core';
-import { killSwitchStatusDtoSchema } from '@veltrixeye/contracts';
+import { killSwitchStatusDtoSchema, LEGAL_DOCUMENT_VERSIONS } from '@veltrixeye/contracts';
 
 /**
  * M8.6 — safety-controls API suite (real HTTP via fastify inject).
@@ -113,7 +113,7 @@ async function registerUser(plan: 'free' | 'pro' | 'premium' = 'free'): Promise<
     method: 'POST',
     url: '/api/auth/register',
     headers: { 'x-forwarded-for': freshIp() },
-    payload: { email: uniqueEmail(), password: 'correct-horse-42', name: 'Safety API Tester' },
+    payload: { acceptedLegalVersions: LEGAL_DOCUMENT_VERSIONS, email: uniqueEmail(), password: 'correct-horse-42', name: 'Safety API Tester' },
   });
   assert.equal(res.statusCode, 201, res.body);
   const user = res.json().user;
@@ -606,7 +606,7 @@ describe('m8.6 safety API — deployment-pinned global switch', () => {
           method: 'POST',
           url: '/api/auth/register',
           headers: { 'x-forwarded-for': freshIp() },
-          payload: { email: uniqueEmail(), password: 'correct-horse-42', name: 'Forced' },
+          payload: { acceptedLegalVersions: LEGAL_DOCUMENT_VERSIONS, email: uniqueEmail(), password: 'correct-horse-42', name: 'Forced' },
         });
         assert.equal(res.statusCode, 201);
         return { cookie: cookieFrom(res) };

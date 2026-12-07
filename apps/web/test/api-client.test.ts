@@ -15,6 +15,7 @@
  * Run: npm run test --workspace @veltrixeye/web
  */
 import { test, beforeEach, afterEach } from 'node:test';
+import { LEGAL_DOCUMENT_VERSIONS } from '@veltrixeye/contracts';
 import assert from 'node:assert/strict';
 import { api, ApiError } from '../lib/api';
 
@@ -86,7 +87,12 @@ test('api.register() — body-bearing POST still sends Content-Type: application
   assert.equal(call.url, '/api/auth/register');
   assert.equal(call.init?.method, 'POST');
   assert.equal(contentTypeOf(call), 'application/json', 'JSON content-type preserved for bodies');
-  assert.deepEqual(JSON.parse(String(call.init?.body)), { email: 'trader@example.com', password: 'hunter22' });
+  // Batch A: the client attaches the CURRENT legal document versions itself, so a caller cannot forget them.
+  assert.deepEqual(JSON.parse(String(call.init?.body)), {
+    email: 'trader@example.com',
+    password: 'hunter22',
+    acceptedLegalVersions: LEGAL_DOCUMENT_VERSIONS,
+  });
 });
 
 // ---------------------------------------------------------------------------

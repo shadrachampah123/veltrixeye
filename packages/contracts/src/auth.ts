@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { legalAcceptanceSchema } from './legal.js';
 
 /**
  * Authentication payload contracts.
@@ -14,11 +15,18 @@ export const passwordSchema = z
   .regex(/[A-Za-z]/, 'Password must contain at least one letter')
   .regex(/[0-9]/, 'Password must contain at least one digit');
 
+/**
+ * Registration requires the identifiers of the legal documents the person
+ * accepted (`legal.ts`). The field is mandatory: an account cannot be created
+ * without it, and the API additionally checks that the identifiers are the
+ * CURRENT ones — a checkbox in the browser is a convenience, not the control.
+ */
 export const registerSchema = z
   .object({
     email: z.string().trim().toLowerCase().email().max(254),
     password: passwordSchema,
     name: z.string().trim().min(1).max(80).optional(),
+    acceptedLegalVersions: legalAcceptanceSchema,
   })
   .strict();
 export type RegisterInput = z.infer<typeof registerSchema>;

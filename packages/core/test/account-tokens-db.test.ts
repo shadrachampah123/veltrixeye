@@ -3,7 +3,7 @@
  * real PostgreSQL with the full migration set.
  *
  * Pins the security properties the feature rests on:
- *  - migration 0042 is the newest migration and ADDITIVE (nullable column +
+ *  - migration 0042 is ADDITIVE (nullable column +
  *    new table + indexes; nothing existing is dropped, altered or rewritten);
  *  - only the SHA-256 digest of a token is stored — the raw token never
  *    touches the database;
@@ -104,12 +104,13 @@ async function liveTokens(userId: string, purpose: string): Promise<string[]> {
 }
 
 describe('migration 0042 (account_email_verification)', () => {
-  test('is the newest migration and additive', () => {
+  test('is additive (0042 is no longer the newest file: Batch A added 0043 after it)', () => {
     const dir = path.join(REPO_ROOT, 'packages', 'core', 'src', 'db', 'migrations');
     const files = readdirSync(dir).filter((file) => /^\d{4}_.*\.sql$/.test(file)).sort();
-    assert.equal(files.at(-1), '0042_account_email_verification.sql');
-    assert.equal(files.length, 42);
-    const sql = readFileSync(path.join(dir, files.at(-1)!), 'utf8');
+    assert.equal(files.at(-1), '0043_legal_consents_and_data_requests.sql');
+    assert.equal(files.length, 43);
+    // The assertions below are about 0042 itself, so read that file by name.
+    const sql = readFileSync(path.join(dir, '0042_account_email_verification.sql'), 'utf8');
     assert.match(sql, /ALTER TABLE users ADD COLUMN email_verified_at timestamptz;/);
     assert.match(sql, /CREATE TABLE account_tokens \(/);
     assert.match(sql, /REFERENCES users \(id\) ON DELETE CASCADE/);

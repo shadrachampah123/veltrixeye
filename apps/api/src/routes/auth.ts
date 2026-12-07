@@ -1,10 +1,10 @@
 import type { FastifyInstance } from 'fastify';
-import { registerSchema, loginSchema } from '@veltrixeye/contracts';
+import { registerSchema, loginSchema, LEGAL_DOCUMENT_VERSIONS } from '@veltrixeye/contracts';
 import type { AppContext } from '../app.js';
 import type { AppConfig } from '../config.js';
 import { sendZodError } from '../errors.js';
 import { createSessionAuth, setSessionCookie, clearSessionCookie, type AuthenticatedRequest } from '../session-auth.js';
-import { hashPassword, verifyPassword } from '@veltrixeye/core';
+import { hashPassword, verifyPassword, Errors } from '@veltrixeye/core';
 
 /**
  * Authentication routes.
@@ -14,6 +14,10 @@ import { hashPassword, verifyPassword } from '@veltrixeye/core';
  *    enumeration) and always perform an Argon2 verify (timing parity)
  *  - the register route is rate-limited by IP (see app.ts)
  *  - sessions are server-side; the cookie is HttpOnly + SameSite=Strict
+ *  - registration records the legal documents the person accepted (Batch A,
+ *    migration 0043): the request must name the CURRENT document versions
+ *    exactly, and the consent rows are written in the same transaction as
+ *    the user — no consent record, no account
  */
 export async function authRoutes(app: FastifyInstance, ctx: AppContext, config: AppConfig): Promise<void> {
   const requireAuth = createSessionAuth(config, ctx);
@@ -28,7 +32,18 @@ export async function authRoutes(app: FastifyInstance, ctx: AppContext, config: 
       sendZodError(reply, parsed.error, 'body');
       return;
     }
-    const { email, password, name } = parsed.data;
+    const { email, password, name, acceptedLegalVersions } = parsed.data;
+    // The browser checkbox is a convenience; THIS is the control. A request
+    // naming other versions (a sign-up page that loaded before the documents
+    // changed, or a hand-crafted call) is refused before any work is done.
+    if (
+      acceptedLegalVersions.terms !== LEGAL_DOCUMENT_VERSIONS.terms ||
+      acceptedLegalVersions.privacy !== LEGAL_DOCUMENT_VERSIONS.privacy
+    ) {
+      throw Errors.invalidInput(
+        'The Terms of Use or Privacy Notice were updated. Please review the current versions and accept them to create an account.',
+      );
+    }
 
     const existing = await ctx.users.findByEmail(email);
     if (existing) {
@@ -44,6 +59,10 @@ export async function authRoutes(app: FastifyInstance, ctx: AppContext, config: 
         email,
         passwordHash,
         name: name ?? email.split('@')[0] ?? 'Trader',
+        legalConsents: [
+          { document: 'terms', version: acceptedLegalVersions.terms, ip: req.ip, userAgent: req.headers['user-agent'] ?? null },
+          { document: 'privacy', version: acceptedLegalVersions.privacy, ip: req.ip, userAgent: req.headers['user-agent'] ?? null },
+        ],
       });
     } catch (err) {
       if ((err as { code?: string }).code === '23505') {
@@ -64,6 +83,7 @@ export async function authRoutes(app: FastifyInstance, ctx: AppContext, config: 
       action: 'auth.registered',
       ip: req.ip,
       userAgent: req.headers['user-agent'] ?? null,
+      metadata: { legalVersions: { ...acceptedLegalVersions } },
     });
     // 0041: welcome + account-verification guidance. Idempotent per user and
     // failure-isolated: registration succeeds even if the outbox write fails.

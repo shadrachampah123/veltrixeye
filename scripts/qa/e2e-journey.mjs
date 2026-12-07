@@ -23,6 +23,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { startEmbeddedPostgres, stopEmbeddedPostgres } from '../db/embedded.mjs';
+// Batch A: the legal document versions are read from the contracts package (the single source of
+// truth the API validates against) — Node 22 strips the types, so no build step is needed.
+import { LEGAL_DOCUMENT_VERSIONS } from '../../packages/contracts/src/legal.ts';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const OUT_DIR = path.join(REPO_ROOT, '.test', 'e2e-journey');
@@ -244,20 +247,25 @@ async function journey(ctx) {
   const badJson = await api('POST', '/api/auth/register', { body: '{not json', headers: { 'content-type': 'application/json', 'x-forwarded-for': ip(1) } });
   check('auth: malformed JSON body → 400 (not 500)', badJson.status === 400, `HTTP ${badJson.status}`);
 
+  const noConsent = await api('POST', '/api/auth/register', { body: { email: 'no-consent@e2e.example', password: PASSWORD, name: 'No Consent' }, headers: { 'x-forwarded-for': ip(1) } });
+  check('auth: register without accepting the current legal documents → 400 (no account created)', noConsent.status === 400, `HTTP ${noConsent.status}`);
+  const noConsentLogin = await fetch(`${API}/api/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-forwarded-for': ip(1) }, body: JSON.stringify({ email: 'no-consent@e2e.example', password: PASSWORD }) });
+  check('auth: the refused registration left no account (login → 401)', noConsentLogin.status === 401, `HTTP ${noConsentLogin.status}`);
+
   // --- 3. Register two users ----------------------------------------------
   const jarA = cookieJar();
-  const regA = await api('POST', '/api/auth/register', { jar: jarA, body: { email: 'alice@e2e.example', password: PASSWORD, name: 'Alice E2E' }, headers: { 'x-forwarded-for': ip(2) } });
+  const regA = await api('POST', '/api/auth/register', { jar: jarA, body: { email: 'alice@e2e.example', password: PASSWORD, name: 'Alice E2E', acceptedLegalVersions: LEGAL_DOCUMENT_VERSIONS }, headers: { 'x-forwarded-for': ip(2) } });
   const cookieA = jarA.header();
   check('auth: register Alice → 2xx with session cookie', regA.status >= 200 && regA.status < 300 && cookieA.includes(`${COOKIE}=`), `HTTP ${regA.status}`);
 
   const setCookieRaw = (await fetch(`${API}/api/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-forwarded-for': ip(3) }, body: JSON.stringify({ email: 'alice@e2e.example', password: PASSWORD }) })).headers.getSetCookie?.()[0] ?? '';
   check('auth: session cookie is HttpOnly + SameSite, path=/', /httponly/i.test(setCookieRaw) && /samesite=(lax|strict)/i.test(setCookieRaw) && /path=\//i.test(setCookieRaw), setCookieRaw.replace(/=[^;]+/, '=<redacted>'));
 
-  const dup = await api('POST', '/api/auth/register', { body: { email: 'alice@e2e.example', password: PASSWORD }, headers: { 'x-forwarded-for': ip(4) } });
+  const dup = await api('POST', '/api/auth/register', { body: { email: 'alice@e2e.example', password: PASSWORD, acceptedLegalVersions: LEGAL_DOCUMENT_VERSIONS }, headers: { 'x-forwarded-for': ip(4) } });
   check('auth: duplicate email → 409 conflict', dup.status === 409, `HTTP ${dup.status}`);
 
   const jarB = cookieJar();
-  const regB = await api('POST', '/api/auth/register', { jar: jarB, body: { email: 'bob@e2e.example', password: PASSWORD, name: 'Bob E2E' }, headers: { 'x-forwarded-for': ip(5) } });
+  const regB = await api('POST', '/api/auth/register', { jar: jarB, body: { email: 'bob@e2e.example', password: PASSWORD, name: 'Bob E2E', acceptedLegalVersions: LEGAL_DOCUMENT_VERSIONS }, headers: { 'x-forwarded-for': ip(5) } });
   check('auth: register Bob → 2xx with session cookie', regB.status >= 200 && regB.status < 300 && jarB.header().includes(`${COOKIE}=`), `HTTP ${regB.status}`);
 
   const meA = await api('GET', '/api/users/me', { jar: jarA });

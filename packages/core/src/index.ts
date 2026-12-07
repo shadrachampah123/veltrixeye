@@ -36,7 +36,7 @@ export { DomainError, Errors, isDomainError, isPostgresDateTimeError } from './e
 
 // Auth
 export { hashPassword, verifyPassword } from './auth/passwords.js';
-export { UserService, type CreateUserData } from './auth/users.js';
+export { UserService, type CreateUserData, type LegalConsentRecord } from './auth/users.js';
 export {
   AccountTokenService,
   generateAccountToken,
@@ -51,6 +51,13 @@ export {
   type EmailVerificationStatus,
 } from './auth/account-tokens.js';
 export { SessionService, MAX_SESSIONS_LISTED, type SessionRecord, type NewSessionMeta } from './auth/sessions.js';
+// Batch A (0043): legal consent records and account data requests.
+export { LegalConsentService } from './auth/legal-consents.js';
+export {
+  AccountDataRequestService,
+  MAX_DATA_REQUESTS_LISTED,
+  type NewDataRequestMeta,
+} from './auth/account-data-requests.js';
 export { AuditService, readAuditEvents, type AuditEntry } from './audit.js';
 
 // Strategies

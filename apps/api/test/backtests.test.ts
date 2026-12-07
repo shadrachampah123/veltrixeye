@@ -13,8 +13,7 @@ import {
   MAX_BACKTEST_TRADES,
   MAX_BACKTEST_STEPS,
   backtestRunDtoSchema,
-  backtestTradeDtoSchema,
-} from '@veltrixeye/contracts';
+  backtestTradeDtoSchema, LEGAL_DOCUMENT_VERSIONS } from '@veltrixeye/contracts';
 import { buildApp, createAppContext } from '../src/app.js';
 import { loadConfig, type AppConfig } from '../src/config.js';
 import { createPool, runMigrations, MIGRATIONS_DIR, CandleStore } from '@veltrixeye/core';
@@ -116,7 +115,7 @@ async function registerUser(): Promise<{ cookie: string; userId: string; email: 
     method: 'POST',
     url: '/api/auth/register',
     headers: { 'x-forwarded-for': freshIp() },
-    payload: { email, password: PASSWORD, name: 'Backtest Trader' },
+    payload: { acceptedLegalVersions: LEGAL_DOCUMENT_VERSIONS, email, password: PASSWORD, name: 'Backtest Trader' },
   });
   assert.equal(res.statusCode, 201, res.body);
   const body = res.json();
