@@ -263,7 +263,10 @@ test('no write verb and no cancellation/invoice/payment-method route exists', as
     ['PUT', '/api/billing/portal'],
     ['PATCH', '/api/billing/portal'],
     ['DELETE', '/api/billing/portal'],
-    ['POST', '/api/billing/cancel'],
+    // Batch B: /api/billing/cancel now EXISTS (one self-service write,
+    // non-immediate) and is pinned by apps/api/test/billing-cancel.test.ts;
+    // adjacent cancellation-shaped verbs still do not exist.
+    ['POST', '/api/billing/cancel-immediately'],
     ['POST', '/api/billing/subscription/cancel'],
     ['POST', '/api/billing/subscription'],
     ['DELETE', '/api/billing/subscription'],
@@ -439,16 +442,37 @@ test('an operator review flag keeps the row out of the live states', async () =>
   assert.equal(state.periodEnd, null);
 });
 
+test('a stored derived period end is published verbatim — the portal never recomputes it', async () => {
+  const owner = await user(true);
+  await seedActivatedSubscription(db.pool, owner.id, { cataloguePlan: 'pro', interval: 'annual' });
+  // Activation persists the DERIVED paid-through end (server-verified paid_at +
+  // the locked 12-month interval) exactly once; the portal is a reader.
+  const stored = await db.pool.query<{ current_period_end: Date | null }>(
+    'SELECT current_period_end FROM subscriptions WHERE user_id = $1', [owner.id]);
+  const storedEnd = stored.rows[0]!.current_period_end;
+  assert.ok(storedEnd !== null, 'activation persists the derived paid-through end');
+
+  const res = await portal(owner.cookie);
+  assert.equal(res.statusCode, 200, res.body);
+  const state = billingPortalSummaryDtoSchema.parse(res.json());
+  assert.equal(state.state, 'activated');
+  assert.equal(state.plan?.interval, 'annual');
+  assert.equal(state.periodEnd, storedEnd.toISOString(), 'the stored derived end, unmodified');
+});
+
 test('a missing renewal date remains unavailable, and is never inferred from the interval', async () => {
   const owner = await user(true);
   await seedActivatedSubscription(db.pool, owner.id, { cataloguePlan: 'pro', interval: 'annual' });
+  // A row that carries NO derived end (a historical activation) states no date —
+  // the interval never becomes a schedule at read time.
+  await db.pool.query('UPDATE subscriptions SET current_period_start = NULL, current_period_end = NULL WHERE user_id = $1', [owner.id]);
 
   const res = await portal(owner.cookie);
   assert.equal(res.statusCode, 200, res.body);
   const state = billingPortalSummaryDtoSchema.parse(res.json());
   assert.equal(state.state, 'activated');
   assert.equal(state.plan?.interval, 'annual', 'the interval is stated…');
-  assert.equal(state.periodEnd, null, '…and no renewal date is derived from it');
+  assert.equal(state.periodEnd, null, '…and no renewal date is inferred from it');
   // No date of any shape appears: an interval is not a schedule.
   assert.doesNotMatch(res.body, /\d{4}-\d{2}-\d{2}/, 'no date is fabricated anywhere in the answer');
 

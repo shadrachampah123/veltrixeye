@@ -6,10 +6,11 @@ import {
   getBillingState, BillingCheckoutError, Errors, isBillingProviderPlanError,
   isBillingPricingError, isBillingFxError, isBillingSubscriptionSyncError,
   isBillingCustomerProvisioningError, type BillingCustomerProvisioningErrorReason,
-  isBillingPaymentConfirmationError, readBillingPortalFacts, readBillingVerifiedPaymentRecords,
+  isBillingPaymentConfirmationError, isBillingCancellationError,
+  readBillingPortalFacts, readBillingVerifiedPaymentRecords,
 } from '@veltrixeye/core';
 import { isPaystackAdapterError } from '@veltrixeye/provider-paystack';
-import { composeBillingCheckout, composeBillingCustomers, composeBillingSync, composeBillingVerify } from '../billing-composition.js';
+import { composeBillingCancel, composeBillingCheckout, composeBillingCustomers, composeBillingSync, composeBillingVerify } from '../billing-composition.js';
 import { configuredSecrets, logErrorSafely } from '../safe-error-log.js';
 import { registerBillingWebhookRoutes } from '../billing-webhook.js';
 import {
@@ -46,6 +47,13 @@ export const BILLING_VERIFY_RATE_LIMIT_MAX = 10;
 export const BILLING_PAYMENT_RECORDS_RATE_LIMIT_MAX = 30;
 
 /**
+ * Batch B: per-IP limit for `POST /api/billing/cancel` (route-level override
+ * of the global limiter, same mechanism as sync/verify/customer). At most one
+ * documented provider disable per fresh scheduling, so it stays low.
+ */
+export const BILLING_CANCEL_RATE_LIMIT_MAX = 10;
+
+/**
  * Provisioning refusals that are about LOCAL state needing operator review
  * (409); every other refusal is a provider-side unavailability (502).
  */
@@ -66,6 +74,7 @@ export async function billingRoutes(app: FastifyInstance, ctx: AppContext, confi
   const sync = composeBillingSync(ctx.pool, ctx.billingProviders);
   const customers = composeBillingCustomers(ctx.pool, ctx.billingProviders);
   const verify = composeBillingVerify(ctx.pool, ctx.billingProviders, config);
+  const cancel = composeBillingCancel(ctx.pool, ctx.billingProviders);
   /**
    * Credentials this deployment was configured with, resolved once at
    * registration time. They are matched by exact value in addition to the
@@ -191,13 +200,76 @@ export async function billingRoutes(app: FastifyInstance, ctx: AppContext, confi
     }
     const { user } = req as AuthenticatedRequest;
     try {
-      return reply.send(await verify.confirm(user.id));
+      const result = await verify.confirm(user.id);
+      if (result.verified && !result.replayed && result.evidence) {
+        /**
+         * Batch B — the payment receipt, sent ONLY after server-side
+         * verification recorded the durable evidence row. The dedupe key is
+         * `payment_receipt:{evidence_hash}`, deterministic across replays, and
+         * the notification is best-effort: a failure here never reverses,
+         * delays or reports a verified payment as failed — the evidence row is
+         * already committed and audited.
+         */
+        const evidence = result.evidence;
+        void ctx.userNotifications
+          .notify({
+            userId: user.id,
+            eventType: 'payment_receipt',
+            data: {
+              amountMinor: evidence.paymentAmountMinor,
+              currency: evidence.paymentCurrency,
+              link: '/settings',
+            },
+            dedupeKey: `payment_receipt:${evidence.evidenceHash}`,
+          })
+          .catch(() => console.error('[user-notifications] payment receipt notification failed'));
+      }
+      return reply.send(result);
     } catch (error) {
       if (isBillingPaymentConfirmationError(error)) {
         // Provider or verification failures are unavailability (nothing was
         // persisted); snapshot mismatches that are returned as structured
         // 200s never reach here — they are the `verified: false` case above.
         throw Errors.providerUnavailable(`Verification refused: ${error.reason}.`, error);
+      }
+      throw error;
+    }
+  });
+
+  /**
+   * Batch B — `POST /api/billing/cancel`, the ONE self-service billing write.
+   *
+   * Non-immediate: the provider is asked to stop FUTURE RENEWALS. The paid
+   * period already purchased runs to its derived paid-through end and is
+   * never shortened, and there is no immediate cancellation verb anywhere in
+   * this build. Session-authenticated; NO request body is accepted (the
+   * subject is always the session user, never a client-supplied id or provider
+   * fact); idempotent — an already-scheduled row is answered without calling
+   * the provider. The strict `BillingCancellationResultDto` pins
+   * `immediate`, `grantsExecution`, `canAccessAutomation`, `planChanged` and
+   * `entitlementsChanged` to `false`; no provider identity of any kind leaves
+   * through it. A provider refusal writes nothing locally.
+   */
+  app.post('/api/billing/cancel', {
+    config: { rateLimit: { max: BILLING_CANCEL_RATE_LIMIT_MAX, timeWindow: '1 minute' } },
+  }, async (req, reply) => {
+    if (!await requireAuth(req, reply)) return;
+    if (!isEmptyBody(req.body)) {
+      throw Errors.invalidInput('Cancellation accepts no request body.');
+    }
+    const { user } = req as AuthenticatedRequest;
+    try {
+      return reply.send(await cancel.cancel(user.id));
+    } catch (error) {
+      if (isBillingCancellationError(error)) {
+        // Nothing was written on any failure path; the typed reason is
+        // visible, provider detail is not.
+        const message = `Cancellation refused: ${error.reason}.`;
+        if (error.reason === 'subscription_not_found') throw Errors.notFound(message);
+        if (error.reason === 'not_cancellable' || error.reason === 'subscription_identity_missing') {
+          throw Errors.conflict(message);
+        }
+        throw Errors.providerUnavailable(message, error);
       }
       throw error;
     }

@@ -13,6 +13,7 @@ import {
   BillingCheckoutService,
   BillingCustomerService,
   BillingPaymentConfirmationService,
+  BillingCancellationService,
   BillingSubscriptionSyncService,
   BillingWebhookReceiver,
   isBillingProviderPlanError,
@@ -273,6 +274,24 @@ export function composeBillingCustomers(
   db: pg.Pool, providers: BillingProviderRegistry,
 ): BillingCustomerService {
   return new BillingCustomerService({ db, providers });
+}
+
+/**
+ * Batch B — compose the non-immediate cancellation service.
+ *
+ * Always composed (like checkout, sync and customers): with no registered
+ * provider the service refuses with `provider_not_registered` and writes
+ * nothing. It reaches the adapter only through the seam's
+ * `cancelSubscription` (the documented, non-immediate disable) and owns the
+ * subscription write itself; the adapter still never touches the database.
+ * A successful scheduling stops FUTURE RENEWALS only — the paid period
+ * already purchased runs to its derived end. Nothing here grants execution,
+ * changes a plan or widens an entitlement.
+ */
+export function composeBillingCancel(
+  db: pg.Pool, providers: BillingProviderRegistry,
+): BillingCancellationService {
+  return new BillingCancellationService({ db, providers });
 }
 
 /**
