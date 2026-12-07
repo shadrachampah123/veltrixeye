@@ -10,10 +10,12 @@ interface ConsentRow {
 /**
  * Read side of the legal consent record (Batch A, migration 0043).
  *
- * Rows are written only by `UserService.create()` (registration) and are
- * append-only at the database level — there is deliberately no write method
- * here. The list is shown to the person on Settings so they can see exactly
- * which document versions they accepted and when.
+ * Rows are written only by `UserService.create()` (registration). The
+ * database refuses UPDATE on the table and this service deliberately has no
+ * write or delete method (DELETE itself is not blocked by the database — see
+ * migration 0043 and docs/legal-consent-and-data-requests.md §6). The list is
+ * shown to the person on Settings so they can see exactly which document
+ * versions they accepted and when.
  */
 export class LegalConsentService {
   constructor(private readonly pool: pg.Pool) {}

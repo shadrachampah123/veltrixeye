@@ -4,12 +4,17 @@
 --   * `legal_document_consents` — one row per accepted (user, document,
 --     version). It is written INSIDE the registration transaction, so an
 --     account can never exist without the consent rows that created it, and
---     it is append-only: a BEFORE UPDATE trigger refuses every change, so no
---     later profile update, admin script or bug can rewrite what a person
+--     it is update-proof: a BEFORE UPDATE trigger refuses every change, so
+--     no later profile update, admin script or bug can rewrite what a person
 --     accepted. A re-acceptance after the documents change is a NEW row (the
---     uniqueness rule is per version), never an overwrite. Rows disappear only
---     with the account (ON DELETE CASCADE), which is the day an erasure is
---     actually carried out — nothing in this build deletes users.
+--     uniqueness rule is per version), never an overwrite.
+--     DELETE is NOT blocked, on purpose: the foreign key is ON DELETE CASCADE,
+--     so deleting the account removes its consent rows (an erasure must be
+--     able to do exactly that), and a role with DELETE privilege could remove
+--     a row by direct SQL. The application has no delete path on this table.
+--     A guard against direct deletes is a separate owner decision with
+--     retention implications (docs/legal-consent-and-data-requests.md §6);
+--     none is in place in this migration.
 --   * Version identifiers are strings validated by the application against the
 --     CURRENT documents (`packages/contracts/src/legal.ts`); the column only
 --     pins the shape so a stray value can never be stored.
@@ -51,7 +56,7 @@ BEFORE UPDATE ON legal_document_consents
 FOR EACH ROW EXECUTE FUNCTION append_only_guard();
 
 COMMENT ON TABLE legal_document_consents IS
-  'Batch A: which version of each legal document a user accepted, when, from which request. Inserted in the registration transaction; never updated (trigger). A changed document is a new row, never an overwrite.';
+  'Batch A: which version of each legal document a user accepted, when, from which request. Inserted in the registration transaction. UPDATE is refused (trigger); DELETE is not blocked — rows go with the account (ON DELETE CASCADE) and the application has no delete path. A changed document is a new row, never an overwrite.';
 
 CREATE TABLE account_data_requests (
   id                uuid PRIMARY KEY DEFAULT gen_random_uuid(),

@@ -90,8 +90,10 @@ export class UserService {
         throw Errors.internal('Failed to create user');
       }
       // Batch A (0043): the consent rows are part of the registration
-      // transaction. The table is append-only (trigger), so these rows are
-      // the permanent record of what this person accepted at sign-up.
+      // transaction. The database refuses UPDATE on the table (trigger), so
+      // these rows are the record of what this person accepted at sign-up;
+      // nothing in the application edits or deletes them (they go only with
+      // the account, ON DELETE CASCADE).
       for (const consent of data.legalConsents ?? []) {
         await client.query(
           `INSERT INTO legal_document_consents (user_id, document, version, ip, user_agent, source)

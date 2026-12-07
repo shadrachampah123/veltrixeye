@@ -12,8 +12,8 @@ import { legalDocumentHref } from '@/components/legal-consent';
 /**
  * Batch A — Settings card "Your data & privacy".
  *
- * Shows (1) the legal document versions this account accepted — the append-only
- * record written at registration — and (2) the person's export / deletion
+ * Shows (1) the legal document versions this account accepted — the record
+ * written at registration, which the application never edits — and (2) the person's export / deletion
  * requests, with a two-step confirmation to file one and a cancel action while
  * a request is still pending. Every sentence here describes this build: a
  * request is a record for an operator to act on out of band; nothing is

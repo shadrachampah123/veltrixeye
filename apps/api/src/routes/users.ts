@@ -132,7 +132,7 @@ export async function userRoutes(app: FastifyInstance, ctx: AppContext, config: 
   /* Batch A (migration 0043): legal consent read-back and data requests      */
   /* ------------------------------------------------------------------------ */
 
-  /** The legal documents this account accepted, newest first (append-only rows). */
+  /** The legal documents this account accepted, newest first (UPDATE refused by the database; no edit or delete path in the app). */
   app.get('/api/users/me/legal-consents', async (req, reply) => {
     const ok = await requireAuth(req, reply);
     if (!ok) return;

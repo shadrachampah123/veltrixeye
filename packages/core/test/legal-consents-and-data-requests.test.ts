@@ -12,9 +12,12 @@
  *       together or not at all.
  *     - the rows record the exact version identifiers, the IP and the user
  *       agent; `accepted_at` is the database clock.
- *     - the table is append-only: an UPDATE is refused by the database, which
- *       is what makes "cannot be silently overwritten" a property of the
- *       schema rather than of the code paths that happen to exist today.
+ *     - an UPDATE is refused by the database (trigger), which is what makes
+ *       "cannot be silently overwritten" a property of the schema rather than
+ *       of the code paths that happen to exist today. DELETE is NOT refused:
+ *       that is pinned explicitly below (direct delete possible for a role
+ *       with the privilege; the application has no delete path), together
+ *       with the cascade that lets an account erasure remove the rows.
  *     - one row per (user, document, version): a re-acceptance of the SAME
  *       version is a duplicate; a NEW version is a new row.
  *   DATA REQUESTS
@@ -170,7 +173,7 @@ describe('legal consent records (0043)', () => {
     assert.deepEqual(await consents.listForUser(legacy.id), []);
   });
 
-  test('consent rows can never be updated — the database refuses (append-only)', async () => {
+  test('consent rows can never be updated — the database refuses every UPDATE', async () => {
     const user = await users.create({ email: email(), passwordHash, name: 'Immutable', legalConsents: ACCEPTED });
     await assert.rejects(
       pool.query(`UPDATE legal_document_consents SET version = 'HACKED' WHERE user_id = $1`, [user.id]),
@@ -178,6 +181,37 @@ describe('legal consent records (0043)', () => {
     );
     const rows = await consents.listForUser(user.id);
     assert.ok(rows.every((r) => r.version.startsWith('DRAFT-')), 'the stored versions are untouched');
+  });
+
+  test('DELETE is NOT blocked by the database (documented gap): a direct delete succeeds, and the application has no delete path', async () => {
+    const user = await users.create({ email: email(), passwordHash, name: 'Deletable', legalConsents: ACCEPTED });
+    const deleted = await pool.query('DELETE FROM legal_document_consents WHERE user_id = $1 AND document = $2', [user.id, 'terms']);
+    assert.equal(deleted.rowCount, 1, 'a role with DELETE privilege can remove a consent row — the guard covers UPDATE only');
+    assert.deepEqual((await consents.listForUser(user.id)).map((r) => r.document), ['privacy']);
+    // What keeps rows safe in practice: nothing in the application deletes or edits them.
+    assert.equal(typeof (consents as unknown as { delete?: unknown }).delete, 'undefined', 'the read service has no delete method');
+    assert.equal(typeof (consents as unknown as { update?: unknown }).update, 'undefined', 'the read service has no update method');
+    const sources = [
+      ...readdirSync(path.join(REPO_ROOT, 'apps', 'api', 'src')).filter((f) => f.endsWith('.ts')).map((f) => path.join(REPO_ROOT, 'apps', 'api', 'src', f)),
+      ...readdirSync(path.join(REPO_ROOT, 'packages', 'core', 'src')).filter((f) => f.endsWith('.ts')).map((f) => path.join(REPO_ROOT, 'packages', 'core', 'src', f)),
+      path.join(REPO_ROOT, 'packages', 'core', 'src', 'auth', 'users.ts'),
+      path.join(REPO_ROOT, 'packages', 'core', 'src', 'auth', 'legal-consents.ts'),
+    ];
+    for (const file of sources) {
+      const text = readFileSync(file, 'utf8');
+      assert.doesNotMatch(text, /DELETE\s+FROM\s+legal_document_consents/i, `${path.relative(REPO_ROOT, file)} has no consent delete path`);
+      assert.doesNotMatch(text, /UPDATE\s+legal_document_consents\s+SET/i, `${path.relative(REPO_ROOT, file)} has no consent update path`);
+    }
+  });
+
+  test('deleting the account removes its consent rows and data requests (ON DELETE CASCADE) — erasure stays possible', async () => {
+    const user = await users.create({ email: email(), passwordHash, name: 'Erased', legalConsents: ACCEPTED });
+    await requests.create(user.id, { kind: 'export' });
+    await pool.query('DELETE FROM users WHERE id = $1', [user.id]);
+    const consentsLeft = await pool.query<{ n: string }>('SELECT count(*)::text AS n FROM legal_document_consents WHERE user_id = $1', [user.id]);
+    const requestsLeft = await pool.query<{ n: string }>('SELECT count(*)::text AS n FROM account_data_requests WHERE user_id = $1', [user.id]);
+    assert.equal(consentsLeft.rows[0]!.n, '0', 'consent rows are gone with the account');
+    assert.equal(requestsLeft.rows[0]!.n, '0', 'data requests are gone with the account');
   });
 
   test('one row per (user, document, version): the same acceptance twice is a duplicate; a new version is a new row', async () => {
