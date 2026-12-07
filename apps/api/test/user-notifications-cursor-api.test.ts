@@ -15,7 +15,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type pg from 'pg';
 import { startEmbeddedPostgres } from '../../../scripts/db/embedded.mjs';
-import { USER_NOTIFICATION_CURSOR_RE } from '@veltrixeye/contracts';
+import { USER_NOTIFICATION_CURSOR_RE, LEGAL_DOCUMENT_VERSIONS } from '@veltrixeye/contracts';
 import { createPool, MIGRATIONS_DIR, runMigrations, UserNotificationService } from '@veltrixeye/core';
 import { buildApp, createAppContext } from '../src/app.js';
 import { loadConfig, type AppConfig } from '../src/config.js';
@@ -51,7 +51,7 @@ describe('Inbox cursor validation — HTTP surface', () => {
     app = await buildApp(cfg, createAppContext(pool, cfg));
     await app.ready();
 
-    const res = await app.inject({ method: 'POST', url: '/api/auth/register', payload: { email: `cursor_${randomBytes(5).toString('hex')}@example.com`, name: 'Cursor', password: 'correct-horse-42' } });
+    const res = await app.inject({ method: 'POST', url: '/api/auth/register', payload: { acceptedLegalVersions: LEGAL_DOCUMENT_VERSIONS, email: `cursor_${randomBytes(5).toString('hex')}@example.com`, name: 'Cursor', password: 'correct-horse-42' } });
     assert.equal(res.statusCode, 201, res.body);
     cookie = String(res.headers['set-cookie']).split(';')[0] ?? '';
     userId = res.json().user.id as string;

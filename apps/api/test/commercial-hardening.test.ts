@@ -31,6 +31,7 @@ import { startEmbeddedPostgres } from '../../../scripts/db/embedded.mjs';
 
 import type pg from 'pg';
 import { MAX_SESSIONS_LISTED } from '@veltrixeye/core';
+import { LEGAL_DOCUMENT_VERSIONS } from '@veltrixeye/contracts';
 import { createPool, runMigrations, MIGRATIONS_DIR } from '@veltrixeye/core';
 import { buildApp, createAppContext, runStartupHousekeeping } from '../src/app.js';
 import { loadConfig, type AppConfig } from '../src/config.js';
@@ -120,7 +121,7 @@ async function registerUser(extraHeaders: Record<string, string> = {}): Promise<
     method: 'POST',
     url: '/api/auth/register',
     headers: { 'x-forwarded-for': freshIp(), ...extraHeaders },
-    payload: { email, password: PASSWORD },
+    payload: { acceptedLegalVersions: LEGAL_DOCUMENT_VERSIONS, email, password: PASSWORD },
   });
   assert.equal(res.statusCode, 201, res.body);
   const user = (res.json() as { user: { id: string } }).user;

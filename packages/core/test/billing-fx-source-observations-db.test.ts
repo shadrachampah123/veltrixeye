@@ -150,13 +150,13 @@ describe('migration 0038 — additive historical migration', () => {
     const files = readdirSync(MIGRATIONS_DIR_PATH)
       .filter((file) => file.endsWith('.sql'))
       .sort();
-    assert.equal(files.length, 42, 'the FX source approval migration is additive after the observation migration');
-    assert.equal(files.at(-1), '0042_account_email_verification.sql');
+    assert.equal(files.length, 43, 'the FX source approval migration is additive after the observation migration');
+    assert.equal(files.at(-1), '0043_legal_consents_and_data_requests.sql');
     assert.equal(files.filter((file) => file.startsWith('0038_')).length, 1);
     assert.equal(
-      files.filter((file) => Number.parseInt(file.slice(0, 4), 10) > 42).length,
+      files.filter((file) => Number.parseInt(file.slice(0, 4), 10) > 43).length,
       0,
-      'nothing is numbered after 0042',
+      'nothing is numbered after 0043',
     );
   });
 

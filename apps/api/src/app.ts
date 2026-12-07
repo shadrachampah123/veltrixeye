@@ -12,6 +12,8 @@ import {
   redactSecrets,
   UserService,
   SessionService,
+  LegalConsentService,
+  AccountDataRequestService,
   StrategyService,
   AuditService,
   createProviderRegistry,
@@ -172,6 +174,10 @@ export interface AppContext {
   phoneVerification: PhoneVerificationService;
   /** Batch 2: password-reset + e-mail verification tokens (hashed at rest, single-use). */
   accountTokens: AccountTokenService;
+  /** Batch A (0043): read-back of the legal documents a user accepted (append-only rows written at registration). */
+  legalConsents: LegalConsentService;
+  /** Batch A (0043): export/deletion REQUESTS — records only; nothing is exported or deleted automatically. */
+  dataRequests: AccountDataRequestService;
   /** Batch 2: sends account links through the registered e-mail adapter (no outbox). */
   accountEmails: AccountEmailSender;
   /** Batch 2: post-response work (account recovery / verification mail) drained on shutdown. */
@@ -691,6 +697,8 @@ export function createAppContext(
     messageDispatcher,
     phoneVerification,
     accountTokens: new AccountTokenService(pool),
+    legalConsents: new LegalConsentService(pool),
+    dataRequests: new AccountDataRequestService(pool),
     background: new BackgroundTasks(),
     accountEmails: new AccountEmailSender({
       provider: emailProviderRegistered ?? null,

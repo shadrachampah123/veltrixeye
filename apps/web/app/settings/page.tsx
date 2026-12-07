@@ -22,6 +22,7 @@ import { BillingPaymentRecordsPanel } from '@/components/billing-payment-records
 import { WatchlistPanel } from '@/components/watchlist';
 import { NotificationPreferencesPanel } from '@/components/notification-preferences';
 import { NotificationCenterPanel } from '@/components/notification-center';
+import { DataRequestsPanel } from '@/components/data-requests-panel';
 import { commercialPlanName } from '@/lib/pricing-content';
 
 /**
@@ -33,6 +34,7 @@ const SECTIONS = [
   { id: 'profile', label: 'Profile & security' },
   { id: 'notifications', label: 'Notifications' },
   { id: 'subscription', label: 'Subscription & billing' },
+  { id: 'privacy', label: 'Your data & privacy' },
   { id: 'watchlist', label: 'Watchlist' },
 ] as const;
 
@@ -442,6 +444,11 @@ function SettingsContent() {
             <BillingPaymentRecordsPanel records={paymentRecords} unavailable={paymentRecordsUnavailable} />
 
             <PlanComparison currentPlan={billing?.subscription.plan ?? user.plan} mode={billing?.mode ?? null} />
+          </Section>
+
+          {/* Batch A: the legal documents on record and export/deletion requests (records only). */}
+          <Section id="privacy" title="Your data & privacy" description="The legal documents you accepted, and how to ask for a copy of your data or for deletion.">
+            <DataRequestsPanel />
           </Section>
         </div>
 

@@ -10,6 +10,7 @@ import type pg from 'pg';
 import { buildApp, createAppContext } from '../src/app.js';
 import { loadConfig, type AppConfig } from '../src/config.js';
 import { createPool, runMigrations, MIGRATIONS_DIR } from '@veltrixeye/core';
+import { LEGAL_DOCUMENT_VERSIONS } from '@veltrixeye/contracts';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 const DB_PORT = 5437;
@@ -87,7 +88,7 @@ async function registerUser(): Promise<{ cookie: string; user: { id: string; ema
     method: 'POST',
     url: '/api/auth/register',
     headers: { 'x-forwarded-for': freshIp() },
-    payload: { email, password: 'correct-horse-42', name: 'Billing Trader' },
+    payload: { acceptedLegalVersions: LEGAL_DOCUMENT_VERSIONS, email, password: 'correct-horse-42', name: 'Billing Trader' },
   });
   assert.equal(res.statusCode, 201, res.body);
   return { cookie: cookieFrom(res), user: res.json().user };

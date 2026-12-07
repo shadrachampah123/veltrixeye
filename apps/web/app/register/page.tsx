@@ -6,6 +6,7 @@ import { useRouter } from 'next/navigation';
 import { api, ApiError } from '@/lib/api';
 import { Alert, Button, Field, Input } from '@/components/ui';
 import { LegalFooter } from '@/components/legal';
+import { LegalConsentField } from '@/components/legal-consent';
 import { BRAND } from '@/lib/brand';
 import { useAuth, authDestination, authLinkHref } from '@/components/auth-context';
 
@@ -15,6 +16,11 @@ export default function RegisterPage() {
   const [name, setName] = React.useState('');
   const [email, setEmail] = React.useState('');
   const [password, setPassword] = React.useState('');
+  // Batch A: the person must accept the current legal documents. The
+  // checkbox gates the submit here; the API independently refuses a
+  // registration that does not name the current versions.
+  const [acceptedLegal, setAcceptedLegal] = React.useState(false);
+  const consentRef = React.useRef<HTMLInputElement>(null);
   const [error, setError] = React.useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = React.useState<Record<string, string>>({});
   const [busy, setBusy] = React.useState(false);
@@ -29,9 +35,16 @@ export default function RegisterPage() {
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
-    setBusy(true);
     setError(null);
     setFieldErrors({});
+    if (!acceptedLegal) {
+      const message = 'Please accept the Terms of Use and Privacy Notice to create an account.';
+      setFieldErrors({ legal: message });
+      setError(message);
+      consentRef.current?.focus();
+      return;
+    }
+    setBusy(true);
     try {
       await api.register({ name: name || undefined, email, password });
       await refresh();
@@ -42,10 +55,22 @@ export default function RegisterPage() {
     } catch (err) {
       if (err instanceof ApiError) {
         if (err.fields) {
-          setFieldErrors(Object.fromEntries(Object.entries(err.fields).map(([k, v]) => [k, v[0] ?? ''])));
-          setError('Please fix the highlighted fields.');
+          // Server-side consent problems (missing or outdated versions) are
+          // reported on the checkbox itself, not as an orphan field error.
+          const legal = Object.entries(err.fields).find(([k]) => k.startsWith('acceptedLegalVersions'));
+          if (legal) {
+            const message =
+              'The legal documents were updated or not accepted. Please review the current versions and tick the box.';
+            setFieldErrors({ legal: message });
+            setError(message);
+            consentRef.current?.focus();
+          } else {
+            setFieldErrors(Object.fromEntries(Object.entries(err.fields).map(([k, v]) => [k, v[0] ?? ''])));
+            setError('Please fix the highlighted fields.');
+          }
         } else {
           setError(err.message);
+          if (/Terms of Use|Privacy Notice|legal documents/i.test(err.message)) consentRef.current?.focus();
         }
       } else {
         setError('Something went wrong. Try again.');
@@ -96,6 +121,16 @@ export default function RegisterPage() {
               required
             />
           </Field>
+          <LegalConsentField
+            checked={acceptedLegal}
+            onChange={(next) => {
+              setAcceptedLegal(next);
+              if (next && fieldErrors.legal) setFieldErrors(({ legal: _legal, ...rest }) => rest);
+            }}
+            error={fieldErrors.legal}
+            inputRef={consentRef}
+            disabled={busy}
+          />
           <Button type="submit" disabled={busy} className="w-full">
             {busy ? 'Creating account…' : 'Create account'}
           </Button>

@@ -15,10 +15,26 @@ interface UserRow {
   deleted_at: Date | null;
 }
 
+/** One legal document acceptance recorded at registration (Batch A, 0043). */
+export interface LegalConsentRecord {
+  document: 'terms' | 'privacy';
+  /** The exact identifier the person accepted — must already equal the current version (the API checks). */
+  version: string;
+  ip?: string | null;
+  userAgent?: string | null;
+}
+
 export interface CreateUserData {
   email: string;
   passwordHash: string;
   name: string;
+  /**
+   * Batch A: the legal documents accepted with this registration. The API
+   * always supplies both documents; the rows are written in the SAME
+   * transaction as the user, so a failure to record consent rolls the account
+   * back rather than leaving an account without a consent record.
+   */
+  legalConsents?: readonly LegalConsentRecord[];
 }
 
 export class UserService {
@@ -72,6 +88,18 @@ export class UserService {
       if (!row) {
         await client.query('ROLLBACK');
         throw Errors.internal('Failed to create user');
+      }
+      // Batch A (0043): the consent rows are part of the registration
+      // transaction. The database refuses UPDATE on the table (trigger), so
+      // these rows are the record of what this person accepted at sign-up;
+      // nothing in the application edits or deletes them (they go only with
+      // the account, ON DELETE CASCADE).
+      for (const consent of data.legalConsents ?? []) {
+        await client.query(
+          `INSERT INTO legal_document_consents (user_id, document, version, ip, user_agent, source)
+           VALUES ($1, $2, $3, $4::inet, $5, 'registration')`,
+          [row.id, consent.document, consent.version, consent.ip ?? null, consent.userAgent ?? null],
+        );
       }
       await client.query('COMMIT');
       return toDto(row);

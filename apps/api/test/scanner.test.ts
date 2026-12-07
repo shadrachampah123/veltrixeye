@@ -28,8 +28,7 @@ import {
   type MarketDataProvider,
   type NormalizedInstrument,
   type RealtimeSubscription,
-  type RealtimeCandleStream,
-} from '@veltrixeye/contracts';
+  type RealtimeCandleStream, LEGAL_DOCUMENT_VERSIONS } from '@veltrixeye/contracts';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 const DB_PORT = 5441;
@@ -178,7 +177,7 @@ async function registerUser(plan: 'free' | 'pro' = 'pro'): Promise<{ cookie: str
     method: 'POST',
     url: '/api/auth/register',
     headers: { 'x-forwarded-for': freshIp() },
-    payload: { email, password: 'correct-horse-42', name: 'Scanner API Tester' },
+    payload: { acceptedLegalVersions: LEGAL_DOCUMENT_VERSIONS, email, password: 'correct-horse-42', name: 'Scanner API Tester' },
   });
   assert.equal(res.statusCode, 201, res.body);
   const user = res.json().user;
@@ -1175,7 +1174,7 @@ describe('F3: Internal scanner worker endpoints & ticker', () => {
         method: 'POST',
         url: '/api/auth/register',
         headers: { 'x-forwarded-for': freshIp() },
-        payload: { email: `scanquiet_${randomBytes(6).toString('hex')}@example.com`, password: 'correct-horse-42', name: 'Quiet Trader' },
+        payload: { acceptedLegalVersions: LEGAL_DOCUMENT_VERSIONS, email: `scanquiet_${randomBytes(6).toString('hex')}@example.com`, password: 'correct-horse-42', name: 'Quiet Trader' },
       });
       assert.equal(reg.statusCode, 201, reg.body);
       const userId = reg.json().user.id as string;

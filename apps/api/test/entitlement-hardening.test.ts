@@ -34,8 +34,7 @@ import {
   type MarketDataProvider,
   type NormalizedInstrument,
   type RealtimeCandleStream,
-  type RealtimeSubscription,
-} from '@veltrixeye/contracts';
+  type RealtimeSubscription, LEGAL_DOCUMENT_VERSIONS } from '@veltrixeye/contracts';
 import {
   BillingEntitlementGrantService, BillingPricingSnapshotStore, CandleStore, getEntitlements,
   verifyPricingSnapshot,
@@ -161,7 +160,7 @@ beforeEach(async () => { calls = []; providerHttp = 'ok'; await retireActiveEpoc
 async function register(): Promise<{ cookie: string; userId: string }> {
   const res = await app.inject({
     method: 'POST', url: '/api/auth/register', headers: { 'x-forwarded-for': freshIp() },
-    payload: { email: uniqueEmail(), password: 'correct-horse-42', name: 'Entitlement Trader' },
+    payload: { acceptedLegalVersions: LEGAL_DOCUMENT_VERSIONS, email: uniqueEmail(), password: 'correct-horse-42', name: 'Entitlement Trader' },
   });
   assert.equal(res.statusCode, 201, res.body);
   return { cookie: cookieFrom(res), userId: res.json().user.id as string };

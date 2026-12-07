@@ -10,7 +10,7 @@ import type pg from 'pg';
 import { buildApp, createAppContext } from '../src/app.js';
 import { loadConfig, type AppConfig } from '../src/config.js';
 import { createPool, runMigrations, MIGRATIONS_DIR } from '@veltrixeye/core';
-import { PLATFORM_RISK_CEILINGS, RISK_ENGINE_VERSION } from '@veltrixeye/contracts';
+import { PLATFORM_RISK_CEILINGS, RISK_ENGINE_VERSION, LEGAL_DOCUMENT_VERSIONS } from '@veltrixeye/contracts';
 
 /**
  * M8.2 — risk API security suite.
@@ -98,7 +98,7 @@ async function registerUser(): Promise<{ cookie: string; user: { id: string; ema
     method: 'POST',
     url: '/api/auth/register',
     headers: { 'x-forwarded-for': freshIp() },
-    payload: { email: uniqueEmail(), password: 'correct-horse-42', name: 'Risk API Tester' },
+    payload: { acceptedLegalVersions: LEGAL_DOCUMENT_VERSIONS, email: uniqueEmail(), password: 'correct-horse-42', name: 'Risk API Tester' },
   });
   assert.equal(res.statusCode, 201, res.body);
   return { cookie: cookieFrom(res), user: res.json().user };

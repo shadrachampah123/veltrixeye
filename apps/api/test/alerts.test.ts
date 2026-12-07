@@ -33,8 +33,7 @@ import {
   alertDetailDtoSchema,
   alertDtoSchema,
   alertGenerateResponseSchema,
-  alertListResponseSchema,
-} from '@veltrixeye/contracts';
+  alertListResponseSchema, LEGAL_DOCUMENT_VERSIONS } from '@veltrixeye/contracts';
 import {
   AlertService,
   CandleStore,
@@ -156,7 +155,7 @@ async function registerUser(): Promise<{ cookie: string; userId: string }> {
     method: 'POST',
     url: '/api/auth/register',
     headers: { 'x-forwarded-for': freshIp() },
-    payload: { email: uniqueEmail(), password: PASSWORD, name: 'Alert Trader' },
+    payload: { acceptedLegalVersions: LEGAL_DOCUMENT_VERSIONS, email: uniqueEmail(), password: PASSWORD, name: 'Alert Trader' },
   });
   assert.equal(res.statusCode, 201, res.body);
   const body = res.json();

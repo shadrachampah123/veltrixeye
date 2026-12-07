@@ -7,6 +7,7 @@
  */
 import * as React from 'react';
 import Link from 'next/link';
+import { LEGAL_DOCUMENT_VERSIONS, type LegalDocumentId } from '@veltrixeye/contracts';
 import {
   LEGAL_COPY_STATUS,
   LEGAL_NAV,
@@ -69,13 +70,26 @@ export function LegalFooter({ className = '' }: { className?: string }) {
 }
 
 /** Renders one legal document from the copy module. */
+/** The recorded version identifier of a consent document, or null for pages that are not consented to (risk, cookies). */
+export function legalVersionLabelFor(href: string): string | null {
+  const document = href.replace('/legal/', '') as LegalDocumentId;
+  return Object.prototype.hasOwnProperty.call(LEGAL_DOCUMENT_VERSIONS, document) ? LEGAL_DOCUMENT_VERSIONS[document] : null;
+}
+
 export function LegalPageView({ page }: { page: LegalPageCopy }) {
+  const version = legalVersionLabelFor(page.href);
   return (
     <article className="mx-auto w-full max-w-3xl">
       <LegalReviewBanner />
       <header className="mb-6">
         <h1 className="text-2xl font-semibold tracking-tight text-ink-50">{page.title}</h1>
         <p className="mt-2 text-sm leading-relaxed text-ink-300">{page.summary}</p>
+        {version && (
+          <p className="mt-2 text-xs text-ink-300" data-legal-version={version}>
+            Version <span className="font-mono text-ink-200">{version}</span>
+            {version.startsWith('DRAFT-') ? ' — placeholder identifier for the draft text; replaced when the document is approved' : ''}
+          </p>
+        )}
       </header>
       <LegalNav current={page.href} />
       <div className="space-y-8">

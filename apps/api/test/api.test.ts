@@ -12,8 +12,7 @@ import {
   type Candle,
   type HistoricalCandlesRequest,
   type MarketDataProvider,
-  type NormalizedInstrument,
-} from '@veltrixeye/contracts';
+  type NormalizedInstrument, LEGAL_DOCUMENT_VERSIONS } from '@veltrixeye/contracts';
 import { buildApp, createAppContext } from '../src/app.js';
 import { loadConfig, type AppConfig } from '../src/config.js';
 import { DEFAULT_TRUSTED_PROXIES } from '../src/trust-proxy.js';
@@ -113,7 +112,7 @@ async function registerUser(password = PASSWORD): Promise<{ cookie: string; emai
     method: 'POST',
     url: '/api/auth/register',
     headers: { 'x-forwarded-for': freshIp() },
-    payload: { email, password, name: 'Api Trader' },
+    payload: { acceptedLegalVersions: LEGAL_DOCUMENT_VERSIONS, email, password, name: 'Api Trader' },
   });
   assert.equal(res.statusCode, 201, res.body);
   const body = res.json();
@@ -261,7 +260,7 @@ describe('auth', () => {
       method: 'POST',
       url: '/api/auth/register',
       headers: { 'x-forwarded-for': freshIp() },
-      payload: { email: uniqueEmail(), password: PASSWORD, name: 'Cookie Trader' },
+      payload: { acceptedLegalVersions: LEGAL_DOCUMENT_VERSIONS, email: uniqueEmail(), password: PASSWORD, name: 'Cookie Trader' },
     });
     assert.equal(res.statusCode, 201, res.body);
     const setCookie = res.headers['set-cookie'];
@@ -280,14 +279,14 @@ describe('auth', () => {
       method: 'POST',
       url: '/api/auth/register',
       headers: { 'x-forwarded-for': freshIp() },
-      payload: { email, password: PASSWORD },
+      payload: { acceptedLegalVersions: LEGAL_DOCUMENT_VERSIONS, email, password: PASSWORD },
     });
     assert.equal(first.statusCode, 201);
     const dup = await app.inject({
       method: 'POST',
       url: '/api/auth/register',
       headers: { 'x-forwarded-for': freshIp() },
-      payload: { email: email.toUpperCase(), password: PASSWORD },
+      payload: { acceptedLegalVersions: LEGAL_DOCUMENT_VERSIONS, email: email.toUpperCase(), password: PASSWORD },
     });
     assert.equal(dup.statusCode, 409);
     assert.equal(dup.json().error.code, 'conflict');
@@ -298,7 +297,7 @@ describe('auth', () => {
       method: 'POST',
       url: '/api/auth/register',
       headers: { 'x-forwarded-for': freshIp() },
-      payload: { email: 'nope', password: 'short' },
+      payload: { acceptedLegalVersions: LEGAL_DOCUMENT_VERSIONS, email: 'nope', password: 'short' },
     });
     assert.equal(res.statusCode, 400);
     const err = res.json().error;
@@ -517,7 +516,7 @@ describe('security baseline', () => {
         method: 'POST',
         url: '/api/auth/register',
         headers: { 'x-forwarded-for': ip },
-        payload: { email: uniqueEmail(), password: PASSWORD, name: 'Api Trader' },
+        payload: { acceptedLegalVersions: LEGAL_DOCUMENT_VERSIONS, email: uniqueEmail(), password: PASSWORD, name: 'Api Trader' },
       });
       last = res.statusCode;
       if (res.statusCode === 429) break;

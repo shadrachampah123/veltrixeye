@@ -9,8 +9,18 @@
 > **Update 2026-12-04 — Phase 3 item 11 is implemented** as
 > `.github/workflows/neon-r2-backup.yml` (PR #165, reviewed and hardened on
 > top of the owner's draft). What it does, how to recover from it and what it
-> still does *not* prove is in **§7**. It has **not yet run against production**:
-> the first run is an owner action (secrets, then `workflow_dispatch`).
+> still does *not* prove is in **§7**.
+>
+> **Update 2026-12-07 — the workflow runs against production and passes.**
+> The manual run on 2026-12-04 (run `47427524071`) and the scheduled runs on
+> 2026-12-05, 12-06 and 12-07 (`47508420957`, `47635727849`, `47805608718`)
+> each completed every step with `success`: dump, encrypt/verify, R2
+> upload/verify, **recovery rehearsal into an isolated PostgreSQL 18
+> container**, retention pruning, clean-up (read from the Actions job step
+> conclusions; see §7.5). What that rehearsal proves is a *restore into an
+> isolated, throw-away PostgreSQL* — it is **not** a restore into production
+> Neon. The **Neon restore drill and a measured RTO remain outstanding**
+> (§7.5 items 2 and 5).
 
 ## 1. What was found
 
@@ -20,7 +30,7 @@
 | No **automatic snapshot/backup schedule** is configured | previous owner inspection | **not re-verified** here |
 | Production compute was reported **exhausted**, blocking any read-only production check | owner evidence recorded in [deployment.md](./deployment.md) | carried forward; no production probe was attempted |
 | Migrations are **forward-only** and checksum-guarded (`schema_migrations` records version/name/checksum; a changed file fails the runner) | `packages/core/src/db/migrate.ts` | verified in code |
-| Repository schema currently ships migrations `0001`–`0040` | `packages/core/src/db/migrations/` | verified in code |
+| The repository shipped migrations `0001`–`0040` at assessment time | `packages/core/src/db/migrations/` | verified in code (historical; later batches added `0041`+) |
 
 Because the console state could not be independently read, the honest summary is:
 **recovery capability is currently unverified, and the previously observed state
@@ -247,13 +257,21 @@ DATABASE_URL="<new-branch direct URL>" npm run db:migrate -- --status     # expe
 
 ### 7.5 What this does **not** prove — remaining owner actions
 
-1. **No backup exists yet.** Run #1 (manual `workflow_dispatch` on `main`,
-   2026-12-04) passed the validation step — so all six secrets are present,
-   the URL is the direct endpoint, the bucket name is right and the
-   passphrase meets the floor — and then failed in the dump step because the
-   image was older than the server (fixed in §7.6). The next manual run is
-   the first that can pass; a backup is operational only once its log shows
-   `Recovery rehearsal passed`.
+1. **Backups now exist and the isolated rehearsal passes — a Neon restore
+   has never been performed.** Run #1 (manual `workflow_dispatch`, 2026-12-04)
+   failed in the dump step (§7.6). Since the fix, four runs have completed
+   with every step `success`: manual `47427524071` (2026-12-04) and scheduled
+   `47508420957` (12-05), `47635727849` (12-06), `47805608718` (12-07). Each
+   shows `Rehearse recovery: restore the downloaded archive into an isolated
+   PostgreSQL and check schema and data` → `success`. **Scope of that
+   evidence:** the step conclusions and timestamps read from the GitHub
+   Actions API on 2026-12-07; the archive was decrypted and restored with
+   `pg_restore --exit-on-error --single-transaction` into an ephemeral
+   `postgres:18` container on the GitHub runner. This proves the *backup is
+   restorable in isolation*; it does **not** prove a restore into production
+   Neon (item 2), and it was not timed (item 5). The 12-07 run also shows a
+   `Dead-man's switch — success ping (optional)` step → `success`; whether the
+   receiving end is monitored has not been verified here (item 4).
 2. **Restore into Neon itself is not rehearsed** (roles, pooled endpoint,
    branch protection, compute allowance). Do §4 Phase 2 step 7 once.
 3. **No S3 Object Lock on R2.** A leaked write token can delete every backup
@@ -274,3 +292,9 @@ DATABASE_URL="<new-branch direct URL>" npm run db:migrate -- --status     # expe
   (the image currently bakes pg_dump 18.7), an explicit client-vs-server guard
   before `pg_dump`, and static consistency tests. The encrypted format,
   retention rules and secret handling are unchanged.
+- **2026-12-04 → 2026-12-07 — four consecutive green runs** (`47427524071`
+  manual; `47508420957`, `47635727849`, `47805608718` scheduled), each with
+  the isolated recovery rehearsal step `success`. Documentation updated to
+  say so and to keep the distinction: *isolated rehearsal (done)* ≠ *restore
+  into production Neon (not done)*; RTO unmeasured. No workflow or secret was
+  changed for this note.

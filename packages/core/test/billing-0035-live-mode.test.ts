@@ -145,8 +145,8 @@ describe('0035 — fresh database: files, constraints and the coherence trigger'
     // 0040 (FX source approvals) and 0041 (central notifications and monitoring)
     // are later migrations than this step's 0035; the fresh database carries
     // them too.
-    assert.equal(status.expectedCount, 42, 'the whole shipped file set exists');
-    assert.equal(status.appliedCount, 42, 'the fresh database is fully migrated');
+    assert.equal(status.expectedCount, 43, 'the whole shipped file set exists');
+    assert.equal(status.appliedCount, 43, 'the fresh database is fully migrated');
     assert.equal(status.pending.length, 0);
 
     const constraintDef = async (name: string): Promise<string> => {
@@ -242,6 +242,7 @@ describe('0035 — fresh database: files, constraints and the coherence trigger'
           '0040_billing_fx_source_approvals.sql',
           '0041_user_notifications.sql',
           '0042_account_email_verification.sql',
+          '0043_legal_consents_and_data_requests.sql',
         ]);
         assert.equal(full.latestApplied, '0035_billing_live_mode.sql', '0035 is the newest applied migration');
       } finally {

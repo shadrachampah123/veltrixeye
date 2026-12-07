@@ -1,5 +1,10 @@
 import type { FastifyInstance } from 'fastify';
-import { changePasswordSchema, updateProfileSchema } from '@veltrixeye/contracts';
+import {
+  changePasswordSchema,
+  updateProfileSchema,
+  createDataRequestSchema,
+  dataRequestIdSchema,
+} from '@veltrixeye/contracts';
 import type { AppContext } from '../app.js';
 import type { AppConfig } from '../config.js';
 import { sendZodError } from '../errors.js';
@@ -123,4 +128,77 @@ export async function userRoutes(app: FastifyInstance, ctx: AppContext, config: 
     });
     return { ok: true };
   });
+  /* ------------------------------------------------------------------------ */
+  /* Batch A (migration 0043): legal consent read-back and data requests      */
+  /* ------------------------------------------------------------------------ */
+
+  /** The legal documents this account accepted, newest first (UPDATE refused by the database; no edit or delete path in the app). */
+  app.get('/api/users/me/legal-consents', async (req, reply) => {
+    const ok = await requireAuth(req, reply);
+    if (!ok) return;
+    const { user } = req as AuthenticatedRequest;
+    return { consents: await ctx.legalConsents.listForUser(user.id) };
+  });
+
+  /** The signed-in user's own export/deletion requests, newest first. */
+  app.get('/api/users/me/data-requests', async (req, reply) => {
+    const ok = await requireAuth(req, reply);
+    if (!ok) return;
+    const { user } = req as AuthenticatedRequest;
+    return { requests: await ctx.dataRequests.listForUser(user.id) };
+  });
+
+  // A REQUEST only: nothing is exported or deleted by this call. An operator
+  // acts on it out of band; until then it stays `pending`. One open request
+  // per kind is enforced by the database (409 on a second). The limit slows
+  // down request spam without troubling anyone acting in good faith.
+  app.post(
+    '/api/users/me/data-requests',
+    { config: { rateLimit: { max: 5, timeWindow: '1 hour' } } },
+    async (req, reply) => {
+      const ok = await requireAuth(req, reply);
+      if (!ok) return;
+      const parsed = createDataRequestSchema.safeParse(req.body ?? {});
+      if (!parsed.success) {
+        sendZodError(reply, parsed.error, 'body');
+        return;
+      }
+      const { user } = req as AuthenticatedRequest;
+      const request = await ctx.dataRequests.create(user.id, parsed.data, {
+        ip: req.ip,
+        userAgent: req.headers['user-agent'] ?? null,
+      });
+      await ctx.audit.log({
+        userId: user.id,
+        action: parsed.data.kind === 'deletion' ? 'account.deletion_requested' : 'account.export_requested',
+        ip: req.ip,
+        userAgent: req.headers['user-agent'] ?? null,
+        metadata: { requestId: request.id },
+      });
+      return reply.code(201).send({ request });
+    },
+  );
+
+  // Withdraw a request that is still pending. Own requests only: a foreign id
+  // is reported as not found, exactly like every other ownership check.
+  app.post(
+    '/api/users/me/data-requests/:requestId/cancel',
+    { config: { rateLimit: { max: 10, timeWindow: '1 hour' } } },
+    async (req, reply) => {
+      const ok = await requireAuth(req, reply);
+      if (!ok) return;
+      const id = dataRequestIdSchema.safeParse((req.params as { requestId: string }).requestId);
+      if (!id.success) throw Errors.invalidInput('Invalid request id');
+      const { user } = req as AuthenticatedRequest;
+      const request = await ctx.dataRequests.cancel(user.id, id.data);
+      await ctx.audit.log({
+        userId: user.id,
+        action: 'account.data_request_cancelled',
+        ip: req.ip,
+        userAgent: req.headers['user-agent'] ?? null,
+        metadata: { requestId: request.id, kind: request.kind },
+      });
+      return { request };
+    },
+  );
 }

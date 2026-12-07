@@ -15,8 +15,7 @@ import {
   RISK_ENGINE_VERSION,
   type PaperFillDto,
   type PaperPositionDto,
-  type ReconciliationDto,
-} from '@veltrixeye/contracts';
+  type ReconciliationDto, LEGAL_DOCUMENT_VERSIONS } from '@veltrixeye/contracts';
 
 /**
  * M8.3 — paper execution simulator API suite.
@@ -115,7 +114,7 @@ async function registerUser(): Promise<Session> {
     method: 'POST',
     url: '/api/auth/register',
     headers: { 'x-forwarded-for': freshIp() },
-    payload: { email: uniqueEmail(), password: 'correct-horse-42', name: 'Paper API Tester' },
+    payload: { acceptedLegalVersions: LEGAL_DOCUMENT_VERSIONS, email: uniqueEmail(), password: 'correct-horse-42', name: 'Paper API Tester' },
   });
   assert.equal(res.statusCode, 201, res.body);
   const user = res.json().user;

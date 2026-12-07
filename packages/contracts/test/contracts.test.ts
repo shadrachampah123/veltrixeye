@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
+  LEGAL_DOCUMENT_VERSIONS,
   TIMEFRAMES,
   STALE_THRESHOLDS_MS,
   normalizeTimeframe,
@@ -351,15 +352,23 @@ test('marketScope: all mode rejects explicit instruments; symbols are uppercased
 // Auth payloads
 // ---------------------------------------------------------------------------
 
-test('auth: register enforces email + password policy', () => {
-  assert.equal(registerSchema.safeParse({ email: 'not-an-email', password: 'abc12345' }).success, false);
-  assert.equal(registerSchema.safeParse({ email: 'a@b.co', password: 'short' }).success, false);
-  assert.equal(registerSchema.safeParse({ email: 'a@b.co', password: 'lettersonly' }).success, false); // no digit
-  assert.equal(registerSchema.safeParse({ email: 'a@b.co', password: '12345678' }).success, false); // no letter
-  assert.equal(registerSchema.safeParse({ email: 'a@b.co', password: 'goodPass1' }).success, true);
+test('auth: register enforces email + password policy + the accepted legal versions (Batch A)', () => {
+  const consent = { acceptedLegalVersions: LEGAL_DOCUMENT_VERSIONS };
+  assert.equal(registerSchema.safeParse({ email: 'not-an-email', password: 'abc12345', ...consent }).success, false);
+  assert.equal(registerSchema.safeParse({ email: 'a@b.co', password: 'short', ...consent }).success, false);
+  assert.equal(registerSchema.safeParse({ email: 'a@b.co', password: 'lettersonly', ...consent }).success, false); // no digit
+  assert.equal(registerSchema.safeParse({ email: 'a@b.co', password: '12345678', ...consent }).success, false); // no letter
+  assert.equal(registerSchema.safeParse({ email: 'a@b.co', password: 'goodPass1', ...consent }).success, true);
+  // Consent is mandatory and strict: missing, partial, extra and malformed are all refused.
+  assert.equal(registerSchema.safeParse({ email: 'a@b.co', password: 'goodPass1' }).success, false, 'no consent → refused');
+  assert.equal(registerSchema.safeParse({ email: 'a@b.co', password: 'goodPass1', acceptedLegalVersions: { terms: LEGAL_DOCUMENT_VERSIONS.terms } }).success, false, 'one document is not enough');
+  assert.equal(registerSchema.safeParse({ email: 'a@b.co', password: 'goodPass1', acceptedLegalVersions: { ...LEGAL_DOCUMENT_VERSIONS, cookies: 'x' } }).success, false, 'unknown documents are refused');
+  assert.equal(registerSchema.safeParse({ email: 'a@b.co', password: 'goodPass1', acceptedLegalVersions: { terms: '', privacy: LEGAL_DOCUMENT_VERSIONS.privacy } }).success, false, 'empty version is refused');
+  assert.equal(registerSchema.safeParse({ email: 'a@b.co', password: 'goodPass1', acceptedLegalVersions: { terms: 1, privacy: 2 } }).success, false, 'versions are strings');
   // emails are normalized to lowercase
-  const parsed = registerSchema.parse({ email: 'User@Example.COM', password: 'goodPass1' });
+  const parsed = registerSchema.parse({ email: 'User@Example.COM', password: 'goodPass1', ...consent });
   assert.equal(parsed.email, 'user@example.com');
+  assert.deepEqual(parsed.acceptedLegalVersions, LEGAL_DOCUMENT_VERSIONS, 'the accepted versions round-trip unchanged');
 });
 
 test('auth: login accepts any non-empty password (server verifies)', () => {

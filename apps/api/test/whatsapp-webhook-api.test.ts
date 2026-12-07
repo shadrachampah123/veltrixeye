@@ -16,6 +16,7 @@ import { fileURLToPath } from 'node:url';
 import type pg from 'pg';
 import { startEmbeddedPostgres } from '../../../scripts/db/embedded.mjs';
 import { createPool, MIGRATIONS_DIR, runMigrations } from '@veltrixeye/core';
+import { LEGAL_DOCUMENT_VERSIONS } from '@veltrixeye/contracts';
 import { buildApp, createAppContext } from '../src/app.js';
 import { loadConfig, type AppConfig } from '../src/config.js';
 
@@ -111,7 +112,7 @@ describe('WhatsApp webhook — HTTP surface', () => {
   });
 
   test('a signed STOP withdraws consent and switches the channel off for the owner of the number; a status can fail a sent row', async () => {
-    const res = await app.inject({ method: 'POST', url: '/api/auth/register', payload: { email: `hook_${randomBytes(5).toString('hex')}@example.com`, name: 'Hook', password: 'correct-horse-42' } });
+    const res = await app.inject({ method: 'POST', url: '/api/auth/register', payload: { acceptedLegalVersions: LEGAL_DOCUMENT_VERSIONS, email: `hook_${randomBytes(5).toString('hex')}@example.com`, name: 'Hook', password: 'correct-horse-42' } });
     assert.equal(res.statusCode, 201, 'ordinary JSON routes still parse bodies (raw parser is scoped)');
     const cookie = String(res.headers['set-cookie']).split(';')[0];
     const userId = res.json().user.id as string;

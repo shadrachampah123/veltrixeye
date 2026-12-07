@@ -13,8 +13,7 @@ import {
   detectionResponseDtoSchema,
   setupDetailDtoSchema,
   setupTransitionResponseDtoSchema,
-  type StrategyVersionConfig,
-} from '@veltrixeye/contracts';
+  type StrategyVersionConfig, LEGAL_DOCUMENT_VERSIONS } from '@veltrixeye/contracts';
 import { buildApp, createAppContext } from '../src/app.js';
 import { loadConfig, type AppConfig } from '../src/config.js';
 import { createPool, runMigrations, MIGRATIONS_DIR, CandleStore } from '@veltrixeye/core';
@@ -145,7 +144,7 @@ async function registerUser(): Promise<{ cookie: string; userId: string }> {
     method: 'POST',
     url: '/api/auth/register',
     headers: { 'x-forwarded-for': freshIp() },
-    payload: { email: uniqueEmail(), password: PASSWORD, name: 'Detect Trader' },
+    payload: { acceptedLegalVersions: LEGAL_DOCUMENT_VERSIONS, email: uniqueEmail(), password: PASSWORD, name: 'Detect Trader' },
   });
   assert.equal(res.statusCode, 201, res.body);
   const body = res.json();
