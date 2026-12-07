@@ -267,7 +267,7 @@ export function LandingView() {
               <ul className="mt-4 space-y-3 text-sm leading-relaxed text-ink-300">
                 {AUDIENCE_SECTION.notFor.map((item) => (
                   <li key={item} className="flex gap-2">
-                    <span aria-hidden="true" className="text-ink-500">—</span>
+                    <span aria-hidden="true" className="text-ink-400">—</span>
                     <span>{item}</span>
                   </li>
                 ))}

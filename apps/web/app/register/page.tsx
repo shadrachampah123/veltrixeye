@@ -63,7 +63,7 @@ export default function RegisterPage() {
             {BRAND.short}
           </div>
           <h1 className="text-lg font-semibold text-ink-50">Create your account</h1>
-          <p className="mt-1 text-sm text-ink-400">Start defining your strategies</p>
+          <p className="mt-1 text-sm text-ink-300">Start defining your strategies</p>
         </div>
         <form onSubmit={submit} className="space-y-4 rounded-lg border border-ink-700 bg-ink-800 p-6">
           {error && <Alert tone="danger">{error}</Alert>}
@@ -99,7 +99,7 @@ export default function RegisterPage() {
           <Button type="submit" disabled={busy} className="w-full">
             {busy ? 'Creating account…' : 'Create account'}
           </Button>
-          <p className="text-center text-xs text-ink-400">
+          <p className="text-center text-xs text-ink-300">
             Already have an account?{' '}
             <Link href={authLinkHref('/login', search)} className="text-signal-400 hover:underline">
               Sign in

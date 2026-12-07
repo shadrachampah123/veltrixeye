@@ -79,7 +79,7 @@ export function Field({
 export function Input({ className = '', ...props }: React.InputHTMLAttributes<HTMLInputElement>) {
   return (
     <input
-      className={`w-full rounded-md border border-ink-600 bg-ink-850 px-3 py-2 text-sm text-ink-100 placeholder:text-ink-300 focus:border-signal-500 focus:outline-none focus:ring-1 focus:ring-signal-500/50 ${className}`}
+      className={`w-full rounded-md border border-ink-400 bg-ink-850 px-3 py-2 text-sm text-ink-100 placeholder:text-ink-300 focus:border-signal-500 focus:outline-none focus:ring-1 focus:ring-signal-500/50 ${className}`}
       {...props}
     />
   );
@@ -88,7 +88,7 @@ export function Input({ className = '', ...props }: React.InputHTMLAttributes<HT
 export function TextArea({ className = '', ...props }: React.TextareaHTMLAttributes<HTMLTextAreaElement>) {
   return (
     <textarea
-      className={`w-full rounded-md border border-ink-600 bg-ink-850 px-3 py-2 text-sm text-ink-100 placeholder:text-ink-300 focus:border-signal-500 focus:outline-none focus:ring-1 focus:ring-signal-500/50 ${className}`}
+      className={`w-full rounded-md border border-ink-400 bg-ink-850 px-3 py-2 text-sm text-ink-100 placeholder:text-ink-300 focus:border-signal-500 focus:outline-none focus:ring-1 focus:ring-signal-500/50 ${className}`}
       {...props}
     />
   );
@@ -97,7 +97,7 @@ export function TextArea({ className = '', ...props }: React.TextareaHTMLAttribu
 export function Select({ className = '', children, ...props }: React.SelectHTMLAttributes<HTMLSelectElement>) {
   return (
     <select
-      className={`w-full appearance-none rounded-md border border-ink-600 bg-ink-850 px-3 py-2 text-sm text-ink-100 focus:border-signal-500 focus:outline-none focus:ring-1 focus:ring-signal-500/50 ${className}`}
+      className={`w-full appearance-none rounded-md border border-ink-400 bg-ink-850 px-3 py-2 text-sm text-ink-100 focus:border-signal-500 focus:outline-none focus:ring-1 focus:ring-signal-500/50 ${className}`}
       {...props}
     >
       {children}

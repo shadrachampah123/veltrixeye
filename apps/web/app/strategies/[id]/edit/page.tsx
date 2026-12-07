@@ -80,7 +80,7 @@ function EditStrategyContent() {
       <AppShell>
         <Card className="px-6 py-14 text-center">
           <p className="text-sm text-ink-300">This strategy has no editable draft.</p>
-          <p className="mt-1 text-xs text-ink-400">
+          <p className="mt-1 text-xs text-ink-300">
             Published versions are immutable. Create a new version to make changes.
           </p>
           <Link href={`/strategies/${strategy.id}`} className="mt-3 inline-block">

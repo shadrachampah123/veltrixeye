@@ -59,7 +59,7 @@ export default function LoginPage() {
             {BRAND.short}
           </div>
           <h1 className="text-lg font-semibold text-ink-50">Sign in to {BRAND.name}</h1>
-          <p className="mt-1 text-sm text-ink-400">{BRAND.tagline}</p>
+          <p className="mt-1 text-sm text-ink-300">{BRAND.tagline}</p>
         </div>
         <form onSubmit={submit} className="space-y-4 rounded-lg border border-ink-700 bg-ink-800 p-6">
           {error && <Alert tone="danger">{error}</Alert>}
@@ -91,7 +91,7 @@ export default function LoginPage() {
           <Button type="submit" disabled={busy} className="w-full">
             {busy ? 'Signing in…' : 'Sign in'}
           </Button>
-          <p className="text-center text-xs text-ink-400">
+          <p className="text-center text-xs text-ink-300">
             No account?{' '}
             <Link href={authLinkHref('/register', search)} className="text-signal-400 hover:underline">
               Create one

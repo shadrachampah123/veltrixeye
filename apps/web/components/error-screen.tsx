@@ -58,7 +58,7 @@ export function ErrorScreen({ reference, onRetry, onReload }: ErrorScreenProps) 
             This page could not be displayed because of an unexpected error. Try again, reload the page, or return to
             the dashboard. If it keeps happening, contact support.
           </p>
-          {reference ? <p className="mt-3 font-mono text-xs text-ink-400">Reference: {reference}</p> : null}
+          {reference ? <p className="mt-3 font-mono text-xs text-ink-300">Reference: {reference}</p> : null}
 
           <div className="mt-6 flex flex-wrap gap-3">
             <Button type="button" onClick={onRetry}>
@@ -75,7 +75,7 @@ export function ErrorScreen({ reference, onRetry, onReload }: ErrorScreenProps) 
             </LinkButton>
           </div>
 
-          <p className="mt-6 text-xs text-ink-400">
+          <p className="mt-6 text-xs text-ink-300">
             Need help?{' '}
             <a className="text-signal-400 hover:underline" href={`mailto:${BRAND.supportEmail}`}>
               Contact {BRAND.name} support
@@ -89,7 +89,7 @@ export function ErrorScreen({ reference, onRetry, onReload }: ErrorScreenProps) 
       </main>
 
       <footer className="border-t border-ink-800">
-        <div className="mx-auto flex max-w-3xl flex-wrap items-center justify-between gap-2 px-4 py-4 text-xs text-ink-400">
+        <div className="mx-auto flex max-w-3xl flex-wrap items-center justify-between gap-2 px-4 py-4 text-xs text-ink-300">
           <span>
             © {new Date().getFullYear()} {BRAND.name}
           </span>

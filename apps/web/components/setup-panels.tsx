@@ -40,7 +40,7 @@ export function SetupsNeverDetectedState() {
   return (
     <Card className="px-6 py-14 text-center">
       <p className="text-sm text-ink-300">No setups yet.</p>
-      <p className="mt-1 text-xs text-ink-400">{SETUP_LIST_NEVER_DETECTED}</p>
+      <p className="mt-1 text-xs text-ink-300">{SETUP_LIST_NEVER_DETECTED}</p>
       <Link href="/workbench" className="mt-4 inline-block text-xs text-signal-400 underline underline-offset-2">
         Open the strategy workbench
       </Link>
@@ -53,7 +53,7 @@ export function SetupsTable({ setups, filtered = false }: { setups: readonly Set
     return (
       <Card className="px-6 py-14 text-center">
         <p className="text-sm text-ink-300">{filtered ? 'No setups match these filters.' : 'No setups yet.'}</p>
-        <p className="mt-1 text-xs text-ink-400">
+        <p className="mt-1 text-xs text-ink-300">
           {filtered ? 'Clear a filter to see more of your setups.' : SETUP_LIST_NEVER_DETECTED}
         </p>
       </Card>
@@ -66,7 +66,7 @@ export function SetupsTable({ setups, filtered = false }: { setups: readonly Set
         <table className="w-full min-w-[900px] text-sm">
           <caption className="sr-only">Your detected setups with state, quality score and levels</caption>
           <thead>
-            <tr className="border-b border-ink-700 text-left text-[11px] uppercase tracking-wider text-ink-400">
+            <tr className="border-b border-ink-700 text-left text-[11px] uppercase tracking-wider text-ink-300">
               <th scope="col" className="px-5 py-2.5 font-medium">
                 Instrument
               </th>
@@ -96,7 +96,7 @@ export function SetupsTable({ setups, filtered = false }: { setups: readonly Set
               <tr key={setup.id} className="transition-colors hover:bg-ink-750/50">
                 <td className="px-5 py-3">
                   <Monospace>{setup.instrument.symbol}</Monospace>
-                  <div className="text-xs capitalize text-ink-400">{setup.instrument.assetClass}</div>
+                  <div className="text-xs capitalize text-ink-300">{setup.instrument.assetClass}</div>
                 </td>
                 <td className="px-5 py-3">
                   <Badge tone={setup.direction === 'long' ? 'success' : 'danger'}>{setup.direction}</Badge>
@@ -111,7 +111,7 @@ export function SetupsTable({ setups, filtered = false }: { setups: readonly Set
                 <td className="px-5 py-3 font-mono text-xs text-ink-300">
                   {formatPrice(setup.entryPrice)} / {formatPrice(setup.stopLossPrice)}
                 </td>
-                <td className="px-5 py-3 text-xs text-ink-400">{formatDateTime(setup.detectedAt)}</td>
+                <td className="px-5 py-3 text-xs text-ink-300">{formatDateTime(setup.detectedAt)}</td>
                 <td className="px-5 py-3 text-right text-xs">
                   <Link
                     href={`/setups/${setup.id}`}
@@ -158,7 +158,7 @@ export function SetupSummaryCard({ setup }: { setup: SetupDto }) {
       <dl className="grid gap-x-4 gap-y-3 px-5 py-4 text-sm sm:grid-cols-2 lg:grid-cols-3">
         {facts.map((fact) => (
           <div key={fact.label}>
-            <dt className="text-[11px] uppercase tracking-wider text-ink-400">{fact.label}</dt>
+            <dt className="text-[11px] uppercase tracking-wider text-ink-300">{fact.label}</dt>
             <dd className={fact.mono ? 'font-mono text-[13px] text-ink-100' : 'text-ink-100'}>{fact.value}</dd>
           </div>
         ))}
@@ -174,7 +174,7 @@ export function SetupLevelsCard({ setup }: { setup: SetupDto }) {
       <dl className="grid gap-x-4 gap-y-3 px-5 py-4 text-sm sm:grid-cols-3 lg:grid-cols-5">
         {setupLevelRows(setup).map((row) => (
           <div key={row.label}>
-            <dt className="text-[11px] uppercase tracking-wider text-ink-400">{row.label}</dt>
+            <dt className="text-[11px] uppercase tracking-wider text-ink-300">{row.label}</dt>
             <dd className="font-mono text-[13px] text-ink-100">{formatPrice(row.value)}</dd>
           </div>
         ))}
@@ -188,7 +188,7 @@ export function SetupEventTimeline({ events }: { events: readonly SetupStateEven
     return (
       <Card>
         <CardHeader title="Lifecycle" subtitle="Every transition writes an append-only event" />
-        <p className="px-5 py-6 text-sm text-ink-400">No lifecycle events recorded for this setup.</p>
+        <p className="px-5 py-6 text-sm text-ink-300">No lifecycle events recorded for this setup.</p>
       </Card>
     );
   }
@@ -199,9 +199,9 @@ export function SetupEventTimeline({ events }: { events: readonly SetupStateEven
         {events.map((event) => (
           <li key={event.id} className="flex flex-wrap items-center gap-2 px-5 py-3 text-sm">
             <Monospace>{event.fromState === null ? 'created' : setupStateLabel(event.fromState)}</Monospace>
-            <span className="text-ink-500">→</span>
+            <span aria-hidden="true" className="text-ink-400">→</span>
             <Badge tone={setupStateTone(event.toState)}>{setupStateLabel(event.toState)}</Badge>
-            <span className="text-xs text-ink-400">{formatDateTime(event.createdAt)}</span>
+            <span className="text-xs text-ink-300">{formatDateTime(event.createdAt)}</span>
             {event.reason && <span className="text-xs text-ink-300">“{event.reason}”</span>}
           </li>
         ))}
@@ -260,7 +260,7 @@ export function SetupScorePanel(props: SetupScorePanelProps) {
           <Button variant="secondary" onClick={onUseSetupAnchor} disabled={pending}>
             Use the setup’s own detection anchor
           </Button>
-          <span className="text-xs text-ink-500">
+          <span className="text-xs text-ink-300">
             Detection anchor: <span className="font-mono">{setupAnchorText(setup)}</span>
           </span>
         </div>
@@ -281,14 +281,14 @@ export function SetupScorePanel(props: SetupScorePanelProps) {
             <div className="flex flex-wrap items-center gap-2">
               <span className="font-mono text-lg text-ink-50">{latest.total}</span>
               <Badge tone={gradeTone(latest.grade)}>{latest.grade}</Badge>
-              <span className="text-xs text-ink-400">
+              <span className="text-xs text-ink-300">
                 engine <Monospace>{latest.engineVersion}</Monospace>
               </span>
-              <span className="text-xs text-ink-400">
+              <span className="text-xs text-ink-300">
                 anchor <Monospace>{latest.asOfMs}</Monospace>
               </span>
             </div>
-            <p className="mt-2 text-xs text-ink-500">{SCORE_AUTHORITY_NOTE}</p>
+            <p className="mt-2 text-xs text-ink-300">{SCORE_AUTHORITY_NOTE}</p>
             <ul className="mt-3 space-y-1.5">
               {latest.components.map((component) => (
                 <li key={component.name} className="text-xs">
@@ -297,17 +297,17 @@ export function SetupScorePanel(props: SetupScorePanelProps) {
                     <span className="font-mono text-ink-300">
                       {component.points} / {component.maxPoints} pts
                     </span>
-                    <span className="text-ink-500">
+                    <span className="text-ink-300">
                       component score {component.score} · weight {component.weight}
                     </span>
                   </div>
-                  <p className="text-ink-400">{component.explanation}</p>
+                  <p className="text-ink-300">{component.explanation}</p>
                 </li>
               ))}
             </ul>
           </div>
         ) : (
-          <p className="text-sm text-ink-400">
+          <p className="text-sm text-ink-300">
             This setup has no score at any anchor yet. Scoring rebuilds the evaluation context at the chosen anchor through
             the same M3 service and runs the M5 engine on it.
           </p>
@@ -324,7 +324,7 @@ export function SetupScorePanel(props: SetupScorePanelProps) {
             <table className="w-full min-w-[620px] text-sm">
               <caption className="sr-only">Score history for this setup, newest anchor first</caption>
               <thead>
-                <tr className="border-b border-ink-700 text-left text-[11px] uppercase tracking-wider text-ink-400">
+                <tr className="border-b border-ink-700 text-left text-[11px] uppercase tracking-wider text-ink-300">
                   <th scope="col" className="py-2 font-medium">
                     Anchor
                   </th>
@@ -347,14 +347,14 @@ export function SetupScorePanel(props: SetupScorePanelProps) {
                   <tr key={score.id}>
                     <td className="py-2 font-mono text-xs text-ink-300">
                       {formatDateTime(score.createdAt)}
-                      <div className="text-ink-500">{score.asOfMs}</div>
+                      <div className="text-ink-300">{score.asOfMs}</div>
                     </td>
                     <td className="py-2 text-right font-mono text-ink-100">{score.total}</td>
                     <td className="py-2">
                       <Badge tone={gradeTone(score.grade)}>{score.grade}</Badge>
                     </td>
-                    <td className="py-2 font-mono text-xs text-ink-400">{score.engineVersion}</td>
-                    <td className="py-2 text-xs text-ink-400">
+                    <td className="py-2 font-mono text-xs text-ink-300">{score.engineVersion}</td>
+                    <td className="py-2 text-xs text-ink-300">
                       <details>
                         <summary className="cursor-pointer">{score.components.length} components</summary>
                         <ul className="mt-1 space-y-1">
@@ -429,7 +429,7 @@ export function SetupTransitionPanel(props: SetupTransitionPanelProps) {
             {terminalNote(setup.state)}
           </Alert>
         ) : (
-          <p className="text-xs text-ink-400">
+          <p className="text-xs text-ink-300">
             Current state <span className="text-ink-200">{setupStateLabel(setup.state)}</span> allows:{' '}
             {options.map((state) => setupStateLabel(state)).join(', ')}. The API is the final authority — a rejected
             transition writes nothing.
@@ -442,7 +442,7 @@ export function SetupTransitionPanel(props: SetupTransitionPanelProps) {
               Transition to
             </span>
             <select
-              className="w-full appearance-none rounded-md border border-ink-600 bg-ink-850 px-3 py-2 text-sm text-ink-100 focus:border-signal-500 focus:outline-none focus:ring-1 focus:ring-signal-500/50 disabled:opacity-50"
+              className="w-full appearance-none rounded-md border border-ink-400 bg-ink-850 px-3 py-2 text-sm text-ink-100 focus:border-signal-500 focus:outline-none focus:ring-1 focus:ring-signal-500/50 disabled:opacity-50"
               value={toState}
               disabled={pending || terminal}
               onChange={(e) => onToStateChange(e.target.value as SetupState | '')}
@@ -455,7 +455,7 @@ export function SetupTransitionPanel(props: SetupTransitionPanelProps) {
               ))}
             </select>
           </label>
-          <div className="text-xs text-ink-500">
+          <div className="text-xs text-ink-300">
             A same-state repeat is an idempotent no-op on the API: no event is written and the setup does not move.
           </div>
         </div>

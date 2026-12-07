@@ -124,7 +124,7 @@ function StrategyDetailContent() {
             {current ? (
               <VersionConfigView version={current} />
             ) : (
-              <div className="px-5 py-8 text-center text-sm text-ink-400">
+              <div className="px-5 py-8 text-center text-sm text-ink-300">
                 No published version. Fill in the draft and publish it to make it the active definition.
               </div>
             )}
@@ -153,7 +153,7 @@ function StrategyDetailContent() {
             />
             <table className="w-full text-sm">
               <thead>
-                <tr className="border-b border-ink-700 text-left text-[11px] uppercase tracking-wider text-ink-400">
+                <tr className="border-b border-ink-700 text-left text-[11px] uppercase tracking-wider text-ink-300">
                   <th className="px-5 py-2.5 font-medium">Version</th>
                   <th className="px-5 py-2.5 font-medium">Status</th>
                   <th className="px-5 py-2.5 font-medium">Changelog</th>
@@ -176,8 +176,8 @@ function StrategyDetailContent() {
                       )}
                     </td>
                     <td className="max-w-52 truncate px-5 py-2.5 text-xs text-ink-300">{v.changelog ?? '—'}</td>
-                    <td className="px-5 py-2.5 text-xs text-ink-400">{formatDate(v.createdAt)}</td>
-                    <td className="px-5 py-2.5 text-xs text-ink-400">{formatDate(v.publishedAt)}</td>
+                    <td className="px-5 py-2.5 text-xs text-ink-300">{formatDate(v.createdAt)}</td>
+                    <td className="px-5 py-2.5 text-xs text-ink-300">{formatDate(v.publishedAt)}</td>
                     <td className="px-5 py-2.5 text-right text-xs">
                       <span className="inline-flex items-center gap-3">
                         {v.status !== 'draft' && (
@@ -190,7 +190,7 @@ function StrategyDetailContent() {
                         )}
                         {v.status === 'published' && v.isCurrent && (
                           <button
-                            className="text-ink-400 hover:text-danger-450 disabled:opacity-50"
+                            className="text-ink-300 hover:text-danger-450 disabled:opacity-50"
                             disabled={busy}
                             onClick={() => void act(() => api.deprecateVersion(strategy.id, v.id))}
                           >
@@ -212,17 +212,17 @@ function StrategyDetailContent() {
             <CardHeader title="Strategy" />
             <dl className="space-y-3 px-5 py-4 text-sm">
               <div className="flex justify-between">
-                <dt className="text-ink-400">Status</dt>
+                <dt className="text-ink-300">Status</dt>
                 <dd>
                   <Badge tone={strategy.status === 'active' ? 'success' : 'neutral'}>{strategy.status}</Badge>
                 </dd>
               </div>
               <div className="flex justify-between">
-                <dt className="text-ink-400">Created</dt>
+                <dt className="text-ink-300">Created</dt>
                 <dd className="text-ink-200">{formatDate(strategy.createdAt)}</dd>
               </div>
               <div className="flex justify-between">
-                <dt className="text-ink-400">Versions</dt>
+                <dt className="text-ink-300">Versions</dt>
                 <dd className="font-mono text-ink-200">{strategy.versions.length}</dd>
               </div>
             </dl>
@@ -242,11 +242,11 @@ function StrategyDetailContent() {
           <Card>
             <CardHeader title="Danger zone" />
             <div className="space-y-2 px-5 py-4">
-              <p className="text-xs text-ink-400">
+              <p className="text-xs text-ink-300">
                 Deleting a strategy with published versions is blocked to preserve traceability. Archive it instead.
               </p>
               <select
-                className="w-full rounded-md border border-ink-600 bg-ink-850 px-3 py-2 text-sm text-ink-100"
+                className="w-full rounded-md border border-ink-400 bg-ink-850 px-3 py-2 text-sm text-ink-100"
                 value={strategy.status}
                 disabled={busy}
                 onChange={(e) => void act(() => api.updateStrategy(strategy.id, { status: e.target.value as StrategyDetailDto['status'] }))}
@@ -283,7 +283,7 @@ function VersionConfigView({ version }: { version: StrategyVersionDetailDto }) {
   return (
     <div className="space-y-5 px-5 py-4">
       <div>
-        <h3 className="mb-2 text-[11px] font-medium uppercase tracking-wider text-ink-400">Timeframes</h3>
+        <h3 className="mb-2 text-[11px] font-medium uppercase tracking-wider text-ink-300">Timeframes</h3>
         {c.timeframes ? (
           <div className="flex gap-2">
             <TfChip label="HTF bias" value={c.timeframes.htf_bias} />
@@ -291,12 +291,12 @@ function VersionConfigView({ version }: { version: StrategyVersionDetailDto }) {
             <TfChip label="Entry" value={c.timeframes.entry} />
           </div>
         ) : (
-          <p className="text-sm text-ink-400">Not set</p>
+          <p className="text-sm text-ink-300">Not set</p>
         )}
       </div>
 
       <div>
-        <h3 className="mb-2 text-[11px] font-medium uppercase tracking-wider text-ink-400">Market scope</h3>
+        <h3 className="mb-2 text-[11px] font-medium uppercase tracking-wider text-ink-300">Market scope</h3>
         {c.marketScope?.mode === 'all' ? (
           <p className="text-sm text-ink-200">All instruments</p>
         ) : c.marketScope?.instruments ? (
@@ -308,13 +308,13 @@ function VersionConfigView({ version }: { version: StrategyVersionDetailDto }) {
             ))}
           </div>
         ) : (
-          <p className="text-sm text-ink-400">Not set</p>
+          <p className="text-sm text-ink-300">Not set</p>
         )}
       </div>
 
       {c.sessionFilters && c.sessionFilters.length > 0 && (
         <div>
-          <h3 className="mb-2 text-[11px] font-medium uppercase tracking-wider text-ink-400">Session filters</h3>
+          <h3 className="mb-2 text-[11px] font-medium uppercase tracking-wider text-ink-300">Session filters</h3>
           <div className="flex flex-wrap gap-1.5">
             {c.sessionFilters.map((s) => (
               <Badge key={`${s.session}-${s.mode}`} tone={s.mode === 'exclude' ? 'danger' : 'info'}>
@@ -326,7 +326,7 @@ function VersionConfigView({ version }: { version: StrategyVersionDetailDto }) {
       )}
 
       <div>
-        <h3 className="mb-2 text-[11px] font-medium uppercase tracking-wider text-ink-400">Risk</h3>
+        <h3 className="mb-2 text-[11px] font-medium uppercase tracking-wider text-ink-300">Risk</h3>
         {c.risk ? (
           <div className="grid grid-cols-2 gap-x-6 gap-y-1.5 text-sm md:grid-cols-3">
             <RiskItem label="Min R:R" value={`1 : ${c.risk.minRr}`} />
@@ -335,13 +335,13 @@ function VersionConfigView({ version }: { version: StrategyVersionDetailDto }) {
             <RiskItem label="Min quality score" value={String(c.risk.minQualityScore)} />
           </div>
         ) : (
-          <p className="text-sm text-ink-400">Not set</p>
+          <p className="text-sm text-ink-300">Not set</p>
         )}
       </div>
 
       {c.filters && c.filters.length > 0 && (
         <div>
-          <h3 className="mb-2 text-[11px] font-medium uppercase tracking-wider text-ink-400">Global filters</h3>
+          <h3 className="mb-2 text-[11px] font-medium uppercase tracking-wider text-ink-300">Global filters</h3>
           <div className="flex flex-wrap gap-1.5">
             {c.filters.map((f) => (
               <Badge key={f.type} tone={f.enabled ? 'info' : 'neutral'}>
@@ -353,7 +353,7 @@ function VersionConfigView({ version }: { version: StrategyVersionDetailDto }) {
       )}
 
       <div>
-        <h3 className="mb-2 text-[11px] font-medium uppercase tracking-wider text-ink-400">
+        <h3 className="mb-2 text-[11px] font-medium uppercase tracking-wider text-ink-300">
           Rules — {c.ruleGroups.length} stage{c.ruleGroups.length === 1 ? '' : 's'},{' '}
           {c.ruleGroups.reduce((n, g) => n + g.conditions.length, 0)} condition
           {c.ruleGroups.reduce((n, g) => n + g.conditions.length, 1) === 1 ? '' : 's'}
@@ -382,19 +382,19 @@ function VersionConfigView({ version }: { version: StrategyVersionDetailDto }) {
                       {cd.classification}
                     </Badge>
                     <span className="text-ink-200">{cd.conditionType.replaceAll('_', ' ')}</span>
-                    <span className="text-ink-500">·</span>
-                    <span className="text-ink-400">{cd.timeframeRole === 'any' ? 'any TF' : cd.timeframeRole}</span>
+                    <span aria-hidden="true" className="text-ink-400">·</span>
+                    <span className="text-ink-300">{cd.timeframeRole === 'any' ? 'any TF' : cd.timeframeRole}</span>
                   </li>
                 ))}
-                {g.conditions.length === 0 && <li className="text-xs text-ink-500">— empty stage —</li>}
+                {g.conditions.length === 0 && <li className="text-xs text-ink-300">— empty stage —</li>}
               </ul>
             </div>
           ))}
-          {c.ruleGroups.length === 0 && <p className="text-sm text-ink-400">No rules yet.</p>}
+          {c.ruleGroups.length === 0 && <p className="text-sm text-ink-300">No rules yet.</p>}
         </div>
       </div>
 
-      <p className="text-[11px] text-ink-500">
+      <p className="text-[11px] text-ink-300">
         Created {formatDateTime(version.createdAt)}
         {version.publishedAt ? ` · Published ${formatDateTime(version.publishedAt)}` : ''}
       </p>
@@ -405,7 +405,7 @@ function VersionConfigView({ version }: { version: StrategyVersionDetailDto }) {
 function TfChip({ label, value }: { label: string; value: string }) {
   return (
     <div className="rounded-md border border-ink-600 bg-ink-850 px-3 py-1.5">
-      <div className="text-[10px] uppercase tracking-wider text-ink-400">{label}</div>
+      <div className="text-[10px] uppercase tracking-wider text-ink-300">{label}</div>
       <div className="font-mono text-sm text-ink-50">{value.toUpperCase()}</div>
     </div>
   );
@@ -414,7 +414,7 @@ function TfChip({ label, value }: { label: string; value: string }) {
 function RiskItem({ label, value }: { label: string; value: string }) {
   return (
     <div className="flex items-center justify-between gap-3 border-b border-ink-750 pb-1.5">
-      <span className="text-xs text-ink-400">{label}</span>
+      <span className="text-xs text-ink-300">{label}</span>
       <Monospace>{value}</Monospace>
     </div>
   );

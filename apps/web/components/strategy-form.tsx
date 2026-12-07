@@ -423,7 +423,7 @@ export function StrategyForm({ mode, strategyId, strategy, initialVersion, onDon
                         className="accent-signal-500"
                       />
                       <span className="font-mono text-xs">{i.symbol}</span>
-                      <span className="ml-auto text-[10px] uppercase tracking-wide text-ink-400">{i.assetClass}</span>
+                      <span className="ml-auto text-[10px] uppercase tracking-wide text-ink-300">{i.assetClass}</span>
                     </label>
                   );
                 })}
@@ -438,7 +438,7 @@ export function StrategyForm({ mode, strategyId, strategy, initialVersion, onDon
         <CardHeader title="Session filters" subtitle="Restrict or avoid specific trading sessions" />
         <div className="space-y-2 px-5 py-4">
           {sessionFilters.length === 0 && (
-            <p className="text-sm text-ink-400">No session filters — the strategy is not restricted by session.</p>
+            <p className="text-sm text-ink-300">No session filters — the strategy is not restricted by session.</p>
           )}
           {sessionFilters.map((s) => (
             <div key={s.key} className="flex items-center gap-2">
@@ -577,7 +577,7 @@ export function StrategyForm({ mode, strategyId, strategy, initialVersion, onDon
         <CardHeader title="Filters" subtitle="Global guards applied to every setup" />
         <div className="space-y-2 px-5 py-4">
           {filters.length === 0 && (
-            <p className="text-sm text-ink-400">No global filters (news, volatility, spread).</p>
+            <p className="text-sm text-ink-300">No global filters (news, volatility, spread).</p>
           )}
           {filters.map((f) => (
             <div key={f.key} className="flex flex-wrap items-center gap-2 rounded-md border border-ink-600 bg-ink-850 px-3 py-2">
@@ -641,7 +641,7 @@ export function StrategyForm({ mode, strategyId, strategy, initialVersion, onDon
         />
         <div className="space-y-4 px-5 py-4">
           {groups.length === 0 && (
-            <p className="text-sm text-ink-400">No rule stages yet. Add your first stage (e.g. “HTF Bias”, “Structure”, “Entry”).</p>
+            <p className="text-sm text-ink-300">No rule stages yet. Add your first stage (e.g. “HTF Bias”, “Structure”, “Entry”).</p>
           )}
           {groups.map((g, gi) => (
             <div key={g.key} className="rounded-md border border-ink-600 bg-ink-850 p-3">
@@ -808,7 +808,7 @@ function ConditionRow({
         </Button>
       </div>
       {def && (
-        <p className="mt-1.5 text-xs text-ink-400">{def.description}</p>
+        <p className="mt-1.5 text-xs text-ink-300">{def.description}</p>
       )}
       <div className="mt-2 flex flex-wrap items-end gap-3">
         {descriptorsFor(condition.conditionType).map((d) => (
@@ -820,7 +820,7 @@ function ConditionRow({
           />
         ))}
         <div className="min-w-52 flex-1">
-          <span className="mb-1.5 block text-[10px] font-medium uppercase tracking-wider text-ink-400">Note (optional)</span>
+          <span className="mb-1.5 block text-[10px] font-medium uppercase tracking-wider text-ink-300">Note (optional)</span>
           <Input
             value={condition.description}
             onChange={(e) => onChange({ ...condition, description: e.target.value })}
@@ -844,7 +844,7 @@ function ConditionParamInput({
 }) {
   return (
     <div className="w-36">
-      <span className="mb-1.5 block text-[10px] font-medium uppercase tracking-wider text-ink-400">{descriptor.label}</span>
+      <span className="mb-1.5 block text-[10px] font-medium uppercase tracking-wider text-ink-300">{descriptor.label}</span>
       {descriptor.kind === 'select' ? (
         <Select value={String(value ?? descriptor.default ?? '')} onChange={(e) => onChange(e.target.value)}>
           {(descriptor.options ?? []).map((o) => (
@@ -929,11 +929,11 @@ function FilterParamsEditor({
           <option value="high">all</option>
         </Select>
         <div className="w-24">
-          <span className="mb-1 block text-[10px] uppercase tracking-wider text-ink-400">Before (min)</span>
+          <span className="mb-1 block text-[10px] uppercase tracking-wider text-ink-300">Before (min)</span>
           <Input type="number" value={String(params.beforeMinutes ?? 30)} onChange={(e) => set('beforeMinutes', Number(e.target.value) || 0)} />
         </div>
         <div className="w-24">
-          <span className="mb-1 block text-[10px] uppercase tracking-wider text-ink-400">After (min)</span>
+          <span className="mb-1 block text-[10px] uppercase tracking-wider text-ink-300">After (min)</span>
           <Input type="number" value={String(params.afterMinutes ?? 30)} onChange={(e) => set('afterMinutes', Number(e.target.value) || 0)} />
         </div>
       </>
@@ -947,15 +947,15 @@ function FilterParamsEditor({
           <option value="body_range">Body range</option>
         </Select>
         <div className="w-20">
-          <span className="mb-1 block text-[10px] uppercase tracking-wider text-ink-400">Period</span>
+          <span className="mb-1 block text-[10px] uppercase tracking-wider text-ink-300">Period</span>
           <Input type="number" value={String(params.period ?? 14)} onChange={(e) => set('period', Number(e.target.value) || 14)} />
         </div>
         <div className="w-20">
-          <span className="mb-1 block text-[10px] uppercase tracking-wider text-ink-400">Min</span>
+          <span className="mb-1 block text-[10px] uppercase tracking-wider text-ink-300">Min</span>
           <Input type="number" step="0.1" value={String(params.min ?? 0)} onChange={(e) => set('min', Number(e.target.value) || 0)} />
         </div>
         <div className="w-20">
-          <span className="mb-1 block text-[10px] uppercase tracking-wider text-ink-400">Max</span>
+          <span className="mb-1 block text-[10px] uppercase tracking-wider text-ink-300">Max</span>
           <Input type="number" step="0.1" value={String(params.max ?? '')} onChange={(e) => set('max', e.target.value === '' ? undefined : Number(e.target.value))} />
         </div>
       </>
@@ -964,7 +964,7 @@ function FilterParamsEditor({
   return (
     <>
       <div className="w-24">
-        <span className="mb-1 block text-[10px] uppercase tracking-wider text-ink-400">Max spread</span>
+        <span className="mb-1 block text-[10px] uppercase tracking-wider text-ink-300">Max spread</span>
         <Input type="number" step="0.1" value={String(params.max ?? 2)} onChange={(e) => set('max', Number(e.target.value) || 0)} />
       </div>
       <Select value={String(params.unit ?? 'pips')} onChange={(e) => set('unit', e.target.value)} className="max-w-24">

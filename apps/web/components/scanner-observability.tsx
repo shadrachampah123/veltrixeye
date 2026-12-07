@@ -188,14 +188,14 @@ export function PairItemList({
   limit?: number;
 }) {
   if (items.length === 0) {
-    return <div className="text-xs text-ink-400">No pairs were walked in this run.</div>;
+    return <div className="text-xs text-ink-300">No pairs were walked in this run.</div>;
   }
 
   const shown = items.slice(0, limit);
 
   return (
     <div data-testid="pair-item-list" className="text-xs">
-      <div className="hidden gap-2 border-b border-ink-700 pb-1 text-[10px] uppercase tracking-wider text-ink-400 sm:grid sm:grid-cols-12">
+      <div className="hidden gap-2 border-b border-ink-700 pb-1 text-[10px] uppercase tracking-wider text-ink-300 sm:grid sm:grid-cols-12">
         <span className="col-span-2">Symbol</span>
         <span className="col-span-1">TF</span>
         <span className="col-span-2">Outcome</span>
@@ -211,18 +211,18 @@ export function PairItemList({
               className="grid grid-cols-2 gap-1 py-1.5 sm:grid-cols-12 sm:items-center sm:gap-2"
             >
               <span className="col-span-2 font-mono text-ink-100">{item.symbol}</span>
-              <span className="col-span-1 text-ink-400">{item.timeframe}</span>
+              <span className="col-span-1 text-ink-300">{item.timeframe}</span>
               <span className="col-span-2">
                 <Badge tone={OUTCOME_BADGE[item.outcome]}>{SCANNER_OUTCOME_LABELS[item.outcome]}</Badge>
               </span>
-              <span className="col-span-4 truncate text-ink-400" title={item.reason ?? undefined}>
+              <span className="col-span-4 truncate text-ink-300" title={item.reason ?? undefined}>
                 {item.reason ?? '—'}
               </span>
-              <span className="col-span-3 font-mono text-[11px] text-ink-400">{formatCursor(item.cursorMs)}</span>
+              <span className="col-span-3 font-mono text-[11px] text-ink-300">{formatCursor(item.cursorMs)}</span>
               {diagnostics && (
                 <span
                   data-testid="pair-diagnostic"
-                  className="col-span-2 truncate text-[11px] text-ink-500 sm:col-span-12"
+                  className="col-span-2 truncate text-[11px] text-ink-300 sm:col-span-12"
                   title={diagnostics}
                 >
                   {diagnostics}
@@ -232,7 +232,7 @@ export function PairItemList({
           );
         })}
       </div>
-      <div className="mt-1.5 text-[11px] text-ink-500">
+      <div className="mt-1.5 text-[11px] text-ink-300">
         Showing {shown.length} of {totals.pairs} pairs
         {truncated ? ' — the stored sample is capped, totals still cover every pair' : ''}.
       </div>
@@ -255,7 +255,7 @@ export function ScannerRunOutcomes({
     return (
       <div
         data-testid="pair-outcomes-unavailable"
-        className="rounded-md border border-ink-700 bg-ink-850/50 px-3 py-2 text-xs text-ink-400"
+        className="rounded-md border border-ink-700 bg-ink-850/50 px-3 py-2 text-xs text-ink-300"
       >
         <span className="font-medium text-ink-300">Pair outcomes unavailable.</span>{' '}
         {summary.reason === 'missing'
@@ -274,13 +274,13 @@ export function ScannerRunOutcomes({
           {breakdown.headline}
         </span>
         {breakdown.noOp && <Badge tone="info">No-op</Badge>}
-        <span className="text-[11px] text-ink-500">
+        <span className="text-[11px] text-ink-300">
           {summary.aggregate.conditions.satisfied} conditions satisfied · {summary.aggregate.conditions.unsatisfied} unsatisfied
         </span>
       </div>
       <PairOutcomeBar totals={summary.aggregate.totals} />
       <PairOutcomeLegend totals={summary.aggregate.totals} />
-      <p className="text-xs text-ink-400">{breakdown.detail}</p>
+      <p className="text-xs text-ink-300">{breakdown.detail}</p>
 
       {summary.kind === 'detail' ? (
         <details data-testid="pair-items" className="rounded-md border border-ink-700 bg-ink-850/30 px-3 py-2">
@@ -331,12 +331,12 @@ export function ScannerRunRow({ run, scope }: { run: ScannerRunDto; scope?: Scan
       <div className="flex flex-wrap items-center gap-2">
         <Badge tone={statusTone(run.status)}>{run.status}</Badge>
         <span className="font-mono text-sm text-ink-100">{run.id.slice(0, 8)}</span>
-        <span className="text-xs text-ink-400">{new Date(run.startedAt).toLocaleString()}</span>
-        <span className="text-xs text-ink-500">· {run.providerSlug}</span>
+        <span className="text-xs text-ink-300">{new Date(run.startedAt).toLocaleString()}</span>
+        <span className="text-xs text-ink-300">· {run.providerSlug}</span>
         {audience === 'system' && <Badge tone="neutral">System</Badge>}
       </div>
 
-      <div className="mt-2 grid gap-1 text-xs text-ink-400 sm:grid-cols-2 lg:grid-cols-4">
+      <div className="mt-2 grid gap-1 text-xs text-ink-300 sm:grid-cols-2 lg:grid-cols-4">
         <span>
           {run.strategiesScanned} strategies · {run.instrumentsScanned} instruments
         </span>
@@ -376,7 +376,7 @@ export function ScannerLastRunOutcomes({ run }: { run: ScannerRunDto }) {
   return (
     <div data-testid="last-run-outcomes">
       <div className="mb-2 flex flex-wrap items-center gap-2">
-        <span className="text-[11px] uppercase tracking-wider text-ink-400">Pair outcomes</span>
+        <span className="text-[11px] uppercase tracking-wider text-ink-300">Pair outcomes</span>
         {audience === 'system' && <Badge tone="neutral">System</Badge>}
       </div>
       <ScannerRunOutcomes
@@ -438,13 +438,13 @@ export function ScannerRunsCard({
             )}
 
             {loading && (
-              <div role="status" className="text-xs text-ink-400">
+              <div role="status" className="text-xs text-ink-300">
                 Refreshing…
               </div>
             )}
 
             {runs.length === 0 ? (
-              <div data-testid="runs-empty" className="py-4 text-sm text-ink-400">
+              <div data-testid="runs-empty" className="py-4 text-sm text-ink-300">
                 {scannerRunsEmptyCopy(scope)}
               </div>
             ) : (

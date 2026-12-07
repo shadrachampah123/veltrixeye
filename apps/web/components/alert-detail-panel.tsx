@@ -73,9 +73,9 @@ export function AlertDetailPanel(props: AlertDetailPanelProps) {
             <Button onClick={onAcknowledge} disabled={ack.disabled} aria-disabled={ack.disabled}>
               {ack.label}
             </Button>
-            {ack.reason && <span className="text-xs text-ink-400">{ack.reason}</span>}
+            {ack.reason && <span className="text-xs text-ink-300">{ack.reason}</span>}
             {alert.acknowledgedAt && (
-              <span className="text-xs text-ink-400">Acknowledged {formatDateTime(alert.acknowledgedAt)}</span>
+              <span className="text-xs text-ink-300">Acknowledged {formatDateTime(alert.acknowledgedAt)}</span>
             )}
           </div>
 
@@ -101,7 +101,7 @@ export function AlertDetailPanel(props: AlertDetailPanelProps) {
             <DetailItem label="Score engine" value={body.scoreEngineVersion ?? '—'} />
           </dl>
 
-          <div className="flex flex-wrap gap-4 border-t border-ink-700 pt-3 text-[11px] text-ink-400">
+          <div className="flex flex-wrap gap-4 border-t border-ink-700 pt-3 text-[11px] text-ink-300">
             <span>
               Setup <Monospace>{alert.setupId}</Monospace>
             </span>
@@ -121,7 +121,7 @@ export function AlertDetailPanel(props: AlertDetailPanelProps) {
           subtitle="Append-only record of what the platform did with this alert"
         />
         {deliveries.length === 0 ? (
-          <p className="px-5 py-8 text-center text-sm text-ink-400">
+          <p className="px-5 py-8 text-center text-sm text-ink-300">
             No delivery rows were returned for this alert.
           </p>
         ) : (
@@ -131,11 +131,11 @@ export function AlertDetailPanel(props: AlertDetailPanelProps) {
                 <div className="flex flex-wrap items-center gap-2">
                   <Badge tone={deliveryStatusTone(d.status)}>{d.status}</Badge>
                   <span className="text-sm text-ink-100">{deliveryChannelLabel(d.channel)}</span>
-                  <span className="text-xs text-ink-500">attempt {d.attempt}</span>
-                  <span className="text-xs text-ink-500">{formatDateTime(d.createdAt)}</span>
+                  <span className="text-xs text-ink-300">attempt {d.attempt}</span>
+                  <span className="text-xs text-ink-300">{formatDateTime(d.createdAt)}</span>
                 </div>
                 <p className="mt-1 text-xs text-ink-300">{describeDelivery(d)}</p>
-                <p className="mt-1 text-[11px] text-ink-500">
+                <p className="mt-1 text-[11px] text-ink-300">
                   Payload hash <Monospace>{d.payloadHash}</Monospace>
                 </p>
               </li>
@@ -160,7 +160,7 @@ function DetailItem({
 }) {
   return (
     <div>
-      <dt className="text-[11px] uppercase tracking-wider text-ink-400">{label}</dt>
+      <dt className="text-[11px] uppercase tracking-wider text-ink-300">{label}</dt>
       <dd className="mt-0.5 text-ink-100">{badge ? <Badge tone={badge}>{value}</Badge> : value}</dd>
     </div>
   );

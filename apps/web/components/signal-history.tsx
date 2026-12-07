@@ -56,7 +56,7 @@ export function SignalHistory({ setups, alerts = [], backtests = [] }: SignalHis
     return (
       <Card>
         <CardHeader title="Signal History" subtitle="Setup, alert and backtest timeline — newest first" />
-        <div className="px-5 py-8 text-center text-sm text-ink-400">No history yet. Run evaluation → detection → scoring to create signals.</div>
+        <div className="px-5 py-8 text-center text-sm text-ink-300">No history yet. Run evaluation → detection → scoring to create signals.</div>
       </Card>
     );
   }
@@ -88,9 +88,9 @@ export function SignalHistory({ setups, alerts = [], backtests = [] }: SignalHis
                     {item.label}
                   </Link>
                   <Badge tone={item.type === 'setup' ? 'success' : item.type === 'alert' ? 'info' : 'warning'}>{item.type}</Badge>
-                  <span className="text-xs text-ink-500">{formatDateTime(item.time)}</span>
+                  <span className="text-xs text-ink-300">{formatDateTime(item.time)}</span>
                 </div>
-                <div className="mt-0.5 text-xs text-ink-400">{item.detail}</div>
+                <div className="mt-0.5 text-xs text-ink-300">{item.detail}</div>
               </div>
             </li>
           ))}
@@ -117,7 +117,7 @@ export function SetupHistoryTimeline({ setups }: { setups: SetupDto[] }) {
     return (
       <Card>
         <CardHeader title="Setup History" subtitle="Detected setups grouped by day" />
-        <div className="px-5 py-8 text-center text-sm text-ink-400">No setups detected yet.</div>
+        <div className="px-5 py-8 text-center text-sm text-ink-300">No setups detected yet.</div>
       </Card>
     );
   }
@@ -133,7 +133,7 @@ export function SetupHistoryTimeline({ setups }: { setups: SetupDto[] }) {
                 <Badge tone={s.direction === 'long' ? 'success' : 'danger'}>{s.direction}</Badge>
                 <span className="font-mono text-sm text-ink-50">{s.instrument.symbol}</span>
                 <Badge tone={setupStateTone(s.state)}>{setupStateLabel(s.state)}</Badge>
-                <span className="ml-auto text-xs text-ink-400">{formatDateTime(s.detectedAt)}</span>
+                <span className="ml-auto text-xs text-ink-300">{formatDateTime(s.detectedAt)}</span>
                 <Link href={`/setups/${s.id}`} className="text-xs text-signal-400 hover:underline">
                   Open
                 </Link>

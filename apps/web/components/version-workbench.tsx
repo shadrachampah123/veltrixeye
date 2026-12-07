@@ -103,13 +103,13 @@ export function EvaluatePanel(props: EvaluatePanelProps) {
         ) : (
           !pending &&
           !error && (
-            <div className="text-sm text-ink-400">
+            <div className="text-sm text-ink-300">
               <p>
                 Nothing has been evaluated at this anchor yet. Evaluation returns the pass/fail status of every rule group
                 and condition for each instrument in the version’s market scope, together with the candidate levels and the
                 achievable risk:reward.
               </p>
-              <p className="mt-2 text-xs text-ink-500">{THIRD_PARTY_NOTE}</p>
+              <p className="mt-2 text-xs text-ink-300">{THIRD_PARTY_NOTE}</p>
             </div>
           )
         )}
@@ -222,7 +222,7 @@ export function DetectPanel(props: DetectPanelProps) {
         ) : (
           !pending &&
           !error && (
-            <p className="text-sm text-ink-400">
+            <p className="text-sm text-ink-300">
               Nothing has been detected at this anchor yet. Detection persists a setup for a direction only when the M3
               evaluation passed for it; repeating it with the same anchor returns the existing setup instead of creating a
               second one.
@@ -362,7 +362,7 @@ export function VersionWorkbench({
             disabled={evaluationPending || detectionPending}
             error={anchorError}
           />
-          <p className="text-xs text-ink-500 sm:max-w-64">
+          <p className="text-xs text-ink-300 sm:max-w-64">
             The anchor is sent with both requests. Re-running with the same anchor reproduces the same evaluation and the
             same setup instead of creating another one.
           </p>
@@ -405,7 +405,7 @@ export function VersionWorkbench({
           <LinkButton href="/alerts" variant="secondary">
             Alerts & acknowledgement
           </LinkButton>
-          <p className="text-xs text-ink-500">
+          <p className="text-xs text-ink-300">
             A detected setup can be scored, transitioned through its lifecycle and turned into a stub-ledger alert from{' '}
             <Link href="/setups" className="underline underline-offset-2">
               Setups

@@ -63,7 +63,7 @@ function SwitchRow(props: {
       <div className="flex items-start justify-between gap-3">
         <div>
           <p className="text-ink-100">{props.title}</p>
-          {props.subtitle && <p className="text-xs text-ink-400">{props.subtitle}</p>}
+          {props.subtitle && <p className="text-xs text-ink-300">{props.subtitle}</p>}
           {entry.active && entry.reason && (
             <p className="mt-1 text-xs text-red-300/90">Reason: {entry.reason}</p>
           )}
@@ -186,7 +186,7 @@ export function SafetyPanel(props: SafetyPanelProps) {
           </p>
         )}
 
-        <div className="flex items-center justify-between text-xs text-ink-400">
+        <div className="flex items-center justify-between text-xs text-ink-300">
           <span>Safety version</span>
           <span>{status?.safetyVersion ?? 'm8.6-safety-controls-1'}</span>
         </div>
@@ -194,7 +194,7 @@ export function SafetyPanel(props: SafetyPanelProps) {
         {/* Emergency stop */}
         <div className="rounded-lg border border-red-500/40 bg-red-500/5 p-3">
           <p className="text-ink-100">Emergency stop</p>
-          <p className="mt-1 text-xs text-ink-400">
+          <p className="mt-1 text-xs text-ink-300">
             Arms the account kill switch, forces the automation switch OFF and disables every execution
             profile in one step. Closing positions stays available — a stop never strands exposure.
           </p>
@@ -265,7 +265,7 @@ export function SafetyPanel(props: SafetyPanelProps) {
         {/* Strategy switches */}
         {status && status.strategies.length > 0 && (
           <div className="space-y-0">
-            <p className="pt-1 text-xs uppercase tracking-wide text-ink-400">Per strategy</p>
+            <p className="pt-1 text-xs uppercase tracking-wide text-ink-300">Per strategy</p>
             {status.strategies.map((s) => (
               <SwitchRow
                 key={s.strategyId}
@@ -282,7 +282,7 @@ export function SafetyPanel(props: SafetyPanelProps) {
         {/* Profile switches */}
         {status && status.profiles.length > 0 && (
           <div className="space-y-0">
-            <p className="pt-1 text-xs uppercase tracking-wide text-ink-400">Per execution profile</p>
+            <p className="pt-1 text-xs uppercase tracking-wide text-ink-300">Per execution profile</p>
             {status.profiles.map((p) => (
               <SwitchRow
                 key={p.executionProfileId}
@@ -308,8 +308,8 @@ export function SafetyPanel(props: SafetyPanelProps) {
 
         {/* History */}
         <div className="border-t border-ink-750 pt-3">
-          <p className="text-xs uppercase tracking-wide text-ink-400">Switch history (append-only)</p>
-          {events.length === 0 && <p className="mt-2 text-xs text-ink-400">No switch changes recorded.</p>}
+          <p className="text-xs uppercase tracking-wide text-ink-300">Switch history (append-only)</p>
+          {events.length === 0 && <p className="mt-2 text-xs text-ink-300">No switch changes recorded.</p>}
           <ul className="mt-2 space-y-1">
             {events.slice(0, 12).map((e) => (
               <li key={e.id} className="flex items-center justify-between gap-3 text-xs">
@@ -317,15 +317,15 @@ export function SafetyPanel(props: SafetyPanelProps) {
                   {e.scope}
                   {e.entityLabel ? ` · ${e.entityLabel}` : ''} — {e.action} via {e.source}
                   {!e.changed ? ' (no change)' : ''}
-                  {e.reason ? <span className="text-ink-400"> — “{e.reason}”</span> : null}
+                  {e.reason ? <span className="text-ink-300"> — “{e.reason}”</span> : null}
                 </span>
-                <span className="shrink-0 text-ink-400">{formatWhen(e.createdAt)}</span>
+                <span className="shrink-0 text-ink-300">{formatWhen(e.createdAt)}</span>
               </li>
             ))}
           </ul>
         </div>
 
-        <p className="text-[11px] leading-relaxed text-ink-400">
+        <p className="text-[11px] leading-relaxed text-ink-300">
           Kill switches refuse NEW entries (automation gates + paper simulation). Position exits and
           risk-reducing actions remain available while armed. Clearing an armed switch requires a reason
           and is recorded in the append-only ledger. Paper results remain simulations — nothing here

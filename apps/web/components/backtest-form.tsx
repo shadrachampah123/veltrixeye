@@ -175,7 +175,7 @@ export function BacktestForm(props: BacktestFormProps) {
 
           {versionConfig && (
             <div className="border-t border-ink-700 px-5 py-3">
-              <div className="flex flex-wrap items-center gap-2 text-xs text-ink-400">
+              <div className="flex flex-wrap items-center gap-2 text-xs text-ink-300">
                 <span className="uppercase tracking-wider">Version timeframes</span>
                 {versionConfig.timeframes ? (
                   <>
@@ -360,7 +360,7 @@ export function BacktestForm(props: BacktestFormProps) {
           <Link href="/backtests" className="text-sm text-ink-300 hover:text-ink-100">
             Back to history
           </Link>
-          <span className="text-xs text-ink-500">
+          <span className="text-xs text-ink-300">
             Reads stored candles only — a run never triggers a provider fetch, and identical inputs replay the same
             result.
           </span>

@@ -124,7 +124,7 @@ function InstrumentContent() {
                 </Badge>
               )}
               {coverage && coverage.length > 0 && (
-                <span className="font-mono text-xs text-ink-400">
+                <span className="font-mono text-xs text-ink-300">
                   stored:{' '}
                   {coverage.map((c) => `${c.timeframe}=${c.candleCount.toLocaleString()}`).join(' · ')}
                 </span>
@@ -134,7 +134,7 @@ function InstrumentContent() {
             <Card>
               <CardHeader title={`${symbol} · ${timeframe}`} subtitle="Open time is UTC · volume is null where the market reports none" />
               {rows.length === 0 ? (
-                <p className="px-5 py-10 text-center text-sm text-ink-400">
+                <p className="px-5 py-10 text-center text-sm text-ink-300">
                   No candles in this window yet. Run a backfill from the Markets page, or pick a
                   shorter lookback.
                 </p>
@@ -142,7 +142,7 @@ function InstrumentContent() {
                 <div className="max-h-[560px] overflow-auto">
                   <table className="w-full font-mono text-xs">
                     <thead className="sticky top-0 bg-ink-800">
-                      <tr className="border-b border-ink-700 text-left text-[11px] uppercase tracking-wider text-ink-400">
+                      <tr className="border-b border-ink-700 text-left text-[11px] uppercase tracking-wider text-ink-300">
                         <th className="px-5 py-2.5 font-medium">Open (UTC)</th>
                         <th className="px-3 py-2.5 text-right font-medium">Open</th>
                         <th className="px-3 py-2.5 text-right font-medium">High</th>
@@ -173,7 +173,7 @@ function InstrumentContent() {
                   </table>
                 </div>
               )}
-              <p className="border-t border-ink-700 px-5 py-3 font-sans text-xs text-ink-400">
+              <p className="border-t border-ink-700 px-5 py-3 font-sans text-xs text-ink-300">
                 Market data by Twelve Data.
               </p>
             </Card>

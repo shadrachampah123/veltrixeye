@@ -44,7 +44,7 @@ export function SetupCard({ setup, showTimeframes = false }: SetupCardProps) {
             <div className="flex items-center gap-2">
               <span className="font-mono text-sm font-semibold text-ink-50">{setup.instrument.symbol}</span>
               <Badge tone={setup.direction === 'long' ? 'success' : 'danger'}>{setup.direction}</Badge>
-              <span className="text-[11px] capitalize text-ink-400">{setup.instrument.assetClass}</span>
+              <span className="text-[11px] capitalize text-ink-300">{setup.instrument.assetClass}</span>
             </div>
             <div className="mt-1 flex items-center gap-2">
               <Badge tone={setupStateTone(setup.state)}>{setupStateLabel(setup.state)}</Badge>
@@ -62,30 +62,30 @@ export function SetupCard({ setup, showTimeframes = false }: SetupCardProps) {
         {/* Levels: Entry, SL, TP, RR */}
         <div className="mb-3 grid grid-cols-3 gap-2 rounded-md bg-ink-850/70 p-2.5">
           <div>
-            <div className="text-[9px] uppercase tracking-wider text-ink-500">Entry</div>
+            <div className="text-[9px] uppercase tracking-wider text-ink-300">Entry</div>
             <div className="font-mono text-xs font-medium text-ink-100">{formatPrice(setup.entryPrice)}</div>
           </div>
           <div>
-            <div className="text-[9px] uppercase tracking-wider text-ink-500">Stop Loss</div>
+            <div className="text-[9px] uppercase tracking-wider text-ink-300">Stop Loss</div>
             <div className="font-mono text-xs font-medium text-danger-450">{formatPrice(setup.stopLossPrice)}</div>
           </div>
           <div>
-            <div className="text-[9px] uppercase tracking-wider text-ink-500">TP1 / R:R</div>
+            <div className="text-[9px] uppercase tracking-wider text-ink-300">TP1 / R:R</div>
             <div className="font-mono text-xs font-medium text-signal-400">
-              {formatPrice(setup.tp1Price)} <span className="text-[10px] text-ink-400">· {rr1}</span>
+              {formatPrice(setup.tp1Price)} <span className="text-[10px] text-ink-300">· {rr1}</span>
             </div>
           </div>
           <div>
-            <div className="text-[9px] uppercase tracking-wider text-ink-500">TP2</div>
-            <div className="font-mono text-xs text-ink-300">{formatPrice(setup.tp2Price)} <span className="text-[10px] text-ink-500">· {rr2}</span></div>
+            <div className="text-[9px] uppercase tracking-wider text-ink-300">TP2</div>
+            <div className="font-mono text-xs text-ink-300">{formatPrice(setup.tp2Price)} <span className="text-[10px] text-ink-300">· {rr2}</span></div>
           </div>
           <div>
-            <div className="text-[9px] uppercase tracking-wider text-ink-500">TP3</div>
+            <div className="text-[9px] uppercase tracking-wider text-ink-300">TP3</div>
             <div className="font-mono text-xs text-ink-300">{formatPrice(setup.tp3Price)}</div>
           </div>
           <div>
-            <div className="text-[9px] uppercase tracking-wider text-ink-500">Version</div>
-            <div className="font-mono text-xs text-ink-400">v{setup.versionNumber}</div>
+            <div className="text-[9px] uppercase tracking-wider text-ink-300">Version</div>
+            <div className="font-mono text-xs text-ink-300">v{setup.versionNumber}</div>
           </div>
         </div>
 
@@ -100,14 +100,14 @@ export function SetupCard({ setup, showTimeframes = false }: SetupCardProps) {
 
         {/* Footer: detected + conditions summary */}
         <div className="flex items-center justify-between text-[11px]">
-          <span className="text-ink-500">Detected {formatDateTime(setup.detectedAt)}</span>
-          <span className="text-ink-400">
+          <span className="text-ink-300">Detected {formatDateTime(setup.detectedAt)}</span>
+          <span className="text-ink-300">
             {setup.qualityScore === null ? 'Not scored' : `Quality ${setup.qualityScore}`}
           </span>
         </div>
 
         {/* Quality/conditions hint */}
-        <div className="mt-2 text-[10px] text-ink-500">
+        <div className="mt-2 text-[10px] text-ink-300">
           Anchor: {new Date(setup.asOfMs).toISOString().slice(0, 16).replace('T', ' ')} UTC
         </div>
       </div>
@@ -120,7 +120,7 @@ export function SetupCardGrid({ setups, emptyMessage }: { setups: SetupDto[]; em
     return (
       <Card className="px-6 py-12 text-center">
         <p className="text-sm text-ink-300">{emptyMessage ?? 'No setups yet.'}</p>
-        <p className="mt-1 text-xs text-ink-400">Run detection from the workbench at an explicit anchor to create setups.</p>
+        <p className="mt-1 text-xs text-ink-300">Run detection from the workbench at an explicit anchor to create setups.</p>
       </Card>
     );
   }
@@ -159,7 +159,7 @@ export function SetupDetailLevels({ setup }: { setup: SetupDto }) {
         const r = row as any;
         return (
           <div key={r.label} className="rounded-md border border-ink-700 bg-ink-800 px-3 py-2.5">
-            <div className="text-[10px] uppercase tracking-wider text-ink-400">{r.label}</div>
+            <div className="text-[10px] uppercase tracking-wider text-ink-300">{r.label}</div>
             <div className={`mt-1 text-sm ${r.mono ? 'font-mono' : ''} text-ink-100`}>
               {r.badge ? <Badge tone={r.badge}>{r.value}</Badge> : r.tone ? <Badge tone={r.tone}>{r.value}</Badge> : r.value}
             </div>

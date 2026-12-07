@@ -101,12 +101,12 @@ export function MarketSelector({ instruments }: { instruments: MarketInstrument[
             value={filter}
             onChange={(e) => setFilter(e.target.value)}
             placeholder="Search symbol or name…"
-            className="w-full rounded-md border border-ink-600 bg-ink-850 px-3 py-2 text-sm text-ink-100 placeholder:text-ink-300 focus:border-signal-500 focus:outline-none focus:ring-1 focus:ring-signal-500/50 sm:w-64"
+            className="w-full rounded-md border border-ink-400 bg-ink-850 px-3 py-2 text-sm text-ink-100 placeholder:text-ink-300 focus:border-signal-500 focus:outline-none focus:ring-1 focus:ring-signal-500/50 sm:w-64"
           />
           <select
             value={assetFilter}
             onChange={(e) => setAssetFilter(e.target.value)}
-            className="rounded-md border border-ink-600 bg-ink-850 px-3 py-2 text-sm text-ink-100 focus:border-signal-500 focus:outline-none"
+            className="rounded-md border border-ink-400 bg-ink-850 px-3 py-2 text-sm text-ink-100 focus:border-signal-500 focus:outline-none"
           >
             {assetClasses.map((ac) => (
               <option key={ac} value={ac}>

@@ -71,7 +71,7 @@ export function BacktestRunSummary({
         <SummaryItem label="Created" value={formatDateTime(run.createdAt)} />
       </dl>
       <div className="border-t border-ink-700 px-5 py-3">
-        <div className="flex flex-wrap items-center gap-2 text-[11px] text-ink-400">
+        <div className="flex flex-wrap items-center gap-2 text-[11px] text-ink-300">
           <span>Config hash</span>
           <Monospace>{run.configHash}</Monospace>
         </div>
@@ -92,7 +92,7 @@ export function BacktestRunSummary({
 function SummaryItem({ label, value }: { label: string; value: string }) {
   return (
     <div>
-      <dt className="text-[11px] uppercase tracking-wider text-ink-400">{label}</dt>
+      <dt className="text-[11px] uppercase tracking-wider text-ink-300">{label}</dt>
       <dd className="mt-0.5 text-ink-100">{value}</dd>
     </div>
   );
@@ -115,7 +115,7 @@ export function BacktestMetricsGrid({
       <dl className="grid grid-cols-2 gap-px bg-ink-700 sm:grid-cols-3 lg:grid-cols-4">
         {tiles.map((t) => (
           <div key={t.label} className="bg-ink-800 px-4 py-3">
-            <dt className="text-[11px] uppercase tracking-wider text-ink-400">{t.label}</dt>
+            <dt className="text-[11px] uppercase tracking-wider text-ink-300">{t.label}</dt>
             <dd
               className={`mt-1 font-mono text-lg ${
                 t.tone === 'success' ? 'text-signal-400' : t.tone === 'danger' ? 'text-danger-450' : 'text-ink-50'
@@ -123,7 +123,7 @@ export function BacktestMetricsGrid({
             >
               {t.value}
             </dd>
-            {t.hint && <dd className="mt-0.5 text-[11px] text-ink-500">{t.hint}</dd>}
+            {t.hint && <dd className="mt-0.5 text-[11px] text-ink-300">{t.hint}</dd>}
           </div>
         ))}
       </dl>
@@ -136,7 +136,7 @@ export function BacktestNotesList({ notes }: { notes: readonly string[] }) {
     return (
       <Card>
         <CardHeader title="Engine notes" subtitle="Warm-up, truncation and data-gap reporting from the engine" />
-        <p className="px-5 py-6 text-center text-sm text-ink-400">No engine notes for this run.</p>
+        <p className="px-5 py-6 text-center text-sm text-ink-300">No engine notes for this run.</p>
       </Card>
     );
   }
@@ -182,7 +182,7 @@ export function BacktestTradesTable({
         }
       />
       {trades.length === 0 ? (
-        <p className="px-5 py-10 text-center text-sm text-ink-400">
+        <p className="px-5 py-10 text-center text-sm text-ink-300">
           No setups qualified in this range, so there are no trades to show.
         </p>
       ) : (
@@ -190,7 +190,7 @@ export function BacktestTradesTable({
           <table className="w-full min-w-[880px] text-sm">
             <caption className="sr-only">Simulated trades with entry, levels, exit and R result</caption>
             <thead>
-              <tr className="border-b border-ink-700 text-left text-[11px] uppercase tracking-wider text-ink-400">
+              <tr className="border-b border-ink-700 text-left text-[11px] uppercase tracking-wider text-ink-300">
                 <th scope="col" className="px-4 py-2.5 font-medium">#</th>
                 <th scope="col" className="px-4 py-2.5 font-medium">Signal (UTC)</th>
                 <th scope="col" className="px-4 py-2.5 font-medium">Dir</th>
@@ -207,7 +207,7 @@ export function BacktestTradesTable({
             <tbody className="divide-y divide-ink-750">
               {trades.map((t) => (
                 <tr key={`${t.seq}-${t.direction}-${t.signalAsOfMs}`} className="hover:bg-ink-750/40">
-                  <td className="px-4 py-2.5 font-mono text-xs text-ink-400">{t.seq}</td>
+                  <td className="px-4 py-2.5 font-mono text-xs text-ink-300">{t.seq}</td>
                   <td className="px-4 py-2.5 font-mono text-xs text-ink-300">{formatEpochMsUtc(t.signalAsOfMs)}</td>
                   <td className="px-4 py-2.5">
                     <Badge tone={t.direction === 'long' ? 'success' : 'danger'}>{t.direction}</Badge>
@@ -223,13 +223,13 @@ export function BacktestTradesTable({
                   <td className="px-4 py-2.5">
                     <Badge tone={exitReasonTone(t.exitReason)}>{exitReasonLabel(t.exitReason)}</Badge>
                     {t.exitAsOfMs !== null && (
-                      <div className="mt-0.5 font-mono text-[11px] text-ink-500">{formatEpochMsUtc(t.exitAsOfMs)}</div>
+                      <div className="mt-0.5 font-mono text-[11px] text-ink-300">{formatEpochMsUtc(t.exitAsOfMs)}</div>
                     )}
                   </td>
                   <td className="px-4 py-2.5 font-mono text-xs">{formatPrice(t.exitPrice)}</td>
                   <td
                     className={`px-4 py-2.5 text-right font-mono text-xs ${
-                      t.pnlR === null ? 'text-ink-500' : t.pnlR > 0 ? 'text-signal-400' : t.pnlR < 0 ? 'text-danger-450' : 'text-ink-200'
+                      t.pnlR === null ? 'text-ink-300' : t.pnlR > 0 ? 'text-signal-400' : t.pnlR < 0 ? 'text-danger-450' : 'text-ink-200'
                     }`}
                   >
                     {formatR(t.pnlR)}

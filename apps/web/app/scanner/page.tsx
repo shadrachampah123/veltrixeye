@@ -119,37 +119,37 @@ function ScannerContent() {
                 {health ? (
                   <div className="grid gap-4 sm:grid-cols-2">
                     <div className="rounded-md border border-ink-700 bg-ink-850/50 p-3">
-                      <div className="text-[11px] uppercase tracking-wider text-ink-400">Status & Provider</div>
+                      <div className="text-[11px] uppercase tracking-wider text-ink-300">Status & Provider</div>
                       <div className="mt-2 flex items-center gap-2">
                         <Badge tone={health.status === 'running' ? 'info' : health.status === 'degraded' ? 'warning' : health.status === 'unavailable' ? 'danger' : 'success'}>{health.status}</Badge>
                         <span className="text-sm text-ink-100">{health.provider ?? 'no provider'}</span>
                       </div>
-                      <div className="mt-1 text-xs text-ink-400">{health.isProviderAvailable ? 'Twelve Data available — real data' : 'Unavailable — set TWELVE_DATA_API_KEY'}</div>
+                      <div className="mt-1 text-xs text-ink-300">{health.isProviderAvailable ? 'Twelve Data available — real data' : 'Unavailable — set TWELVE_DATA_API_KEY'}</div>
                     </div>
                     <div className="rounded-md border border-ink-700 bg-ink-850/50 p-3">
-                      <div className="text-[11px] uppercase tracking-wider text-ink-400">Expected Interval & Runs</div>
+                      <div className="text-[11px] uppercase tracking-wider text-ink-300">Expected Interval & Runs</div>
                       <div className="mt-1 text-sm text-ink-100">{Math.round(health.expectedIntervalMs / 60000)} minutes interval</div>
-                      <div className="mt-1 text-xs text-ink-400">{health.activeRuns} active · {health.recentFailures} failures (1h) · {health.dataFreshness.staleRejectionCount} stale (24h)</div>
+                      <div className="mt-1 text-xs text-ink-300">{health.activeRuns} active · {health.recentFailures} failures (1h) · {health.dataFreshness.staleRejectionCount} stale (24h)</div>
                     </div>
                     <div className="rounded-md border border-ink-700 bg-ink-850/50 p-3">
-                      <div className="text-[11px] uppercase tracking-wider text-ink-400">Last Successful Scan</div>
+                      <div className="text-[11px] uppercase tracking-wider text-ink-300">Last Successful Scan</div>
                       <div className="mt-1 text-sm text-ink-100">{health.lastSuccessfulRun ? new Date(health.lastSuccessfulRun.finishedAt ?? health.lastSuccessfulRun.startedAt).toLocaleString() : 'never'}</div>
-                      <div className="mt-1 text-xs text-ink-400">Data freshness: {health.dataFreshness.newestCandleTime ? new Date(health.dataFreshness.newestCandleTime).toLocaleString() : 'none'}</div>
+                      <div className="mt-1 text-xs text-ink-300">Data freshness: {health.dataFreshness.newestCandleTime ? new Date(health.dataFreshness.newestCandleTime).toLocaleString() : 'none'}</div>
                     </div>
                     <div className="rounded-md border border-ink-700 bg-ink-850/50 p-3">
-                      <div className="text-[11px] uppercase tracking-wider text-ink-400">HTF → Setup → Entry</div>
+                      <div className="text-[11px] uppercase tracking-wider text-ink-300">HTF → Setup → Entry</div>
                       <div className="mt-2 flex items-center gap-1 text-xs">
                         <span className="rounded border border-info-450/30 bg-info-450/10 px-1.5 py-0.5 text-info-450">HTF 1D</span>
-                        <span className="text-ink-500">→</span>
+                        <span aria-hidden="true" className="text-ink-400">→</span>
                         <span className="rounded border border-signal-500/30 bg-signal-500/10 px-1.5 py-0.5 text-signal-400">Setup 1H</span>
-                        <span className="text-ink-500">→</span>
+                        <span aria-hidden="true" className="text-ink-400">→</span>
                         <span className="rounded border border-amber-450/30 bg-amber-450/10 px-1.5 py-0.5 text-amber-450">Entry 15m</span>
                       </div>
-                      <div className="mt-1 text-[11px] text-ink-500">Timeframe workflow used across strategies</div>
+                      <div className="mt-1 text-[11px] text-ink-300">Timeframe workflow used across strategies</div>
                     </div>
                   </div>
                 ) : (
-                  <div className="text-sm text-ink-400">No health data</div>
+                  <div className="text-sm text-ink-300">No health data</div>
                 )}
               </div>
             </Card>
@@ -158,7 +158,7 @@ function ScannerContent() {
               <WatchlistPanel instruments={instruments ?? undefined} />
               <Card>
                 <CardHeader title="Scanner Safety" subtitle="M8.7 controls preserved" />
-                <div className="space-y-2 p-4 text-xs text-ink-400">
+                <div className="space-y-2 p-4 text-xs text-ink-300">
                   <div className="flex items-center gap-2"><span className="h-1.5 w-1.5 rounded-full bg-signal-500" /> Automation OFF by default</div>
                   <div className="flex items-center gap-2"><span className="h-1.5 w-1.5 rounded-full bg-signal-500" /> Paper simulation only — no live trading</div>
                   <div className="flex items-center gap-2"><span className="h-1.5 w-1.5 rounded-full bg-signal-500" /> Drawdown protection active</div>
@@ -186,7 +186,7 @@ function ScannerContent() {
                 </div>
                 {health.lastRun.symbolsProcessed.length > 0 && (
                   <div className="mt-4">
-                    <div className="text-[11px] uppercase tracking-wider text-ink-400">Symbols Processed</div>
+                    <div className="text-[11px] uppercase tracking-wider text-ink-300">Symbols Processed</div>
                     <div className="mt-1 flex flex-wrap gap-1">
                       {health.lastRun.symbolsProcessed.map((sym) => (
                         <span key={sym} className="rounded bg-ink-800 px-1.5 py-0.5 font-mono text-xs text-ink-300">{sym}</span>
@@ -196,7 +196,7 @@ function ScannerContent() {
                 )}
                 {health.lastRun.timeframesProcessed.length > 0 && (
                   <div className="mt-3">
-                    <div className="text-[11px] uppercase tracking-wider text-ink-400">Timeframes Processed</div>
+                    <div className="text-[11px] uppercase tracking-wider text-ink-300">Timeframes Processed</div>
                     <div className="mt-1 flex flex-wrap gap-1">
                       {health.lastRun.timeframesProcessed.map((tf) => (
                         <span key={tf} className="rounded bg-ink-800 px-1.5 py-0.5 font-mono text-xs text-ink-300">{tf}</span>
@@ -238,7 +238,7 @@ function Metric({ label, value, tone }: { label: string; value: string | number;
   const color = tone === 'success' ? 'text-signal-400' : tone === 'info' ? 'text-info-450' : tone === 'warning' ? 'text-amber-450' : 'text-ink-100';
   return (
     <div className="rounded-md border border-ink-700 bg-ink-850/50 px-3 py-2">
-      <div className="text-[10px] uppercase tracking-wider text-ink-400">{label}</div>
+      <div className="text-[10px] uppercase tracking-wider text-ink-300">{label}</div>
       <div className={`mt-1 font-mono text-sm font-medium ${color}`}>{value}</div>
     </div>
   );

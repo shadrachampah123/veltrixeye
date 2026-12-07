@@ -78,38 +78,38 @@ export function PaperExecutionPanel(props: PaperExecutionPanelProps) {
 
         <div className="grid gap-3 sm:grid-cols-4">
           <div>
-            <div className="text-xs text-ink-400">Open positions</div>
+            <div className="text-xs text-ink-300">Open positions</div>
             <div className="text-lg">{status?.openPositions ?? 0}</div>
           </div>
           <div>
-            <div className="text-xs text-ink-400">Closed positions</div>
+            <div className="text-xs text-ink-300">Closed positions</div>
             <div className="text-lg">{status?.closedPositions ?? 0}</div>
           </div>
           <div>
-            <div className="text-xs text-ink-400">Open P&amp;L (simulated)</div>
+            <div className="text-xs text-ink-300">Open P&amp;L (simulated)</div>
             <div className="text-lg">{pl(status?.openPl)}</div>
           </div>
           <div>
-            <div className="text-xs text-ink-400">Closed P&amp;L (simulated)</div>
+            <div className="text-xs text-ink-300">Closed P&amp;L (simulated)</div>
             <div className="text-lg">{pl(status?.closedPl)}</div>
           </div>
         </div>
 
         <div className="flex flex-wrap items-end gap-2">
-          <label className="flex flex-col text-xs text-ink-400">
+          <label className="flex flex-col text-xs text-ink-300">
             Setup id
             <input
-              className="mt-1 w-72 rounded-md border border-ink-700 bg-ink-900 px-2 py-1 text-sm text-ink-100"
+              className="mt-1 w-72 rounded-md border border-ink-400 bg-ink-900 px-2 py-1 text-sm text-ink-100"
               value={props.setupId}
               onChange={(e) => props.onSetupIdChange(e.target.value)}
               placeholder="00000000-0000-4000-8000-000000000000"
               aria-label="Setup id to simulate"
             />
           </label>
-          <label className="flex flex-col text-xs text-ink-400">
+          <label className="flex flex-col text-xs text-ink-300">
             Execution profile
             <select
-              className="mt-1 rounded-md border border-ink-700 bg-ink-900 px-2 py-1 text-sm text-ink-100"
+              className="mt-1 rounded-md border border-ink-400 bg-ink-900 px-2 py-1 text-sm text-ink-100"
               value={props.selectedProfileId}
               onChange={(e) => props.onProfileChange(e.target.value)}
               aria-label="Paper execution profile"
@@ -135,12 +135,12 @@ export function PaperExecutionPanel(props: PaperExecutionPanelProps) {
 
         {/* Orders */}
         <div>
-          <div className="mb-1 text-xs uppercase tracking-wide text-ink-400">Paper orders</div>
+          <div className="mb-1 text-xs uppercase tracking-wide text-ink-300">Paper orders</div>
           {props.orders.length === 0 ? (
-            <p className="text-ink-400">No simulated orders yet.</p>
+            <p className="text-ink-300">No simulated orders yet.</p>
           ) : (
             <table className="w-full text-left text-xs">
-              <thead className="text-ink-400">
+              <thead className="text-ink-300">
                 <tr>
                   <th className="py-1">Side</th>
                   <th>Type</th>
@@ -174,14 +174,14 @@ export function PaperExecutionPanel(props: PaperExecutionPanelProps) {
 
         {/* Positions */}
         <div>
-          <div className="mb-1 text-xs uppercase tracking-wide text-ink-400">
+          <div className="mb-1 text-xs uppercase tracking-wide text-ink-300">
             Paper positions ({open.length} open / {closed.length} closed)
           </div>
           {props.positions.length === 0 ? (
-            <p className="text-ink-400">No simulated positions yet.</p>
+            <p className="text-ink-300">No simulated positions yet.</p>
           ) : (
             <table className="w-full text-left text-xs">
-              <thead className="text-ink-400">
+              <thead className="text-ink-300">
                 <tr>
                   <th className="py-1">Symbol</th>
                   <th>Direction</th>
@@ -216,7 +216,7 @@ export function PaperExecutionPanel(props: PaperExecutionPanelProps) {
                         </Button>
                       )}
                       {p.status === 'closed' && p.exitReason ? (
-                        <span className="text-ink-400">{p.exitReason}</span>
+                        <span className="text-ink-300">{p.exitReason}</span>
                       ) : null}
                     </td>
                   </tr>
@@ -228,15 +228,15 @@ export function PaperExecutionPanel(props: PaperExecutionPanelProps) {
 
         {/* Fills */}
         <div>
-          <div className="mb-1 text-xs uppercase tracking-wide text-ink-400">Fill ledger</div>
+          <div className="mb-1 text-xs uppercase tracking-wide text-ink-300">Fill ledger</div>
           {props.fills.length === 0 ? (
-            <p className="text-ink-400">No simulated fills yet.</p>
+            <p className="text-ink-300">No simulated fills yet.</p>
           ) : (
             <ul className="space-y-1 text-xs">
               {props.fills.map((f) => (
                 <li key={f.id} className="flex items-center justify-between">
                   <span className="uppercase text-ink-300">{f.fillType}</span>
-                  <span className="text-ink-400">
+                  <span className="text-ink-300">
                     {f.quantity} @ {price(f.price)} · fees {f.fees.toFixed(2)} · slippage{' '}
                     {f.slippage.toFixed(2)}
                   </span>
@@ -248,11 +248,11 @@ export function PaperExecutionPanel(props: PaperExecutionPanelProps) {
 
         {/* Reconciliation */}
         <div>
-          <div className="mb-1 text-xs uppercase tracking-wide text-ink-400">
+          <div className="mb-1 text-xs uppercase tracking-wide text-ink-300">
             Reconciliation (M8.5 foundation)
           </div>
           {props.reconciliations.length === 0 ? (
-            <p className="text-ink-400">No reconciliation records yet.</p>
+            <p className="text-ink-300">No reconciliation records yet.</p>
           ) : (
             <ul className="space-y-1 text-xs">
               {props.reconciliations.slice(0, 10).map((r) => (
@@ -268,14 +268,14 @@ export function PaperExecutionPanel(props: PaperExecutionPanelProps) {
             </ul>
           )}
           {latest && (
-            <p className="mt-1 text-xs text-ink-400">
+            <p className="mt-1 text-xs text-ink-300">
               Impossible states are reported and refused, never silently corrected.
             </p>
           )}
         </div>
 
         {status && (
-          <p className="text-xs text-ink-400">
+          <p className="text-xs text-ink-300">
             Simulator {status.simulatorVersion} · risk engine {status.riskEngineVersion} ·
             automated path blocked at {status.automatedPathGate ?? 'entitlement'} · live
             execution available: {String(status.liveExecutionAvailable)}

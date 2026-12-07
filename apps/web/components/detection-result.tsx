@@ -26,7 +26,7 @@ import {
 function SetupFact({ label, value, mono = false }: { label: string; value: React.ReactNode; mono?: boolean }) {
   return (
     <div>
-      <dt className="text-[11px] uppercase tracking-wider text-ink-400">{label}</dt>
+      <dt className="text-[11px] uppercase tracking-wider text-ink-300">{label}</dt>
       <dd className={mono ? 'font-mono text-[13px] text-ink-100' : 'text-sm text-ink-100'}>{value}</dd>
     </div>
   );
@@ -72,7 +72,7 @@ function DetectionItemView({ item, detectorVersion }: { item: DetectionItemDto; 
         <Badge tone={item.direction === 'long' ? 'success' : 'danger'}>{item.direction}</Badge>
         <Badge tone={copy.tone}>{copy.title}</Badge>
         {item.setup && <Badge tone={setupStateTone(item.setup.state)}>{setupStateLabel(item.setup.state)}</Badge>}
-        <span className="text-xs text-ink-400">
+        <span className="text-xs text-ink-300">
           evaluation {item.qualified ? 'qualified' : 'did not qualify'}
         </span>
       </div>
@@ -107,7 +107,7 @@ export function DetectionResultView({ result }: { result: DetectionResponseDto }
         actions={<Badge tone="neutral">explicit run</Badge>}
       />
       <div className="space-y-3 px-5 py-4">
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-ink-400">
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-ink-300">
           <span className="flex items-center gap-2">
             Detector <Monospace>{result.detectorVersion}</Monospace>
           </span>

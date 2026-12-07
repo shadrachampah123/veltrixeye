@@ -42,13 +42,13 @@ function StrategiesContent() {
             <div className="flex items-center gap-1 rounded-md border border-ink-600 bg-ink-800 p-0.5">
               <button
                 onClick={() => setView('grid')}
-                className={`rounded px-2.5 py-1 text-xs font-medium transition-colors ${view === 'grid' ? 'bg-ink-700 text-ink-50' : 'text-ink-400 hover:text-ink-200'}`}
+                className={`rounded px-2.5 py-1 text-xs font-medium transition-colors ${view === 'grid' ? 'bg-ink-700 text-ink-50' : 'text-ink-300 hover:text-ink-200'}`}
               >
                 Grid
               </button>
               <button
                 onClick={() => setView('list')}
-                className={`rounded px-2.5 py-1 text-xs font-medium transition-colors ${view === 'list' ? 'bg-ink-700 text-ink-50' : 'text-ink-400 hover:text-ink-200'}`}
+                className={`rounded px-2.5 py-1 text-xs font-medium transition-colors ${view === 'list' ? 'bg-ink-700 text-ink-50' : 'text-ink-300 hover:text-ink-200'}`}
               >
                 List
               </button>
@@ -66,21 +66,21 @@ function StrategiesContent() {
           <Card className="px-5 py-4">
             <div className="flex items-center justify-between">
               <div>
-                <div className="text-[11px] uppercase tracking-wider text-ink-400">Total Strategies</div>
+                <div className="text-[11px] uppercase tracking-wider text-ink-300">Total Strategies</div>
                 <div className="mt-1 font-mono text-2xl text-ink-50">{strategies.length}</div>
               </div>
               <Badge tone="neutral">{published.length} live</Badge>
             </div>
           </Card>
           <Card className="px-5 py-4">
-            <div className="text-[11px] uppercase tracking-wider text-ink-400">Published</div>
+            <div className="text-[11px] uppercase tracking-wider text-ink-300">Published</div>
             <div className="mt-1 font-mono text-2xl text-signal-400">{published.length}</div>
-            <div className="mt-1 text-xs text-ink-500">Evaluable & detectable</div>
+            <div className="mt-1 text-xs text-ink-300">Evaluable & detectable</div>
           </Card>
           <Card className="px-5 py-4">
-            <div className="text-[11px] uppercase tracking-wider text-ink-400">Drafts</div>
+            <div className="text-[11px] uppercase tracking-wider text-ink-300">Drafts</div>
             <div className="mt-1 font-mono text-2xl text-amber-450">{drafts.length}</div>
-            <div className="mt-1 text-xs text-ink-500">Need publish to run</div>
+            <div className="mt-1 text-xs text-ink-300">Need publish to run</div>
           </Card>
         </div>
       )}
@@ -90,9 +90,9 @@ function StrategiesContent() {
       ) : strategies.length === 0 ? (
         <Card className="px-6 py-14 text-center">
           <div className="mx-auto max-w-md">
-            <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-lg bg-ink-800 text-ink-400">⌘</div>
+            <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-lg bg-ink-800 text-ink-300">⌘</div>
             <h3 className="mt-4 text-sm font-semibold text-ink-50">No strategies yet</h3>
-            <p className="mt-1 text-xs leading-relaxed text-ink-400">
+            <p className="mt-1 text-xs leading-relaxed text-ink-300">
               Deterministic strategies are defined with HTF bias → setup → entry timeframes and rule groups. They are evaluated at an explicit anchor, never by wall clock.
             </p>
             <Link href="/strategies/new" className="mt-4 inline-block">
@@ -100,7 +100,7 @@ function StrategiesContent() {
             </Link>
             <div className="mt-6 rounded-md border border-ink-700 bg-ink-850/50 p-3 text-left">
               <div className="text-xs font-medium text-ink-200">Example workflow:</div>
-              <ol className="mt-1 list-decimal space-y-1 pl-4 text-[11px] text-ink-400">
+              <ol className="mt-1 list-decimal space-y-1 pl-4 text-[11px] text-ink-300">
                 <li>Define HTF bias (e.g., 1d), setup (e.g., 1h), entry (e.g., 15m)</li>
                 <li>Add rule groups: trend filter, structure, confirmation</li>
                 <li>Publish version → evaluate at anchor → detect setups</li>
@@ -126,7 +126,7 @@ function StrategiesContent() {
                       </Link>
                       {v ? <Badge tone="success">v{v.versionNumber} live</Badge> : draft ? <Badge tone="warning">v{draft.versionNumber} draft</Badge> : <Badge tone="neutral">no version</Badge>}
                     </div>
-                    {s.description && <p className="mt-1 truncate text-xs text-ink-400">{s.description}</p>}
+                    {s.description && <p className="mt-1 truncate text-xs text-ink-300">{s.description}</p>}
                     {v?.config.timeframes && (
                       <div className="mt-2">
                         <TimeframeWorkflow timeframes={v.config.timeframes} size="sm" />
@@ -156,7 +156,7 @@ function StrategiesContent() {
       )}
 
       {/* Safety note */}
-      <div className="mt-6 rounded-md border border-ink-700 bg-ink-800 px-4 py-3 text-xs leading-relaxed text-ink-400">
+      <div className="mt-6 rounded-md border border-ink-700 bg-ink-800 px-4 py-3 text-xs leading-relaxed text-ink-300">
         <strong className="text-ink-200">M8.7 Safety preserved:</strong> Strategies are deterministic definitions only. Evaluation is store-only, detection is idempotent, scoring is append-only. No live trading path — paper simulation only, automation OFF by default, drawdown protection enforced server-side.
       </div>
     </AppShell>

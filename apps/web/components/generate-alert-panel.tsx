@@ -63,9 +63,9 @@ export function SetupGenerateRow({
           <Monospace>{setup.instrument.symbol}</Monospace>
           <Badge tone={setup.direction === 'long' ? 'success' : 'danger'}>{setup.direction}</Badge>
           <Badge tone={isGenerateEligibleState(setup.state) ? 'info' : 'neutral'}>{setup.state.replace('_', ' ')}</Badge>
-          <span className="text-xs text-ink-500">v{setup.versionNumber}</span>
+          <span className="text-xs text-ink-300">v{setup.versionNumber}</span>
         </div>
-        <p className="mt-0.5 text-xs text-ink-400">
+        <p className="mt-0.5 text-xs text-ink-300">
           detected {formatDateTime(setup.detectedAt)} · entry {formatPrice(setup.entryPrice)} · stop{' '}
           {formatPrice(setup.stopLossPrice)} · latest score{' '}
           {setup.qualityScore === null ? 'not scored yet' : setup.qualityScore}
@@ -94,7 +94,7 @@ export function SetupGenerateList({
 }) {
   if (setups.length === 0) {
     return (
-      <p className="px-5 py-10 text-center text-sm text-ink-400">
+      <p className="px-5 py-10 text-center text-sm text-ink-300">
         No setups found for your account. Setups are created by running detection on a published version — there is no
         background scanner, so nothing appears here on its own.
       </p>
