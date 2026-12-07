@@ -962,3 +962,29 @@ Known limitations (deliberate, documented for reviewers):
 
 Evidence: `apps/web/test/seo-metadata.test.ts`,
 `apps/web/test/error-boundaries.test.ts`, `scripts/qa/e2e-journey.mjs` (web smoke).
+
+## Web security headers — 2026-12-07 checkpoint (B3-4 Stage C)
+
+Web-only change in `apps/web/next.config.mjs` (`headers()` and
+`poweredByHeader: false`); no env var, secret, Vercel/Render setting,
+migration or business-logic change. Full description, policy text and the
+change procedure: [security.md — Web security headers](./security.md#web-security-headers-b3-4-stage-c--2026-12-07-checkpoint).
+
+- Every non-API response now carries an **enforcing** Content-Security-Policy
+  (object/base/form/frame/frame-ancestors/connect/worker/img/font/style
+  directives, same-origin only, `frame-ancestors 'none'`), a **report-only**
+  policy that adds `default-src 'self'; script-src 'self'`, and a deny-all
+  `Permissions-Policy`; the existing `nosniff` / `X-Frame-Options: DENY` /
+  `Referrer-Policy` are unchanged and `X-Powered-By` is gone.
+- `Strict-Transport-Security: max-age=63072000` (Vercel's own value) is sent
+  only on HTTPS requests; no `includeSubDomains`, no `preload`.
+- Why the script directives are report-only: Next.js needs a per-request nonce
+  for its inline RSC scripts and a nonce forces dynamic rendering of every
+  page (no static/ISR/CDN-cached HTML). Measured on the installed 15.5.29;
+  the decision is left to the owner.
+- Proxied `/api/*` responses are untouched (the API's helmet headers only);
+  the middleware (signed client-IP forwarding) is unchanged.
+
+Evidence: `apps/web/test/security-headers.test.ts`, `scripts/qa/e2e-journey.mjs`
+(web smoke: raw header counts on eight document types, both HSTS branches,
+a static file and the proxied API).
