@@ -102,7 +102,7 @@ export function DashboardWorkflowIntro() {
           <strong className="text-ink-200">How it works:</strong> Define a deterministic strategy with 3 timeframes (HTF bias, setup, entry) and rule groups. Evaluate at an explicit anchor (no wall clock), detect setups (idempotent per version/instrument/direction/anchor), score quality (M5 engine), transition lifecycle (M4 state machine), generate alerts (stub ledger — no real delivery yet). All steps are explicit and audited.
         </div>
         <div className="flex flex-wrap gap-2">
-          <Link href="/workbench" className="inline-flex items-center justify-center rounded-md bg-signal-600 px-4 py-2 text-sm font-medium text-white hover:bg-signal-500">
+          <Link href="/workbench" className="inline-flex items-center justify-center rounded-md bg-signal-600 px-4 py-2 text-sm font-medium text-ink-950 hover:bg-signal-500">
             Open Workbench →
           </Link>
           <Link href="/strategies" className="inline-flex items-center justify-center rounded-md border border-ink-600 bg-ink-800 px-4 py-2 text-sm font-medium text-ink-100 hover:bg-ink-700">

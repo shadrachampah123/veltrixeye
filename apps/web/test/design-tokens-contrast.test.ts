@@ -11,10 +11,11 @@
  *    ≥ 3:1 on those surfaces, below 4.5:1 — which is why the component scan in
  *    authenticated-contrast.test.ts rejects it as text;
  *  - the status colours (signal / amber / danger / info) are AA as text;
- *  - one tracked exception: white on `signal-600` (primary button, brand
- *    tiles) is 3.77:1 — fine for large text and UI, below AA for the 14px
- *    button label. Changing it is a brand decision (see docs/accessibility.md);
- *    the test pins the current floor so it cannot drift further;
+ *  - the brand green (`signal-600`, hover `signal-500`) carries a dark label:
+ *    `ink-950` is 5.29:1 at rest and 7.86:1 on hover. White on the green
+ *    (3.77:1) survives only on the `{BRAND.short}` monogram tiles, which are
+ *    logotypes (WCAG 1.4.3 exempts them) — see button-states-contrast.test.ts
+ *    for the per-state checks and docs/accessibility.md;
  *  - no class references a palette step that does not exist (the sweep removed
  *    72 dead `ink-500` classes that Tailwind silently dropped);
  *  - placeholders use the AA muted tier;
@@ -75,12 +76,17 @@ test('status and semantic text tokens are AA on the text surfaces', () => {
   }
 });
 
-test('tracked exception: white on signal-600 (primary buttons, brand tiles) is 3.77:1 — large-text/UI only, not AA for the button label', () => {
-  const r = contrastRatio(parseHex('#ffffff'), rgb('signal-600'));
-  assert.ok(r >= AA_LARGE_TEXT_AND_GRAPHICS, `white on signal-600 is ${r.toFixed(2)}:1`);
-  // Tripwire: once the brand green meets AA for normal text, remove the
-  // exception in authenticated-contrast.test.ts and update docs/accessibility.md.
-  assert.ok(r < AA_NORMAL_TEXT, `white on signal-600 is now ${r.toFixed(2)}:1 — remove the tracked exception`);
+test('the brand green carries a dark label: ink-950 on signal-600 (rest) and on signal-500 (hover) are both AA; white is reserved for the monogram tiles', () => {
+  const rest = contrastRatio(rgb('ink-950'), rgb('signal-600'));
+  const hover = contrastRatio(rgb('ink-950'), rgb('signal-500'));
+  assert.ok(rest >= AA_NORMAL_TEXT, `ink-950 on signal-600 is ${rest.toFixed(2)}:1`);
+  assert.ok(hover >= AA_NORMAL_TEXT, `ink-950 on signal-500 (hover) is ${hover.toFixed(2)}:1`);
+  // The numbers the fix reports, pinned: 5.29 / 7.86 (white was 3.77 / 2.54).
+  assert.ok(Math.abs(rest - 5.29) < 0.01 && Math.abs(hover - 7.86) < 0.01);
+  // Logotype exemption only: white on signal-600 stays at the graphics floor,
+  // and the component scan accepts it nowhere but on the {BRAND.short} tiles.
+  const white = contrastRatio(parseHex('#ffffff'), rgb('signal-600'));
+  assert.ok(white >= AA_LARGE_TEXT_AND_GRAPHICS && white < AA_NORMAL_TEXT, `white on signal-600 is ${white.toFixed(2)}:1`);
 });
 
 test('every ink / signal / danger / info step referenced in class names exists in the theme (no dead tokens such as ink-500)', () => {

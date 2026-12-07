@@ -6,9 +6,11 @@ Web-only change (`apps/web`). The sweep covers muted text on every
 authenticated route (`/dashboard`, `/strategies`, `/scanner`, `/setups`,
 `/backtests`, `/alerts`, `/markets`, `/trading`, `/workbench`, `/settings`),
 the authentication pages (`/login`, `/register`) and the shared components
-they render, plus the boundary of text fields (WCAG 1.4.11). It changes **no
-token value** — the ink palette is exactly as before — and nothing in the
-API, middleware, environment variables or Vercel/Render/Neon configuration.
+they render, the boundary of text fields (WCAG 1.4.11) and — after the first
+review — the primary-button label in every state. It changes **no token
+value** — the ink palette and the brand greens are exactly as before — and
+nothing in the API, middleware, environment variables or
+Vercel/Render/Neon configuration.
 
 The app is dark-only (`color-scheme: dark` in `apps/web/app/globals.css`);
 there is no light theme to audit.
@@ -34,6 +36,14 @@ public pins):
 - every base `text-*` class is ≥ 4.5:1 on the surface it actually renders on.
   The test resolves each class to its enclosing surfaces (page, `Card`,
   panel, tinted chip composited in sRGB) rather than trusting token names;
+- the brand green (`signal-600`, hover `signal-500`) carries the dark label
+  `text-ink-950` on every control — the shared primary button, CTA links, the
+  starred watchlist toggle and the skip links: 5.29 : 1 at rest, 7.86 : 1 on
+  hover, focus outline `signal-500` ≥ 7 : 1 against the card/page, disabled
+  unchanged (`disabled:opacity-50`, exempt as an inactive component — measured
+  2.1 : 1 dimmed). `button-states-contrast.test.ts` checks each variant in
+  each state from `buttonClass()`; the component scan rejects white on the
+  green anywhere except the `{BRAND.short}` monogram tiles;
 - `ink-400` may appear only on `aria-hidden="true"` glyphs; `ink-500` never;
 - placeholders use `placeholder:text-ink-300`;
 - text fields, selects and textareas carry `border-ink-400` — 3.35 : 1 against
@@ -57,6 +67,7 @@ public pins):
 | `text-ink-500` (undefined → no CSS, inherited colour) | not styled | `text-ink-300` — 5.87 : 1 on a `Card` |
 | Decorative `→` / `·` spans (`text-ink-500`, announced by screen readers) | not styled | `text-ink-400` + `aria-hidden="true"` — 3.35 : 1, hidden from assistive tech |
 | Text-field boundary (`border-ink-600` vs `Card`) | 1.49 : 1 | `border-ink-400` — 3.35 : 1 |
+| Primary button label (white on `signal-600`; hover `signal-500`) | 3.77 : 1 / **2.54 : 1** on hover | `text-ink-950` on the unchanged greens — **5.29 : 1** / **7.86 : 1** on hover |
 
 Counts on the audited tree (`bdafb1ee`): 328 `text-ink-400` / `text-ink-500`
 classes in 43 `.tsx` files. 317 became `text-ink-300`; 10 glyph spans became
@@ -64,31 +75,52 @@ classes in 43 `.tsx` files. 317 became `text-ink-300`; 10 glyph spans became
 (`group-hover:text-ink-400`, a hover-brightened arrow) was left as is. Three
 further decorative `text-ink-600` glyphs gained `aria-hidden="true"`. Ten
 field boundaries (3 shared primitives + 7 raw fields/selects) moved to
-`border-ink-400`.
+`border-ink-400`. Seven green-and-white controls (the shared primary variant,
+3 CTA links, the starred toggle, 2 skip links) moved from `text-white` to
+`text-ink-950`; the 12 `{BRAND.short}` monogram tiles were left white.
+
+### Resolved after the first review: the primary button label
+
+White on `signal-600` was **3.77 : 1**, and **2.54 : 1** on hover
+(`signal-500`), for a 14 px `font-medium` label — below AA for normal text.
+The owner chose the dark-label option, which keeps the brand greens exactly
+as they were: `text-ink-950` (#07090d) is **5.29 : 1** on `signal-600` and
+**7.86 : 1** on `signal-500` (hover now *improves* contrast). The same
+pairing was applied to every control that borrows the brand green — the
+three CTA links styled as primary buttons, the starred watchlist toggle and
+the two "Skip to content" links (visible on focus) — and is pinned per state
+in `apps/web/test/button-states-contrast.test.ts`:
+
+| State | Pairing | Ratio | Requirement |
+| --- | --- | --- | --- |
+| rest | `ink-950` on `signal-600` | 5.29 : 1 | ≥ 4.5 (normal text) |
+| hover | `ink-950` on `signal-500` | 7.86 : 1 | ≥ 4.5 |
+| focus-visible | `signal-500` outline, offset 2, against `Card` / page | 7.15 / 7.86 : 1 | ≥ 3 (1.4.11 indicator) |
+| disabled | label and background both at `opacity-50` | ≈ 2.1 : 1 | none — inactive components are exempt from 1.4.3; appearance deliberately unchanged |
+
+**Brand tiles and the sidebar logo (assessed separately, decorative
+branding).** The twelve `{BRAND.short}` monogram tiles (auth pages, 404,
+error screen, account recovery, sidebar, mobile header/menu, public header,
+footer, legal header, dashboard) keep white on `signal-600` at 3.77 : 1.
+They are logotypes — WCAG 1.4.3 exempts text that is part of a logo or brand
+name — and they are bold marks, not body copy; the component scan holds them
+to the 3 : 1 graphics floor and rejects white on the green everywhere else.
+The landing page's numbered step badges are `aria-hidden` (the ordered list
+carries the number) and therefore decorative.
 
 ### Known exceptions and limitations
 
-1. **Primary button label** — white on `signal-600` (#059669) is **3.77 : 1**,
-   and **2.54 : 1** on hover (`signal-500`), for a 14 px `font-medium` label.
-   That meets the 3 : 1 large-text / UI floor but not AA for normal text. The
-   same pairing is used for the brand tiles on the auth pages and the sidebar
-   logo. Fixing it is a brand decision, so it was measured and pinned (the
-   test asserts ≥ 3 : 1 today and trips when the pairing becomes AA, so the
-   exception can be removed): either (a) add `signal-700` (#047857) /
-   `signal-800` (#065f46) tokens for the button background and its hover
-   (5.3 : 1 / 7.3 : 1 with white), or (b) keep the green and use dark text
-   (`text-ink-950` on `signal-500` is 7.85 : 1).
-2. **Secondary button and neutral badge boundaries** — `bg-ink-700` fill and
+1. **Secondary button and neutral badge boundaries** — `bg-ink-700` fill and
    `border-ink-600` line are 1.18 : 1 / 1.49 : 1 against the `Card`. Their
    label identifies the control (`text-ink-100`, 12 : 1), so they were left
    as-is. A strict 1.4.11 reading would apply the same `border-ink-400` lift.
-3. **Decorative borders** — `Card` (`ink-700`), dividers and table-row lines
+2. **Decorative borders** — `Card` (`ink-700`), dividers and table-row lines
    are decoration, not component boundaries; no requirement applies.
-4. **No browser-level verification** — the ratios are computed from the token
+3. **No browser-level verification** — the ratios are computed from the token
    values and the resolved class context; the sandbox has no Chromium, so
    computed-style checks in a real browser were not performed. The existing
    E2E journey is HTTP-level and does not render pages.
-5. **Scanner limitation** — a component whose background lives in its own
+4. **Scanner limitation** — a component whose background lives in its own
    file is known to the test only if listed in its `componentBackgrounds` map
    (`Card`, `AppShell`); others are treated as transparent, i.e. their
    children are judged against the nearest known ancestor surface.

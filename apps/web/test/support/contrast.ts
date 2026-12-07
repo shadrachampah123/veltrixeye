@@ -128,6 +128,8 @@ export interface TextOccurrence {
   backgroundNote: string;
   /** Innermost surface step (`ink-800`, `signal-600`, …) or `ink-950` for the page. */
   innermostBackground: string;
+  /** The element's first child is `{BRAND.short}` — the brand monogram tile (a logotype). */
+  brandMark: boolean;
   background: Rgb;
   foreground: Rgb;
   ratio: number;
@@ -259,11 +261,13 @@ export function scanTextOccurrences(
     }
     // The element's own background: the branch the text class lives in when it
     // is one alternative of a conditional (`${on ? 'bg-x text-y' : '…'}`), else
-    // every unconditional background of the element (worst case).
+    // every unconditional background of the element (worst case). A class
+    // outside any tag (a class-string constant such as BUTTON_VARIANTS) is
+    // resolved against the background of its own literal, else the page.
     const attrs = self?.attrs ?? '';
-    const branch = self ? branchAt(attrs, m.index - (self.start + 1 + self.name.length)) : null;
-    let own = backgroundLayers(branch?.text ?? attrs, palette);
-    if (own.length === 0 && branch) own = backgroundLayers(attrs, palette);
+    const branch = self ? branchAt(attrs, m.index - (self.start + 1 + self.name.length)) : branchAt(source, m.index);
+    let own = backgroundLayers(branch?.text ?? (self ? attrs : ''), palette);
+    if (own.length === 0 && branch && self) own = backgroundLayers(attrs, palette);
     const surface = (layers: BackgroundLayer[]) => {
       let background = page;
       let innermost = 'ink-950';
@@ -299,6 +303,7 @@ export function scanTextOccurrences(
       srOnly: /(?<![\w-])sr-only(?![\w-])/.test(attrs),
       backgroundNote: note.join(' > ') || 'page:ink-950',
       innermostBackground: worst.innermost,
+      brandMark: self !== null && /^\s*\{BRAND\.short\}/.test(source.slice(self.end)),
       background: worst.background,
       foreground,
       ratio: hex ? contrastRatio(foreground, worst.background) : Number.NaN,

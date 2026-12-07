@@ -138,7 +138,7 @@ function DashboardContent() {
                   <StrategyCardGrid strategies={strategies ?? []} />
                   {(strategySummaries?.length ?? 0) === 0 && (
                     <div className="mt-4 text-center">
-                      <Link href="/strategies/new" className="inline-flex items-center justify-center rounded-md bg-signal-600 px-4 py-2 text-sm font-medium text-white hover:bg-signal-500">
+                      <Link href="/strategies/new" className="inline-flex items-center justify-center rounded-md bg-signal-600 px-4 py-2 text-sm font-medium text-ink-950 hover:bg-signal-500">
                         Create first strategy
                       </Link>
                     </div>

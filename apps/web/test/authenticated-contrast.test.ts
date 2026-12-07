@@ -18,8 +18,11 @@
  *     not text content and are exempt from a ratio — WCAG 1.4.11 only covers
  *     graphics required to understand the UI. They may use the `ink-400`
  *     graphics tier; the Settings/public pins enforce the same convention.
- *  4. one tracked exception (white on signal-600) is pinned at ≥ 3:1 — see
- *     design-tokens-contrast.test.ts and docs/accessibility.md.
+ *  4. the brand monogram tiles (`{BRAND.short}`, white on `signal-600`,
+ *     3.77:1) are logotypes — WCAG 1.4.3 exempts logotypes — and are kept
+ *     ≥ 3:1 as graphics. White is NOT accepted on the brand green anywhere
+ *     else: the primary button, CTA links, the starred toggle and the
+ *     skip links use a dark label (see button-states-contrast.test.ts).
  *
  * Before Stage D the authenticated pages used `text-ink-400` (3.16–3.68:1) and
  * the undefined `text-ink-500` for 328 captions, labels, hints and metadata;
@@ -43,17 +46,18 @@ const palette = { ...readTailwindDefaults(), ...readThemeTokens() };
 /** Components whose background lives in their own file. */
 const componentBackgrounds: Record<string, string> = { Card: 'bg-ink-800', AppShell: 'bg-ink-950' };
 
-interface TrackedException {
+interface LogotypeExemption {
   reason: string;
   floor: number;
   matches: (o: TextOccurrence) => boolean;
 }
 
-const TRACKED_EXCEPTIONS: TrackedException[] = [
+/** WCAG 1.4.3 exempts logotypes; the monogram tiles still have to clear the graphics floor. */
+const LOGOTYPE_EXEMPTIONS: LogotypeExemption[] = [
   {
-    reason: 'white label on signal-600 (primary buttons, brand tiles): 3.77:1 — brand decision tracked in docs/accessibility.md',
+    reason: 'brand monogram tile ({BRAND.short}, white on signal-600): logotype — exempt from 4.5:1, kept >= 3:1',
     floor: AA_LARGE_TEXT_AND_GRAPHICS,
-    matches: (o) => o.token === 'white' && o.innermostBackground === 'signal-600',
+    matches: (o) => o.token === 'white' && o.innermostBackground === 'signal-600' && o.brandMark,
   },
 ];
 
@@ -71,19 +75,29 @@ const describe = (o: TextOccurrence): string => `${o.file}:${o.line} ${o.cls} on
 test('every visible text class is AA (>= 4.5:1) on the surface it renders on', (t) => {
   const failures: string[] = [];
   let checked = 0;
-  let exceptions = 0;
+  let logotypes = 0;
   for (const o of occurrences) {
     if (o.ariaHidden || !Number.isFinite(o.ratio)) continue; // decorative glyph — rule 3; unknown steps fail above
-    const exception = TRACKED_EXCEPTIONS.find((e) => e.matches(o));
-    if (exception) exceptions++;
-    const floor = exception ? exception.floor : AA_NORMAL_TEXT;
+    const exemption = LOGOTYPE_EXEMPTIONS.find((e) => e.matches(o));
+    if (exemption) logotypes++;
+    const floor = exemption ? exemption.floor : AA_NORMAL_TEXT;
     checked++;
     if (o.ratio < floor) failures.push(describe(o));
   }
   assert.deepEqual(failures, []);
   // Sanity: the scanner must actually see the app, not match nothing.
   assert.ok(checked > 800, `text classes checked: ${checked}`);
-  t.diagnostic(`${checked} visible text classes checked, ${exceptions} tracked exception(s), ${occurrences.length - checked} decorative aria-hidden glyphs`);
+  t.diagnostic(`${checked} visible text classes checked, ${logotypes} logotype tiles at the graphics floor, ${occurrences.length - checked} decorative aria-hidden glyphs`);
+});
+
+test('white appears on the brand green only on the monogram tiles — every control on signal-600 carries the dark label', () => {
+  const whiteOnGreen = occurrences.filter((o) => o.token === 'white' && o.innermostBackground === 'signal-600' && !o.ariaHidden);
+  assert.ok(whiteOnGreen.length >= 10, 'monogram tiles are present');
+  for (const o of whiteOnGreen) assert.ok(o.brandMark, describe(o));
+  // The primary button, CTA links, starred toggle and skip links: ink-950 on signal-600 (5.29:1).
+  const darkOnGreen = occurrences.filter((o) => o.token === 'ink-950' && o.innermostBackground === 'signal-600');
+  assert.ok(darkOnGreen.length >= 4, `dark labels on the brand green: ${darkOnGreen.length}`);
+  for (const o of darkOnGreen) assert.ok(o.ratio >= AA_NORMAL_TEXT, describe(o));
 });
 
 test('authenticated and authentication pages use the muted tier ink-300 for text; sub-AA ink tiers appear only on aria-hidden glyphs', () => {

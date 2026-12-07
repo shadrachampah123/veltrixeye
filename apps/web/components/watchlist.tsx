@@ -134,7 +134,7 @@ export function MarketSelector({ instruments }: { instruments: MarketInstrument[
                 <div className="flex items-center gap-1">
                   <button
                     onClick={() => toggle(inst.assetClass, inst.symbol)}
-                    className={`rounded px-1.5 py-1 text-xs transition-colors ${starred ? 'bg-signal-600 text-white' : 'bg-ink-700 text-ink-300 hover:bg-ink-600'}`}
+                    className={`rounded px-1.5 py-1 text-xs transition-colors ${starred ? 'bg-signal-600 text-ink-950' : 'bg-ink-700 text-ink-300 hover:bg-ink-600'}`}
                     title={starred ? 'Remove from watchlist' : 'Add to watchlist'}
                   >
                     {starred ? '★' : '☆'}
