@@ -911,3 +911,47 @@ It changes what a browser does while the free API instance is asleep or waking
   a same-site absolute path (otherwise `/dashboard`).
 
 Evidence: `apps/web/test/api-resilience.test.ts`.
+
+## Error boundaries & public-site SEO — 2026-12-07 checkpoint (B3-4 Stage B)
+
+Web-only change; no env var, secret, Render/Neon/Vercel setting, migration or
+business-logic change. It changes what a visitor sees when something breaks and
+what crawlers and link previews read:
+
+- `app/not-found.tsx` (server component, public header/footer): "Page not found"
+  with links to `/`, `/dashboard` and `/help`. Any unknown URL — including an
+  unknown `/help/<slug>` via `notFound()` — returns HTTP 404 with this page.
+- `app/error.tsx` and `app/global-error.tsx` render one shared
+  `components/error-screen.tsx`: brand mark, `role="alert"` message, an optional
+  `Reference: <digest>` line (Next's opaque digest — never the message or stack),
+  **Try again** (`reset()`), **Reload page**, dashboard/home links and the
+  support mailbox. The screen imports only the UI primitives and brand
+  constants, so it cannot itself depend on the API client or auth state. The
+  global boundary re-imports `globals.css` and renders its own `<html>/<body>`.
+- `app/robots.ts` and `app/sitemap.ts` are thin wrappers over `lib/seo.ts`
+  (statically renderable — no request state). `robots.txt` allows `/`, disallows
+  `/api/`, the ten authenticated sections and the five auth pages, and names
+  `https://www.veltrixeye.com/sitemap.xml`. `sitemap.xml` lists exactly the public
+  routes — `/`, `/pricing`, `/help`, `/support`, every published guide and the
+  four legal pages — as `https://www.veltrixeye.com/...` URLs; the private/auth
+  list is pinned to the pages that render `RequireAuth`, so a new private page
+  cannot be advertised by accident.
+- Metadata: `metadataBase` = `BRAND.siteUrl` (`https://www.veltrixeye.com`,
+  `lib/brand.ts`); the landing page's canonical (`/`) and Open Graph / Twitter
+  defaults live in `app/layout.tsx` because `app/page.tsx` is a client
+  component; every public section/page declares its own canonical path.
+
+Known limitations (deliberate, documented for reviewers):
+
+- Client routes without their own metadata (auth pages, authenticated sections,
+  the 404) inherit the root canonical `/`. Authenticated routes are
+  `Disallow`ed and client-gated; 404 responses carry Next's built-in
+  `noindex`; the practical effect is limited to the auth pages consolidating to
+  the home page.
+- The error boundaries are verified by typecheck, production build, source-pin
+  tests and the shared screen's dependency audit; the repo has no browser
+  runner, so triggering `error.tsx`/`global-error.tsx` in a real browser was not
+  exercised. The 404 is exercised over HTTP by the E2E journey.
+
+Evidence: `apps/web/test/seo-metadata.test.ts`,
+`apps/web/test/error-boundaries.test.ts`, `scripts/qa/e2e-journey.mjs` (web smoke).

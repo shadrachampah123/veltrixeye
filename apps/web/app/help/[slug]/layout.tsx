@@ -16,7 +16,11 @@ export async function generateMetadata({ params }: { params: Promise<{ slug: str
   const { slug } = await params;
   const article = articleBySlug(slug);
   if (!article) return { title: 'Guide not found' };
-  return { title: article.title, description: `${article.summary} (${sectionById(article.section).title}).` };
+  return {
+    title: article.title,
+    description: `${article.summary} (${sectionById(article.section).title}).`,
+    alternates: { canonical: `/help/${slug}` },
+  };
 }
 
 export default async function HelpArticleLayout({ children, params }: { children: React.ReactNode; params: Promise<{ slug: string }> }) {

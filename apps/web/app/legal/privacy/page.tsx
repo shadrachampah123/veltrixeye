@@ -11,6 +11,7 @@ import { PRIVACY_COPY } from '@/lib/legal-copy';
 
 export const metadata: Metadata = {
   title: 'Privacy Notice',
+  alternates: { canonical: '/legal/privacy' },
   description: 'Draft privacy notice for VeltrixEye.',
 };
 

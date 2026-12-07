@@ -11,6 +11,7 @@ import { COOKIES_COPY } from '@/lib/legal-copy';
 
 export const metadata: Metadata = {
   title: 'Cookies & Local Storage',
+  alternates: { canonical: '/legal/cookies' },
   description: 'Cookie and browser-storage disclosure for VeltrixEye.',
 };
 

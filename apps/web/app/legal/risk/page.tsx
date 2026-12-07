@@ -10,6 +10,7 @@ import { RISK_COPY } from '@/lib/legal-copy';
 
 export const metadata: Metadata = {
   title: 'Risk Disclosure',
+  alternates: { canonical: '/legal/risk' },
   description: 'Draft risk disclosure for VeltrixEye: trading involves substantial risk of loss.',
 };
 

@@ -6,6 +6,7 @@ import { BRAND } from '@/lib/brand';
 /** B3-2 — /support chrome and metadata. The route file is a client page (route boundary test). */
 export const metadata: Metadata = {
   title: 'Support',
+  alternates: { canonical: '/support' },
   description: `How to contact ${BRAND.name} support by e-mail and what to include for account, billing and technical issues.`,
 };
 
