@@ -10,6 +10,7 @@ import { TERMS_COPY } from '@/lib/legal-copy';
 
 export const metadata: Metadata = {
   title: 'Terms of Use',
+  alternates: { canonical: '/legal/terms' },
   description: 'Draft terms of use for VeltrixEye.',
 };
 

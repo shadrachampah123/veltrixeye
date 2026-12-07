@@ -865,6 +865,71 @@ async function webSmoke(ctx) {
     }
     const missing = await page('/this-page-does-not-exist');
     check('web: unknown page → 404 HTML', missing.status === 404 && /<html/i.test(missing.html), `HTTP ${missing.status}`);
+    // Stage B — error boundaries & SEO. The 404 is the branded, server-rendered screen with recovery links …
+    check(
+      'web: unknown page → branded 404 ("Page not found", brand, links to / /dashboard /help)',
+      missing.status === 404 && /Page not found/.test(missing.html) && /VeltrixEye/.test(missing.html) && /href="\/"/.test(missing.html) && /href="\/dashboard"/.test(missing.html) && /href="\/help"/.test(missing.html),
+      `HTTP ${missing.status}`,
+    );
+    const unknownGuide = await page('/help/this-guide-does-not-exist');
+    check('web: unknown help slug → 404 via notFound() in the guide layout', unknownGuide.status === 404 && /Page not found/.test(unknownGuide.html), `HTTP ${unknownGuide.status}`);
+    // … canonical + Open Graph/Twitter metadata on public pages, all on the production origin …
+    const htmlOf = async (p) => (await page(p)).html;
+    const homeHtml = await htmlOf('/');
+    const pricingHtml = await htmlOf('/pricing');
+    const guideHtml = await htmlOf('/help/create-an-account');
+    const termsHtml = await htmlOf('/legal/terms');
+    // A <link rel="canonical"> whose href is exactly `href` (attribute order agnostic).
+    const canonicalTags = (html) => [...html.matchAll(/<link\b[^>]*>/g)].map((m) => m[0]).filter((tag) => /rel="canonical"/.test(tag));
+    const canonicalIs = (html, href) => canonicalTags(html).length === 1 && canonicalTags(html)[0].includes(`href="${href}"`);
+    const canonicalOf = (html) => (canonicalTags(html)[0] ?? 'none').replace(/^.*href="/, '').replace(/".*$/, '');
+    // The home canonical is emitted by `new URL('/', metadataBase)` → "https://www.veltrixeye.com" (no trailing slash);
+    // the sitemap writes the equivalent "https://www.veltrixeye.com/". Accept either for the home page only.
+    const homeCanonicalOk = canonicalIs(homeHtml, 'https://www.veltrixeye.com') || canonicalIs(homeHtml, 'https://www.veltrixeye.com/');
+    check(
+      'web: canonical URLs name https://www.veltrixeye.com (/, /pricing, a guide, a legal page)',
+      homeCanonicalOk && canonicalIs(pricingHtml, 'https://www.veltrixeye.com/pricing') && canonicalIs(guideHtml, 'https://www.veltrixeye.com/help/create-an-account') && canonicalIs(termsHtml, 'https://www.veltrixeye.com/legal/terms'),
+      `home=${canonicalOf(homeHtml)} pricing=${canonicalOf(pricingHtml)} guide=${canonicalOf(guideHtml)} terms=${canonicalOf(termsHtml)}`,
+    );
+    // The home canonical lives in a route-group layout, so it is NOT inherited by the auth pages,
+    // the authenticated sections or the 404 — none of them may carry a canonical tag. (An unknown
+    // guide is a 404 raised inside the help section and keeps that section's canonical, never the
+    // home page's — see docs/deployment.md, known limitations.)
+    const canonicalCount = (html) => canonicalTags(html).length;
+    const dashboardHtml = await htmlOf('/dashboard');
+    check(
+      'web: auth pages, authenticated pages and the 404 carry NO canonical (the home canonical is not inherited)',
+      canonicalCount(login.html) === 0 && canonicalCount(register.html) === 0 && canonicalCount(dashboardHtml) === 0 && canonicalCount(missing.html) === 0 && canonicalOf(unknownGuide.html) !== 'https://www.veltrixeye.com' && canonicalOf(unknownGuide.html) !== 'https://www.veltrixeye.com/',
+      `login=${canonicalCount(login.html)} register=${canonicalCount(register.html)} dashboard=${canonicalCount(dashboardHtml)} 404=${canonicalCount(missing.html)} unknown-guide=${canonicalOf(unknownGuide.html)}`,
+    );
+    check(
+      'web: Open Graph + Twitter share tags on /pricing (og:site_name, og:title, og:description, twitter:card)',
+      /property="og:site_name" content="VeltrixEye"/.test(pricingHtml) && /property="og:title" content="Plans (&amp;|&) pricing/.test(pricingHtml) && /property="og:description" content="[^"]+"/.test(pricingHtml) && /name="twitter:card" content="summary"/.test(pricingHtml),
+      ['og:site_name', 'og:title', 'og:description', 'twitter:card'].filter((t) => !pricingHtml.includes(t)).join(',') || 'all present',
+    );
+    check('web: <html lang="en"> and a meta description are present on public pages', /<html lang="en"/.test(pricingHtml) && /name="description" content="[^"]+"/.test(pricingHtml) && /<html lang="en"/.test(homeHtml), '');
+    // … robots.txt and sitemap.xml are generated from the same lists as the pages, public routes only.
+    const robotsRes = await fetch(`${WEB}/robots.txt`);
+    const robotsText = await robotsRes.text();
+    const disallowLines = robotsText.split(/\r?\n/).filter((l) => /^Disallow:\s*\S/.test(l)).map((l) => l.replace(/^Disallow:\s*/, ''));
+    check(
+      'web: /robots.txt → 200 text; allows /, disallows /api/ + authenticated + auth routes, names the production sitemap',
+      robotsRes.status === 200 && /text\/plain/.test(robotsRes.headers.get('content-type') ?? '') && /Allow: \/\n/.test(robotsText + '\n') && !disallowLines.includes('/') && ['/api/', '/dashboard', '/settings', '/strategies', '/login', '/register'].every((p) => disallowLines.includes(p)) && robotsText.includes('Sitemap: https://www.veltrixeye.com/sitemap.xml'),
+      `HTTP ${robotsRes.status} · disallow=${disallowLines.length} lines`,
+    );
+    const sitemapRes = await fetch(`${WEB}/sitemap.xml`);
+    const sitemapXml = await sitemapRes.text();
+    const locs = [...sitemapXml.matchAll(/<loc>([^<]+)<\/loc>/g)].map((m) => m[1]);
+    check(
+      'web: /sitemap.xml → 200 XML; every loc is on https://www.veltrixeye.com/; home, pricing, help, legal present',
+      sitemapRes.status === 200 && /xml/.test(sitemapRes.headers.get('content-type') ?? '') && locs.length > 20 && locs.every((l) => l.startsWith('https://www.veltrixeye.com/')) && ['https://www.veltrixeye.com/', 'https://www.veltrixeye.com/pricing', 'https://www.veltrixeye.com/help', 'https://www.veltrixeye.com/help/create-an-account', 'https://www.veltrixeye.com/legal/terms'].every((l) => locs.includes(l)) && new Set(locs).size === locs.length,
+      `HTTP ${sitemapRes.status} · ${locs.length} URLs`,
+    );
+    check(
+      'web: sitemap.xml advertises no authenticated, auth-flow or API route',
+      locs.length > 0 && !locs.some((l) => /^https:\/\/www\.veltrixeye\.com\/(api|dashboard|settings|strategies|scanner|setups|backtests|alerts|markets|trading|workbench|login|register|forgot-password|reset-password|verify-email)(\/|$)/.test(l)),
+      '',
+    );
 
     const proxiedHealth = await fetch(`${WEB}/api/health`);
     const proxiedHealthJson = await proxiedHealth.json().catch(() => null);

@@ -13,6 +13,13 @@ export const BRAND = {
   description: 'Define your own deterministic trading strategies, scan markets, and receive explained, scored alerts — with execution-safety controls and drawdown protection.',
   version: 'M8.7',
   domain: 'veltrixeye',
+  /**
+   * Production origin — the one canonical host every public URL, `robots.txt`
+   * and `sitemap.xml` entry is built from (lib/seo.ts, root `metadataBase`).
+   * No trailing slash. Preview deployments emit the same origin on purpose:
+   * canonical/sitemap URLs always name the production site.
+   */
+  siteUrl: 'https://www.veltrixeye.com',
   supportEmail: 'support@veltrixeye.com',
   links: {
     docs: '/help',

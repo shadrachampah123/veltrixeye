@@ -84,7 +84,7 @@ const render = (element: React.ReactElement) => renderToStaticMarkup(element);
 /* 1. Routes and metadata                                              */
 /* ------------------------------------------------------------------ */
 
-const ROUTES = ['page', 'pricing/page', 'support/page', 'help/page', 'help/[slug]/page'] as const;
+const ROUTES = ['(home)/page', 'pricing/page', 'support/page', 'help/page', 'help/[slug]/page'] as const;
 const LAYOUTS = ['pricing/layout', 'support/layout', 'help/layout', 'help/[slug]/layout'] as const;
 const PUBLIC_FILES = [
   ...ROUTES.map((route) => `../app/${route}.tsx`),
@@ -112,7 +112,13 @@ test('every public route file is a client route (framework cache boundary) and d
     assert.doesNotMatch(source, /export\s+const\s+(revalidate|dynamic)\s*=/, `${route} does not opt into ISR/force-static`);
     assert.ok(!/\bapi\./.test(code(`../app/${route}.tsx`)), `${route} calls no API`);
   }
-  assert.match(src('../app/page.tsx'), /<PublicPage>\s*<LandingView \/>\s*<\/PublicPage>/, 'the landing composes the shared chrome around the landing view');
+  assert.match(src('../app/(home)/page.tsx'), /<PublicPage>\s*<LandingView \/>\s*<\/PublicPage>/, 'the landing composes the shared chrome around the landing view');
+  // B3-4 Stage B: the landing's canonical lives in the route-group layout (a client page cannot export
+  // metadata). It must stay a server pass-through — the page renders the chrome itself.
+  const homeLayout = src('../app/(home)/layout.tsx');
+  assert.ok(homeLayout.includes('<>{children}</>'), 'the (home) layout is a pass-through — the page renders PublicPage');
+  assert.doesNotMatch(homeLayout, /^['"]use client['"]/m, 'the (home) layout stays a server component');
+  assert.ok(!homeLayout.includes('<PublicPage>'), 'the (home) layout renders no second header/footer');
   assert.match(src('../app/pricing/page.tsx'), /<PricingView \/>/);
   assert.match(src('../app/support/page.tsx'), /<SupportView \/>/);
   assert.match(src('../app/help/page.tsx'), /<HelpHubView \/>/);
