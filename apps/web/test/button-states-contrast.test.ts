@@ -55,10 +55,12 @@ function splitStates(cls: string): States {
   return states;
 }
 
-/** Opaque `bg-<token>` of a class list (tinted backgrounds carry `/NN`). */
-function backgroundOf(classes: string[]): string | null {
-  const m = classes.map((c) => /^bg-([a-z]+-\d+)$/.exec(c)).filter(Boolean).pop();
-  return m ? m[1] : null;
+/** Background of a class list: `bg-<token>` with its alpha (tinted `/NN`), composited over the card. */
+function backgroundOf(classes: string[], over: Rgb): { name: string; rgb: Rgb } | null {
+  const m = classes.map((c) => /^bg-([a-z]+-\d+)(?:\/(\d+))?$/.exec(c)).filter(Boolean).pop();
+  if (!m) return null;
+  const base = rgb(m[1]);
+  return { name: m[2] ? `${m[1]}/${m[2]}` : m[1], rgb: m[2] ? composite(base, Number(m[2]) / 100, over) : base };
 }
 
 function textOf(classes: string[]): string | null {
@@ -74,16 +76,16 @@ test('every button variant keeps its label at AA in the rest and hover states', 
     const states = splitStates(cls);
     const label = textOf(states.base);
     assert.ok(label, `${variant}: base label colour`);
-    // Rest: a tinted or absent background means the label sits on the card.
-    const restBg = backgroundOf(states.base);
-    const restSurface = restBg ? rgb(restBg) : CARD;
-    const rest = contrastRatio(rgb(label), restSurface);
-    assert.ok(rest >= AA_NORMAL_TEXT, `${variant}: label ${label} on ${restBg ?? 'card'} is ${rest.toFixed(2)}:1`);
+    // Rest: an absent background means the label sits on the card; a tinted one
+    // is composited over the card, as the browser renders it.
+    const restBg = backgroundOf(states.base, CARD);
+    const rest = contrastRatio(rgb(label), restBg ? restBg.rgb : CARD);
+    assert.ok(rest >= AA_NORMAL_TEXT, `${variant}: label ${label} on ${restBg?.name ?? 'card'} is ${rest.toFixed(2)}:1`);
     // Hover: hover classes override the base classes.
     const hoverLabel = textOf(states.hover) ?? label;
-    const hoverBg = backgroundOf(states.hover) ?? restBg;
-    const hover = contrastRatio(rgb(hoverLabel), hoverBg ? rgb(hoverBg) : CARD);
-    assert.ok(hover >= AA_NORMAL_TEXT, `${variant}: hover label ${hoverLabel} on ${hoverBg ?? 'card'} is ${hover.toFixed(2)}:1`);
+    const hoverBg = backgroundOf(states.hover, CARD) ?? restBg;
+    const hover = contrastRatio(rgb(hoverLabel), hoverBg ? hoverBg.rgb : CARD);
+    assert.ok(hover >= AA_NORMAL_TEXT, `${variant}: hover label ${hoverLabel} on ${hoverBg?.name ?? 'card'} is ${hover.toFixed(2)}:1`);
     t.diagnostic(`${variant}: rest ${rest.toFixed(2)}:1, hover ${hover.toFixed(2)}:1`);
   }
 });
@@ -119,9 +121,9 @@ test('disabled buttons are styled and functionally inactive; the dimmed label is
     assert.ok(states.disabled.includes('opacity-50'), `${variant}: disabled dims the control (intended appearance preserved)`);
     assert.ok(states.disabled.includes('pointer-events-none'), `${variant}: disabled is functionally inactive`);
     const label = rgb(textOf(states.base) ?? 'ink-100');
-    const bg = backgroundOf(states.base);
+    const bg = backgroundOf(states.base, CARD);
     for (const [surfaceName, surface] of [['card', CARD], ['page', PAGE]] as const) {
-      const dimmedBg = bg ? composite(rgb(bg), 0.5, surface) : surface;
+      const dimmedBg = bg ? composite(bg.rgb, 0.5, surface) : surface;
       const dimmedLabel = composite(label, 0.5, surface);
       t.diagnostic(`${variant} disabled on ${surfaceName}: ${contrastRatio(dimmedLabel, dimmedBg).toFixed(2)}:1 — inactive component, WCAG 1.4.3 exemption applies`);
     }

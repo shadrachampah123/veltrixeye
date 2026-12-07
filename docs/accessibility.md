@@ -98,6 +98,17 @@ in `apps/web/test/button-states-contrast.test.ts`:
 | focus-visible | `signal-500` outline, offset 2, against `Card` / page | 7.15 / 7.86 : 1 | ≥ 3 (1.4.11 indicator) |
 | disabled | label and background both at `opacity-50` | ≈ 2.1 : 1 | none — inactive components are exempt from 1.4.3; appearance deliberately unchanged |
 
+The per-state test also modelled the variants' tinted fills properly for the
+first time and found one more hover failure in the same shared file: the
+`danger` variant lightened its fill on hover (`bg-danger-450/15` → `/25`),
+which drops the red label from 4.79 : 1 to **4.06 : 1** (any fill above ≈18 %
+fails, and 18 % leaves a 4.57 : 1 margin too thin to rely on). Hover now
+intensifies the **border** instead (`border-danger-450/40` → `/80`) and the
+fill — and therefore the label's 4.79 : 1 — is unchanged in both states. The
+six destructive controls that use the variant keep a visible hover
+affordance; the `secondary` (12.15 / 9.61) and `ghost` (5.87 / 13.47)
+variants already passed.
+
 **Brand tiles and the sidebar logo (assessed separately, decorative
 branding).** The twelve `{BRAND.short}` monogram tiles (auth pages, 404,
 error screen, account recovery, sidebar, mobile header/menu, public header,

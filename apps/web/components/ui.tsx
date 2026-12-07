@@ -14,7 +14,7 @@ const BUTTON_VARIANTS: Record<ButtonVariant, string> = {
   primary: 'bg-signal-600 text-ink-950 hover:bg-signal-500',
   secondary: 'bg-ink-700 text-ink-100 hover:bg-ink-600 border border-ink-600',
   ghost: 'text-ink-300 hover:text-ink-100 hover:bg-ink-750',
-  danger: 'bg-danger-450/15 text-danger-450 border border-danger-450/40 hover:bg-danger-450/25',
+  danger: 'bg-danger-450/15 text-danger-450 border border-danger-450/40 hover:border-danger-450/80',
 };
 
 /** The shared button styling, so a link and a button can look identical. */
