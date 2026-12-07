@@ -141,12 +141,14 @@ test('app/robots.ts and app/sitemap.ts are thin wrappers over lib/seo with no AP
 
 // ------------------------------------------------------------ metadata
 
-test('root layout: metadataBase, homepage canonical and share-card defaults on the production origin', () => {
+test('root layout: metadataBase and share-card defaults on the production origin — and NO canonical', () => {
   const root = src('app/layout.tsx');
   assert.ok(root.includes('metadataBase: new URL(BRAND.siteUrl)'), 'relative canonicals resolve against BRAND.siteUrl');
-  assert.ok(root.includes("alternates: { canonical: '/' }"), 'the landing page (a client route) gets its canonical from the root');
   assert.ok(root.includes('openGraph: { type: \'website\', siteName: BRAND.name }'), 'Open Graph defaults');
   assert.ok(root.includes("twitter: { card: 'summary' }"), 'Twitter card');
+  // Root metadata is inherited by every route without its own (auth pages, authenticated sections,
+  // the 404): a root canonical would make all of them canonical to the home page.
+  assert.ok(!/\balternates\b|\bcanonical\b/.test(code(root)), 'the root layout declares no alternates/canonical');
   assert.ok(!/\brobots:/.test(code(root)), 'no explicit root robots (index,follow is the default; an explicit value would conflict with deeper noindex)');
   // Existing pins keep holding.
   assert.ok(root.includes('default: `${BRAND.name} — ${BRAND.tagline}`'));
@@ -155,34 +157,76 @@ test('root layout: metadataBase, homepage canonical and share-card defaults on t
   assert.ok(!/http:\/\/(?!www\.veltrixeye\.com)/.test(code(root)), 'no non-production absolute URL in the root metadata');
 });
 
-test('every public section/page declares its own canonical path', () => {
-  const expectations: Record<string, string> = {
-    'app/pricing/layout.tsx': "alternates: { canonical: '/pricing' }",
-    'app/help/layout.tsx': "alternates: { canonical: '/help' }",
-    'app/support/layout.tsx': "alternates: { canonical: '/support' }",
-    'app/legal/terms/page.tsx': "alternates: { canonical: '/legal/terms' }",
-    'app/legal/privacy/page.tsx': "alternates: { canonical: '/legal/privacy' }",
-    'app/legal/risk/page.tsx': "alternates: { canonical: '/legal/risk' }",
-    'app/legal/cookies/page.tsx': "alternates: { canonical: '/legal/cookies' }",
-  };
-  for (const [file, pin] of Object.entries(expectations)) assert.ok(src(file).includes(pin), `${file} declares its canonical`);
-  const article = src('app/help/[slug]/layout.tsx');
-  assert.ok(article.includes('alternates: { canonical: `/help/${slug}` }'), 'each guide is canonical to itself');
-  // Every canonical anywhere under app/ is site-relative — never another host.
-  const offenders: string[] = [];
+/** Every `canonical:` declaration under app/: file → canonical path (relative to apps/web). */
+function declaredCanonicals(): Record<string, string> {
+  const found: Record<string, string> = {};
   const walk = (dir: string): void => {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
       const full = path.join(dir, entry.name);
       if (entry.isDirectory()) walk(full);
       else if (/\.tsx?$/.test(entry.name)) {
-        for (const m of readFileSync(full, 'utf8').matchAll(/canonical:\s*(['"`])([^'"`]*)\1/g)) {
-          if (!m[2]!.startsWith('/') && !m[2]!.startsWith('`/')) offenders.push(`${path.relative(WEB_ROOT, full)}: ${m[2]}`);
+        const rel = path.relative(WEB_ROOT, full).split(path.sep).join('/');
+        for (const m of code(readFileSync(full, 'utf8')).matchAll(/canonical:\s*(['"`])([^'"`]*)\1/g)) {
+          assert.ok(!(rel in found), `${rel} declares one canonical (found a second: ${m[2]})`);
+          found[rel] = m[2]!;
         }
       }
     }
   };
   walk(path.join(WEB_ROOT, 'app'));
-  assert.deepEqual(offenders, [], 'canonicals are site-relative paths only');
+  return found;
+}
+
+test('exactly the public pages declare a canonical, each to itself, site-relative', () => {
+  const expected: Record<string, string> = {
+    'app/(home)/layout.tsx': '/', // the landing page: client route → canonical comes from its route-group layout
+    'app/pricing/layout.tsx': '/pricing',
+    'app/help/layout.tsx': '/help',
+    'app/help/[slug]/layout.tsx': '/help/${slug}',
+    'app/support/layout.tsx': '/support',
+    'app/legal/terms/page.tsx': '/legal/terms',
+    'app/legal/privacy/page.tsx': '/legal/privacy',
+    'app/legal/risk/page.tsx': '/legal/risk',
+    'app/legal/cookies/page.tsx': '/legal/cookies',
+  };
+  const found = declaredCanonicals();
+  assert.deepEqual(Object.keys(found).sort(), Object.keys(expected).sort(), 'the set of files declaring a canonical');
+  for (const [file, canonical] of Object.entries(expected)) assert.equal(found[file], canonical, `${file} canonical`);
+  for (const [file, canonical] of Object.entries(found)) {
+    assert.ok(canonical.startsWith('/') || canonical.startsWith('/help/${'), `${file}: site-relative only (${canonical})`);
+  }
+  // The landing page is a client route in a route group: the layout is the only server file for `/`.
+  assert.match(src('app/(home)/layout.tsx'), /^export const metadata: Metadata = \{ alternates: \{ canonical: '\/' \} \};/m);
+});
+
+test('auth pages, authenticated pages, the 404 and the error boundaries declare no canonical and inherit none', () => {
+  const found = declaredCanonicals();
+  // Nothing outside the public set declares one …
+  for (const file of Object.keys(found)) {
+    const publicFiles = new Set(['app/(home)/layout.tsx', 'app/pricing/layout.tsx', 'app/help/layout.tsx', 'app/help/[slug]/layout.tsx', 'app/support/layout.tsx', ...['terms', 'privacy', 'risk', 'cookies'].map((k) => `app/legal/${k}/page.tsx`)]);
+    assert.ok(publicFiles.has(file), `${file} must not declare a canonical`);
+  }
+  // … and nothing can inherit one: canonicals are inherited only through layouts; the root layout
+  // has none, and no layout outside the public tree declares one.
+  const layouts: string[] = [];
+  const collectLayouts = (dir: string): void => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) collectLayouts(full);
+      else if (entry.name === 'layout.tsx') layouts.push(path.relative(WEB_ROOT, full).split(path.sep).join('/'));
+    }
+  };
+  collectLayouts(path.join(WEB_ROOT, 'app'));
+  layouts.sort();
+  for (const layout of layouts) {
+    const isPublicLayout = /^(app\/\(home\)|app\/pricing|app\/help|app\/support|app\/legal)\//.test(layout);
+    assert.ok(isPublicLayout || !/\balternates\b|\bcanonical\b/.test(code(src(layout))), `${layout} (outside the public tree) declares no canonical`);
+  }
+  for (const file of ['app/not-found.tsx', 'app/error.tsx', 'app/global-error.tsx', 'app/login/page.tsx', 'app/register/page.tsx', 'app/forgot-password/page.tsx', 'app/reset-password/page.tsx', 'app/verify-email/page.tsx', 'app/dashboard/page.tsx', 'app/settings/page.tsx']) {
+    assert.ok(!/\balternates\b|\bcanonical\b/.test(code(src(file))), `${file} declares no canonical`);
+  }
+  // The route group applies to `/` only: no page other than (home)/page.tsx sits under it.
+  assert.deepEqual(readdirSync(path.join(WEB_ROOT, 'app/(home)')).sort(), ['layout.tsx', 'page.tsx']);
 });
 
 test('public pages keep their per-page title + description (share cards and SERP snippets)', () => {

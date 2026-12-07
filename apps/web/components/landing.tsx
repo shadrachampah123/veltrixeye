@@ -3,7 +3,7 @@
  *
  * Renders the copy in `lib/site-content.ts`, the plan teaser from the
  * authoritative catalogue (`lib/pricing-content.ts`) and the pinned risk
- * sentences verbatim. Composed by `app/page.tsx` inside `PublicPage` (header,
+ * sentences verbatim. Composed by `app/(home)/page.tsx` inside `PublicPage` (header,
  * skip link, footer with the shared legal nav).
  */
 import * as React from 'react';

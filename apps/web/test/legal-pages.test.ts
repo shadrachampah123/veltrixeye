@@ -119,7 +119,7 @@ test('LegalFooter and LegalNav link to all four documents (same-origin)', () => 
 });
 
 test('landing, login, register and the app shell all render the legal links', () => {
-  // B3-2: the landing page (`app/page.tsx`) composes `PublicPage` → `PublicFooter`, which renders
+  // B3-2: the landing page (`app/(home)/page.tsx`) composes `PublicPage` → `PublicFooter`, which renders
   // the shared `LegalFooter`; the string contract therefore lives on the footer component.
   // `test/public-site.test.ts` additionally renders the footer and asserts the four hrefs.
   const surfaces: Array<[string, string]> = [
@@ -318,7 +318,7 @@ test('no external script, CDN, or tracker is introduced by this slice', () => {
     '../components/cookie-notice.tsx',
     '../lib/legal-copy.ts',
     '../app/layout.tsx',
-    '../app/page.tsx',
+    '../app/(home)/page.tsx',
     '../app/login/page.tsx',
     '../app/register/page.tsx',
     '../components/app-shell.tsx',

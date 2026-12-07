@@ -891,6 +891,17 @@ async function webSmoke(ctx) {
       homeCanonicalOk && canonicalIs(pricingHtml, 'https://www.veltrixeye.com/pricing') && canonicalIs(guideHtml, 'https://www.veltrixeye.com/help/create-an-account') && canonicalIs(termsHtml, 'https://www.veltrixeye.com/legal/terms'),
       `home=${canonicalOf(homeHtml)} pricing=${canonicalOf(pricingHtml)} guide=${canonicalOf(guideHtml)} terms=${canonicalOf(termsHtml)}`,
     );
+    // The home canonical lives in a route-group layout, so it is NOT inherited by the auth pages,
+    // the authenticated sections or the 404 — none of them may carry a canonical tag. (An unknown
+    // guide is a 404 raised inside the help section and keeps that section's canonical, never the
+    // home page's — see docs/deployment.md, known limitations.)
+    const canonicalCount = (html) => canonicalTags(html).length;
+    const dashboardHtml = await htmlOf('/dashboard');
+    check(
+      'web: auth pages, authenticated pages and the 404 carry NO canonical (the home canonical is not inherited)',
+      canonicalCount(login.html) === 0 && canonicalCount(register.html) === 0 && canonicalCount(dashboardHtml) === 0 && canonicalCount(missing.html) === 0 && canonicalOf(unknownGuide.html) !== 'https://www.veltrixeye.com' && canonicalOf(unknownGuide.html) !== 'https://www.veltrixeye.com/',
+      `login=${canonicalCount(login.html)} register=${canonicalCount(register.html)} dashboard=${canonicalCount(dashboardHtml)} 404=${canonicalCount(missing.html)} unknown-guide=${canonicalOf(unknownGuide.html)}`,
+    );
     check(
       'web: Open Graph + Twitter share tags on /pricing (og:site_name, og:title, og:description, twitter:card)',
       /property="og:site_name" content="VeltrixEye"/.test(pricingHtml) && /property="og:title" content="Plans (&amp;|&) pricing/.test(pricingHtml) && /property="og:description" content="[^"]+"/.test(pricingHtml) && /name="twitter:card" content="summary"/.test(pricingHtml),

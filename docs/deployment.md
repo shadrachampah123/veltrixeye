@@ -937,17 +937,24 @@ what crawlers and link previews read:
   list is pinned to the pages that render `RequireAuth`, so a new private page
   cannot be advertised by accident.
 - Metadata: `metadataBase` = `BRAND.siteUrl` (`https://www.veltrixeye.com`,
-  `lib/brand.ts`); the landing page's canonical (`/`) and Open Graph / Twitter
-  defaults live in `app/layout.tsx` because `app/page.tsx` is a client
-  component; every public section/page declares its own canonical path.
+  `lib/brand.ts`) and the Open Graph / Twitter defaults live in
+  `app/layout.tsx`. The root layout deliberately declares **no** canonical:
+  root metadata is inherited by every route without its own (the auth pages,
+  the authenticated sections, the 404), which would make all of them canonical
+  to the home page. Each public page declares its own canonical path instead —
+  the landing page from `app/(home)/layout.tsx` (a route-group layout, because
+  `app/(home)/page.tsx` is a client route and cannot export metadata; the URL
+  stays `/`), pricing/help/support/guides/legal from their layouts/pages.
+  Verified over HTTP: `/login`, `/register`, `/dashboard`, `/settings` and the
+  unknown-URL 404 render no `<link rel="canonical">` at all.
 
 Known limitations (deliberate, documented for reviewers):
 
-- Client routes without their own metadata (auth pages, authenticated sections,
-  the 404) inherit the root canonical `/`. Authenticated routes are
-  `Disallow`ed and client-gated; 404 responses carry Next's built-in
-  `noindex`; the practical effect is limited to the auth pages consolidating to
-  the home page.
+- An unknown guide slug (`/help/<unknown>`, `notFound()` in the guide layout)
+  returns HTTP 404 with Next's built-in `noindex` but still carries the help
+  section's canonical (`/help`) inherited from `app/help/layout.tsx`; an explicit
+  `canonical: null` does not clear it in Next 15.5. It is a 404 response, so
+  the tag is inert for indexing, and it is not the home page's canonical.
 - The error boundaries are verified by typecheck, production build, source-pin
   tests and the shared screen's dependency audit; the repo has no browser
   runner, so triggering `error.tsx`/`global-error.tsx` in a real browser was not
