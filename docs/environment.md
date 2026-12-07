@@ -30,6 +30,7 @@ git-ignored and never contain values you would commit.
 | `DATABASE_URL` | connection string | **required** | secret 1 of 2 (with `TWELVE_DATA_API_KEY`). |
 | `DATABASE_SSL_MODE` | `disable` \| `require` \| `verify-full` | `disable` | production should use `verify-full`. |
 | `DATABASE_POOL_MAX` | int 1–50 | `10` | pool size. |
+| `DATABASE_STARTUP_TIMEOUT_MS` | int 1000–300000 | `60000` | overall wall-clock budget for the boot-time database readiness wait (`waitForDatabase` in `apps/api/src/startup.ts`); every per-probe timeout and retry sleep is clamped to fit inside it. Raise it only if the database host takes longer than 60 s to accept connections. |
 | `SESSION_COOKIE_NAME` | string 3–64 | `ve_session` | renaming forces re-login. |
 | `COOKIE_SECURE` | `auto` \| `always` \| `never` | `auto` | `auto` = Secure only in production. |
 | `SESSION_TTL_DAYS` | int 1–90 | `30` | session lifetime. |
@@ -303,7 +304,7 @@ chain with `WITH_WEB=1`).
 
 | variable | default | notes |
 |---|---|---|
-| `WEB_PORT` | `3000` | dev server port. |
+| `WEB_PORT` | `3000` | **informational only** — written to `apps/web/.env.local` by `npm run setup`, but no code reads it: the dev/start port is pinned to `3000` in `apps/web/package.json` (`next dev --port 3000`). Setting it has no effect. |
 | `API_INTERNAL_BASE` | `http://127.0.0.1:4000` | server-side address the Next.js `/api/*` rewrite proxies to. The **browser only ever sees same-origin `/api`** — this URL is never exposed to the client (it is read in `next.config.mjs`, not a `NEXT_PUBLIC_*` variable). |
 | `CLIENT_IP_SIGNING_SECRET` | *(unset = signing off)* | Stage A PR 2. HMAC-SHA256 key `middleware.ts` signs the browser address with before the `/api/*` rewrite (token `X-VeltrixEye-Client`). Must be the **same** value as the API's. Server-side only — never `NEXT_PUBLIC_*`. Available at runtime in middleware on Vercel; **must be the Sensitive (write-only) type and enabled for Production only** — Preview only if deliberately required. Details: [below](#signed-client-ip-forwarding-client_ip_signing_secret). |
 
@@ -442,3 +443,20 @@ above:
 | `RESEND_BASE_URL` | optional `http(s)://host[:port]` origin, **no path** | *(empty = `https://api.resend.com`)* | Points the Resend adapter at a local stub for `apps/api/test/account-recovery.test.ts`. **Production boot refuses any non-empty value other than the real endpoint** (`NODE_ENV=production`), so a stray variable can never redirect mail or the API key. Must stay unset on Render. |
 
 Details: [account-recovery.md](./account-recovery.md).
+
+## Documentation consistency corrections (Batch 3, Stage E) — 2026-12-07 checkpoint
+
+No new variable and no changed default. Two rows above were corrected to match
+the code; nothing else in this file changed:
+
+- **Added** `DATABASE_STARTUP_TIMEOUT_MS` to the API table. It has been a
+  validated variable since the startup-deadline work
+  (`apps/api/src/config.ts`, default `DEFAULT_DATABASE_STARTUP_TIMEOUT_MS` =
+  60 000 ms, bounds 1 000–300 000) and was described only in
+  [milestones.md](./milestones.md) and [runbook.md](./runbook.md), so the
+  reference table was incomplete.
+- **Corrected** the `WEB_PORT` row. It was listed as if it configured the dev
+  server port; in fact `npm run setup` writes it to `apps/web/.env.local` but
+  no code reads it — the port is pinned to `3000` in `apps/web/package.json`.
+  Whether to drop the dead variable from `scripts/setup.mjs` is an owner
+  decision; this change only makes the documentation truthful.
