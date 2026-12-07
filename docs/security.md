@@ -589,4 +589,8 @@ protection is per API process (one instance on Render Free).
 rollback, rotation via `CLIENT_IP_SIGNING_SECRET_PREVIOUS`, and the
 missing-secret behaviour are documented in
 [environment.md](./environment.md#signed-client-ip-forwarding-client_ip_signing_secret).
+In Vercel the variable **must** be of the write-only **Sensitive** (*Secret*)
+type and enabled for **Production only** — Preview only when preview testing is
+deliberately required — because every environment that holds the key is a
+client-identity authority for the API's rate limiter (review finding, medium).
 No production configuration, secret or deployment was changed by the PR.

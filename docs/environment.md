@@ -214,10 +214,36 @@ paste it into chats, or put it in `.env` files that get shared.
 | environment | where | value |
 |---|---|---|
 | API — Render web service | Environment → add `CLIENT_IP_SIGNING_SECRET` (and later `CLIENT_IP_SIGNING_SECRET_PREVIOUS` during rotation) | the generated secret |
-| Web — Vercel project | Settings → Environment Variables → `CLIENT_IP_SIGNING_SECRET`, scoped to **Production** and **Preview** (and Development if you want local `vercel dev` to sign) | the **same** generated secret |
+| Web — Vercel project | Settings → Environment Variables → `CLIENT_IP_SIGNING_SECRET`, type **Sensitive** (Vercel's write-only *Secret* type), **Production only** by default — see "Scope and sensitivity in Vercel" below | the **same** generated secret |
 
 No `TRUSTED_PROXY_CIDRS` change is needed. The Free plan is unaffected: the
 mechanism uses no paid feature.
+
+**Scope and sensitivity in Vercel (required):**
+
+- Mark the variable **Sensitive** — Vercel's write-only type (called *Secret*
+  in dashboards since 2026; variables created as *Sensitive* earlier keep
+  working as Secrets). Its value then cannot be read back in the dashboard or
+  API, and Vercel redacts it from build logs (values of 32+ characters). The
+  middleware reads it **at runtime** — `process.env.CLIENT_IP_SIGNING_SECRET`
+  is looked up when the Edge function runs and is not inlined into the build
+  (verified against the compiled `middleware.js`) — so the write-only type has
+  no functional cost.
+- Enable it for **Production only**. Enable **Preview** only when
+  preview-environment testing of the signing is deliberately required: a
+  Preview deployment is built from an arbitrary branch, is reachable by anyone
+  with its URL, and — when its `API_INTERNAL_BASE` is the Production API —
+  would have to carry the Production secret, which
+  [deployment.md](./deployment.md) forbids ("Never put Production secrets in
+  Preview"). The two-network login test under *Rollout* verifies the feature in
+  Production without that exposure. Leave **Development** off: local
+  `next dev` / `next start` never need to sign, and without Vercel's edge
+  headers the middleware signs nothing anyway.
+- Why this matters: whoever holds this key can mint client identities for the
+  API's rate limiter through the web path (the web deployment becomes an
+  identity authority — see the threat table in
+  [security.md](./security.md#signed-client-ip-forwarding-stage-a-pr-2--2026-12-06-checkpoint)).
+  Every environment that holds it must be one you would trust with that role.
 
 **Rollout (zero-downtime order):**
 
@@ -226,7 +252,9 @@ mechanism uses no paid feature.
    (production logger; the development logger is off); until the web app
    signs, every request still falls back to `req.ip` — nothing changes for
    users.
-2. Set the **same** value on the **Vercel** project and redeploy the web app.
+2. Set the **same** value on the **Vercel** project (type **Sensitive**,
+   **Production** only — see "Scope and sensitivity in Vercel") and redeploy
+   the web app.
    From then on web-proxied traffic is limited per browser. The API log line
    `rejected (reason=…)` should stay absent; `reason=bad_signature` means the
    two sides hold different values, `reason=expired`/`future` means clock skew.
@@ -277,7 +305,7 @@ chain with `WITH_WEB=1`).
 |---|---|---|
 | `WEB_PORT` | `3000` | dev server port. |
 | `API_INTERNAL_BASE` | `http://127.0.0.1:4000` | server-side address the Next.js `/api/*` rewrite proxies to. The **browser only ever sees same-origin `/api`** — this URL is never exposed to the client (it is read in `next.config.mjs`, not a `NEXT_PUBLIC_*` variable). |
-| `CLIENT_IP_SIGNING_SECRET` | *(unset = signing off)* | Stage A PR 2. HMAC-SHA256 key `middleware.ts` signs the browser address with before the `/api/*` rewrite (token `X-VeltrixEye-Client`). Must be the **same** value as the API's. Server-side only — never `NEXT_PUBLIC_*`. Available at runtime in middleware on Vercel; set for Production and Preview. Details: [below](#signed-client-ip-forwarding-client_ip_signing_secret). |
+| `CLIENT_IP_SIGNING_SECRET` | *(unset = signing off)* | Stage A PR 2. HMAC-SHA256 key `middleware.ts` signs the browser address with before the `/api/*` rewrite (token `X-VeltrixEye-Client`). Must be the **same** value as the API's. Server-side only — never `NEXT_PUBLIC_*`. Available at runtime in middleware on Vercel; **must be the Sensitive (write-only) type and enabled for Production only** — Preview only if deliberately required. Details: [below](#signed-client-ip-forwarding-client_ip_signing_secret). |
 
 `API_INTERNAL_BASE` is resolved **at build time** (the rewrite destination is
 compiled into the build), so in production it must be set in the Vercel project
