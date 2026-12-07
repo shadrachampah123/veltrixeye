@@ -29,11 +29,11 @@ function Row(props: { label: string; user: string; ceiling: string }) {
     <div className="grid grid-cols-3 gap-2 border-b border-ink-750 py-2 text-sm last:border-0">
       <span className="text-ink-300">{props.label}</span>
       <span className="text-ink-100">
-        <span className="mr-1 text-[10px] uppercase tracking-wide text-ink-400">User Risk Setting</span>
+        <span className="mr-1 text-[10px] uppercase tracking-wide text-ink-300">User Risk Setting</span>
         {props.user}
       </span>
       <span className="text-ink-100">
-        <span className="mr-1 text-[10px] uppercase tracking-wide text-ink-400">Platform Safety Limit</span>
+        <span className="mr-1 text-[10px] uppercase tracking-wide text-ink-300">Platform Safety Limit</span>
         {props.ceiling}
       </span>
     </div>
@@ -65,7 +65,7 @@ export function RiskPolicyPanel(props: RiskPolicyPanelProps) {
         </div>
 
         <div className="rounded-md border border-ink-700">
-          <div className="grid grid-cols-3 gap-2 border-b border-ink-700 bg-ink-800 px-3 py-2 text-[10px] uppercase tracking-wide text-ink-400">
+          <div className="grid grid-cols-3 gap-2 border-b border-ink-700 bg-ink-800 px-3 py-2 text-[10px] uppercase tracking-wide text-ink-300">
             <span>Control</span>
             <span>User Risk Setting</span>
             <span>Platform Safety Limit</span>
@@ -104,7 +104,7 @@ export function RiskPolicyPanel(props: RiskPolicyPanelProps) {
         </div>
 
         <div className="rounded-md border border-ink-700 px-3 py-3">
-          <p className="mb-2 text-xs uppercase tracking-wide text-ink-400">Paper account (simulation only)</p>
+          <p className="mb-2 text-xs uppercase tracking-wide text-ink-300">Paper account (simulation only)</p>
           <div className="flex items-center justify-between">
             <span className="text-ink-300">Paper equity</span>
             <span>{account.equity}</span>
@@ -121,7 +121,7 @@ export function RiskPolicyPanel(props: RiskPolicyPanelProps) {
             <span className="text-ink-300">Consecutive losses</span>
             <span>{account.consecutiveLosses}</span>
           </div>
-          <p className="mt-2 text-xs text-ink-400">
+          <p className="mt-2 text-xs text-ink-300">
             Paper equity is a simulation parameter bounded by the platform
             ({ceilings.minPaperEquity}–{ceilings.maxPaperEquity}). It is not a live
             broker balance and cannot authorize real orders.
@@ -130,7 +130,7 @@ export function RiskPolicyPanel(props: RiskPolicyPanelProps) {
 
         {props.onSave && (
           <div className="space-y-3 rounded-md border border-ink-700 px-3 py-3">
-            <p className="text-xs uppercase tracking-wide text-ink-400">Adjust settings (within platform limits)</p>
+            <p className="text-xs uppercase tracking-wide text-ink-300">Adjust settings (within platform limits)</p>
             {props.error && (
               <p className="text-sm text-red-400" role="alert">
                 {props.error}
@@ -191,7 +191,7 @@ export function RiskPolicyPanel(props: RiskPolicyPanelProps) {
           </div>
         )}
 
-        <p className="text-xs text-ink-400">
+        <p className="text-xs text-ink-300">
           No real, demo or paper orders are executed by this milestone. Risk
           approval is not permission to trade. Automation remains OFF. There is
           no live trading button and no broker credential form.

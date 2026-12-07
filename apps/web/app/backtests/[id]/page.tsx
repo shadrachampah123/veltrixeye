@@ -108,7 +108,7 @@ function BacktestDetailContent() {
       <AppShell>
         <Card className="px-6 py-14 text-center">
           <p className="text-sm text-ink-300">Backtest not found.</p>
-          <p className="mt-1 text-xs text-ink-400">It may belong to another account, or it may never have existed.</p>
+          <p className="mt-1 text-xs text-ink-300">It may belong to another account, or it may never have existed.</p>
           <LinkButton href="/backtests" variant="secondary" className="mt-3">
             Back to backtests
           </LinkButton>

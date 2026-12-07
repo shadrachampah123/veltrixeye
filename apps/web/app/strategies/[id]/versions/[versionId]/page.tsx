@@ -59,7 +59,7 @@ function VersionWorkbenchContent() {
       <AppShell>
         <Card className="px-6 py-14 text-center">
           <p className="text-sm text-ink-300">Strategy version not found.</p>
-          <p className="mt-1 text-xs text-ink-400">It may belong to another account, or it may never have existed.</p>
+          <p className="mt-1 text-xs text-ink-300">It may belong to another account, or it may never have existed.</p>
           <LinkButton href="/workbench" variant="secondary" className="mt-3">
             Back to the workbench
           </LinkButton>
@@ -139,11 +139,11 @@ function VersionWorkbenchContent() {
               </label>
               <dl className="space-y-2 text-sm">
                 <div className="flex justify-between gap-4">
-                  <dt className="text-ink-400">Timeframes</dt>
+                  <dt className="text-ink-300">Timeframes</dt>
                   <dd className="text-right text-ink-100">{timeframesLabel(version.config.timeframes)}</dd>
                 </div>
                 <div className="flex justify-between gap-4">
-                  <dt className="text-ink-400">Market scope</dt>
+                  <dt className="text-ink-300">Market scope</dt>
                   <dd className="text-right text-ink-100">
                     {scope
                       ? scope.mode === 'instruments'
@@ -153,21 +153,21 @@ function VersionWorkbenchContent() {
                   </dd>
                 </div>
                 <div className="flex justify-between gap-4">
-                  <dt className="text-ink-400">Minimum risk:reward</dt>
+                  <dt className="text-ink-300">Minimum risk:reward</dt>
                   <dd className="text-right font-mono text-ink-100">{risk ? risk.minRr : '—'}</dd>
                 </div>
                 <div className="flex justify-between gap-4">
-                  <dt className="text-ink-400">Minimum quality score</dt>
+                  <dt className="text-ink-300">Minimum quality score</dt>
                   <dd className="text-right font-mono text-ink-100">{risk ? risk.minQualityScore : '—'}</dd>
                 </div>
                 <div className="flex justify-between gap-4">
-                  <dt className="text-ink-400">Published</dt>
+                  <dt className="text-ink-300">Published</dt>
                   <dd className="text-right text-ink-100">{formatDate(version.publishedAt)}</dd>
                 </div>
               </dl>
             </div>
             {version.changelog && (
-              <p className="border-t border-ink-750 px-5 py-3 text-xs text-ink-400">{version.changelog}</p>
+              <p className="border-t border-ink-750 px-5 py-3 text-xs text-ink-300">{version.changelog}</p>
             )}
           </Card>
 

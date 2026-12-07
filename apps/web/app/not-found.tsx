@@ -21,7 +21,7 @@ export default function NotFound() {
         <div className="mb-5 flex h-11 w-11 items-center justify-center rounded-lg bg-signal-600 font-mono text-lg font-bold text-white">
           {BRAND.short}
         </div>
-        <p className="text-xs font-semibold uppercase tracking-wider text-ink-400">Error 404</p>
+        <p className="text-xs font-semibold uppercase tracking-wider text-ink-300">Error 404</p>
         <h1 id="not-found-title" className="mt-2 text-2xl font-semibold text-ink-50 sm:text-3xl">
           Page not found
         </h1>

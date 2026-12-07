@@ -45,12 +45,12 @@ function CandidateLevelsView({ candidate }: { candidate: CandidateLevels }) {
     <div className="rounded-md border border-ink-700 bg-ink-850/60 px-3.5 py-3">
       <div className="mb-2 flex flex-wrap items-center gap-2">
         <span className="text-xs font-semibold uppercase tracking-wider text-ink-300">Candidate levels</span>
-        <span className="text-xs text-ink-500">{candidate.basis}</span>
+        <span className="text-xs text-ink-300">{candidate.basis}</span>
       </div>
       <dl className="grid grid-cols-2 gap-x-4 gap-y-1.5 text-sm sm:grid-cols-4">
         {rows.map((row) => (
           <div key={row.label}>
-            <dt className="text-[11px] uppercase tracking-wider text-ink-400">{row.label}</dt>
+            <dt className="text-[11px] uppercase tracking-wider text-ink-300">{row.label}</dt>
             <dd className="font-mono text-[13px] text-ink-100">{row.value}</dd>
           </div>
         ))}
@@ -66,7 +66,7 @@ function GroupView({ group }: { group: GroupOutcome }) {
         <span className="text-sm font-medium text-ink-50">{group.name}</span>
         <Badge tone="neutral">{group.logic}</Badge>
         <Badge tone={group.satisfied ? 'success' : 'danger'}>{group.satisfied ? 'satisfied' : 'not satisfied'}</Badge>
-        <span className="text-xs text-ink-500">{relevanceLabel(group.relevance)}</span>
+        <span className="text-xs text-ink-300">{relevanceLabel(group.relevance)}</span>
       </div>
       <ul className="divide-y divide-ink-750">
         {group.conditions.map((condition, index) => (
@@ -74,10 +74,10 @@ function GroupView({ group }: { group: GroupOutcome }) {
             <div className="flex flex-wrap items-center gap-2">
               <Monospace>{condition.conditionType.replace(/_/g, ' ')}</Monospace>
               <Badge tone={conditionStatusTone(condition.status)}>{conditionStatusLabel(condition.status)}</Badge>
-              <span className="text-[11px] uppercase tracking-wider text-ink-500">
+              <span className="text-[11px] uppercase tracking-wider text-ink-300">
                 {timeframeRoleLabel(condition.timeframeRole)}
               </span>
-              <span className="text-[11px] uppercase tracking-wider text-ink-500">
+              <span className="text-[11px] uppercase tracking-wider text-ink-300">
                 {condition.classification.replace(/_/g, ' ')}
               </span>
             </div>
@@ -101,7 +101,7 @@ function SessionFiltersView({ filters }: { filters: SessionFilterOutcome[] }) {
           <li key={`${filter.session}-${index}`} className="flex flex-wrap items-center gap-2 px-3.5 py-2.5">
             <span className="capitalize text-ink-100">{filter.session.replace('_', ' ')}</span>
             <Badge tone="neutral">{filter.mode === 'include' ? 'included' : 'excluded'}</Badge>
-            <span className="text-ink-500">{filter.timezone}</span>
+            <span className="text-ink-300">{filter.timezone}</span>
             <Badge tone={conditionStatusTone(filter.status)}>{conditionStatusLabel(filter.status)}</Badge>
             <span className="text-ink-300">{filter.detail}</span>
           </li>
@@ -119,11 +119,11 @@ function DirectionView({ evaluation }: { evaluation: DirectionEvaluation }) {
         <Badge tone={evaluation.passed ? 'success' : 'danger'}>
           {evaluation.direction} {evaluation.passed ? 'passed' : 'failed'}
         </Badge>
-        <span className="text-xs text-ink-400">{directionSummaryText(summary)}</span>
+        <span className="text-xs text-ink-300">{directionSummaryText(summary)}</span>
       </div>
 
       {evaluation.groups.length === 0 ? (
-        <p className="text-xs text-ink-500">This direction has no rule groups, so nothing could pass.</p>
+        <p className="text-xs text-ink-300">This direction has no rule groups, so nothing could pass.</p>
       ) : (
         evaluation.groups.map((group, index) => <GroupView key={`${group.name}-${index}`} group={group} />)
       )}
@@ -131,7 +131,7 @@ function DirectionView({ evaluation }: { evaluation: DirectionEvaluation }) {
       <SessionFiltersView filters={evaluation.sessionFilters} />
 
       {evaluation.candidate === null ? (
-        <p className="text-xs text-ink-500">
+        <p className="text-xs text-ink-300">
           No candidate levels were derived for this direction
           {evaluation.passed ? '.' : ' because the direction did not pass.'}
         </p>
@@ -174,7 +174,7 @@ function InstrumentView({ instrument }: { instrument: InstrumentEvaluation }) {
 export function EvaluationResultView({ result }: { result: EvaluationResultDto }) {
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-ink-400">
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-ink-300">
         <span className="flex items-center gap-2">
           Engine <Monospace>{result.engineVersion}</Monospace>
         </span>

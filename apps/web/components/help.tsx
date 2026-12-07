@@ -174,7 +174,7 @@ export function HelpHubView() {
               onChange={(event) => setQuery(event.target.value)}
               placeholder="Search guides — e.g. password, scanner, webhook, GHS"
               autoComplete="off"
-              className="w-full rounded-lg border border-ink-700 bg-ink-900 px-4 py-3 text-sm text-ink-50 placeholder:text-ink-300 focus:border-signal-500 focus:outline-none focus:ring-2 focus:ring-signal-500/30"
+              className="w-full rounded-lg border border-ink-400 bg-ink-900 px-4 py-3 text-sm text-ink-50 placeholder:text-ink-300 focus:border-signal-500 focus:outline-none focus:ring-2 focus:ring-signal-500/30"
             />
             <p className="mt-2 text-xs text-ink-300" aria-live="polite">
               {searching ? `${results.length} ${results.length === 1 ? 'guide' : 'guides'} match “${query.trim()}”` : `${HELP_ARTICLES.length} guides in ${HELP_SECTIONS.length} sections`}

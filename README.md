@@ -157,6 +157,7 @@ Start here:
 - [M10.0 / Gate 9 execution transport foundation](docs/m10-execution-transport.md)
 - [Billing (in progress)](docs/billing.md)
 - [Security model](docs/security.md)
+- [Accessibility (contrast convention)](docs/accessibility.md)
 - [Environment configuration](docs/environment.md)
 - [Milestone boundaries](docs/milestones.md)
 

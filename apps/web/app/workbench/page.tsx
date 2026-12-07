@@ -55,18 +55,18 @@ function WorkbenchContent() {
           <div className="grid gap-4 sm:grid-cols-3">
             <div className="rounded-md border border-info-450/30 bg-info-450/5 p-3">
               <div className="flex items-center gap-2"><Badge tone="info">HTF Bias</Badge><span className="text-xs font-medium text-ink-100">Higher-timeframe trend</span></div>
-              <p className="mt-2 text-xs leading-relaxed text-ink-400">Determines directional bias (long/short/neutral) from higher timeframe (e.g., 1d, 4h, 1w). Filters out counter-trend setups. Server-evaluated, store-only.</p>
-              <div className="mt-2 text-[11px] text-ink-500">Example: 1d EMA 200 trend, 4h structure</div>
+              <p className="mt-2 text-xs leading-relaxed text-ink-300">Determines directional bias (long/short/neutral) from higher timeframe (e.g., 1d, 4h, 1w). Filters out counter-trend setups. Server-evaluated, store-only.</p>
+              <div className="mt-2 text-[11px] text-ink-300">Example: 1d EMA 200 trend, 4h structure</div>
             </div>
             <div className="rounded-md border border-signal-500/30 bg-signal-500/5 p-3">
               <div className="flex items-center gap-2"><Badge tone="success">Setup</Badge><span className="text-xs font-medium text-ink-100">Pattern formation</span></div>
-              <p className="mt-2 text-xs leading-relaxed text-ink-400">Where patterns and structures are detected (e.g., 1h, 15m). Generates confirmed setups with entry, SL, TP, R/R. Idempotent per version/instrument/direction/anchor.</p>
-              <div className="mt-2 text-[11px] text-ink-500">Example: 1h BOS, order block, FVG</div>
+              <p className="mt-2 text-xs leading-relaxed text-ink-300">Where patterns and structures are detected (e.g., 1h, 15m). Generates confirmed setups with entry, SL, TP, R/R. Idempotent per version/instrument/direction/anchor.</p>
+              <div className="mt-2 text-[11px] text-ink-300">Example: 1h BOS, order block, FVG</div>
             </div>
             <div className="rounded-md border border-amber-450/30 bg-amber-450/5 p-3">
               <div className="flex items-center gap-2"><Badge tone="warning">Entry</Badge><span className="text-xs font-medium text-ink-100">Precise timing</span></div>
-              <p className="mt-2 text-xs leading-relaxed text-ink-400">Precise execution level and confirmation on entry timeframe (e.g., 15m, 5m, 1m). Determines exact entry, SL, TP levels and R/R calculation.</p>
-              <div className="mt-2 text-[11px] text-ink-500">Example: 15m entry trigger, 5m confirmation</div>
+              <p className="mt-2 text-xs leading-relaxed text-ink-300">Precise execution level and confirmation on entry timeframe (e.g., 15m, 5m, 1m). Determines exact entry, SL, TP levels and R/R calculation.</p>
+              <div className="mt-2 text-[11px] text-ink-300">Example: 15m entry trigger, 5m confirmation</div>
             </div>
           </div>
 
@@ -80,7 +80,7 @@ function WorkbenchContent() {
             </ol>
           </div>
 
-          <div className="rounded-md border border-signal-500/20 bg-signal-500/5 px-3 py-2 text-[11px] leading-relaxed text-ink-400">
+          <div className="rounded-md border border-signal-500/20 bg-signal-500/5 px-3 py-2 text-[11px] leading-relaxed text-ink-300">
             <strong className="text-signal-400">{BRAND.stage} Safety:</strong> Evaluation is store-only (no provider fetch), detection is idempotent, scoring append-only, transitions state-machine validated. No live trading path, automation OFF, drawdown protection active, kill-switch enforced. All steps explicit anchor — no wall clock.
           </div>
         </div>
@@ -97,13 +97,13 @@ function WorkbenchContent() {
       ) : strategies.length === 0 ? (
         <Card className="px-6 py-14 text-center">
           <p className="text-sm text-ink-300">You do not have any strategies yet.</p>
-          <p className="mt-1 text-xs text-ink-400">A strategy version must exist and be published before it can be evaluated with HTF→setup→entry workflow.</p>
+          <p className="mt-1 text-xs text-ink-300">A strategy version must exist and be published before it can be evaluated with HTF→setup→entry workflow.</p>
           <Link href="/strategies/new" className="mt-4 inline-block"><span className="text-xs text-signal-400 underline underline-offset-2">Create a strategy</span></Link>
         </Card>
       ) : withVersions.length === 0 ? (
         <Card className="px-6 py-14 text-center">
           <p className="text-sm text-ink-300">No published version yet.</p>
-          <p className="mt-1 text-xs text-ink-400">Only published versions can be evaluated or detected — publish a draft version first.</p>
+          <p className="mt-1 text-xs text-ink-300">Only published versions can be evaluated or detected — publish a draft version first.</p>
           <Link href="/strategies" className="mt-4 inline-block"><span className="text-xs text-signal-400 underline underline-offset-2">Go to your strategies</span></Link>
         </Card>
       ) : (
@@ -127,9 +127,9 @@ function WorkbenchContent() {
                           <div className="flex flex-wrap items-center gap-2">
                             <span className="font-mono text-sm text-ink-50">v{version.versionNumber}</span>
                             {version.isCurrent ? <Badge tone="success">current</Badge> : version.status === 'published' ? <Badge tone="info">published</Badge> : <Badge tone="neutral">deprecated</Badge>}
-                            <span className="text-xs text-ink-400">{version.status === 'deprecated' ? 'frozen — still evaluable' : `published ${formatDate(version.publishedAt)}`}</span>
+                            <span className="text-xs text-ink-300">{version.status === 'deprecated' ? 'frozen — still evaluable' : `published ${formatDate(version.publishedAt)}`}</span>
                           </div>
-                          <p className="mt-1 text-xs text-ink-400">{version.changelog ?? 'No changelog'} · {timeframesLabel(timeframes)}</p>
+                          <p className="mt-1 text-xs text-ink-300">{version.changelog ?? 'No changelog'} · {timeframesLabel(timeframes)}</p>
                           {timeframes && (
                             <div className="mt-2">
                               <TimeframeWorkflow timeframes={timeframes} size="sm" />
@@ -141,7 +141,7 @@ function WorkbenchContent() {
                     );
                   })}
                 </ul>
-                {draft && <p className="border-t border-ink-750 px-5 py-3 text-xs text-ink-400">v{draft.versionNumber} is still a draft — it cannot be evaluated or detected until it is published.</p>}
+                {draft && <p className="border-t border-ink-750 px-5 py-3 text-xs text-ink-300">v{draft.versionNumber} is still a draft — it cannot be evaluated or detected until it is published.</p>}
               </Card>
             );
           })}
@@ -156,7 +156,7 @@ function WorkbenchContent() {
                     <li key={strategy.id} className="flex flex-wrap items-center gap-3 px-5 py-3.5">
                       <div className="min-w-0 flex-1">
                         <Link href={`/strategies/${strategy.id}`} className="text-sm font-medium text-ink-50 hover:text-signal-400">{strategy.name}</Link>
-                        <p className="mt-0.5 text-xs text-ink-400">{draft ? `Draft v${draft.versionNumber} is unpublished.` : 'No versions yet.'} Publish a version to make it evaluable with HTF bias → setup → entry.</p>
+                        <p className="mt-0.5 text-xs text-ink-300">{draft ? `Draft v${draft.versionNumber} is unpublished.` : 'No versions yet.'} Publish a version to make it evaluable with HTF bias → setup → entry.</p>
                       </div>
                       <LinkButton href={`/strategies/${strategy.id}`} variant="secondary">Open strategy</LinkButton>
                     </li>

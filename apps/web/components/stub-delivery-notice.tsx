@@ -26,7 +26,7 @@ export function StubDeliveryNotice({ className = '' }: { className?: string }) {
 /** Compact inline variant for tables/cards where a banner is too heavy. */
 export function StubDeliveryHint() {
   return (
-    <p className="text-xs text-ink-400">
+    <p className="text-xs text-ink-300">
       Recorded on the stub ledger only — no external notification was sent.
     </p>
   );

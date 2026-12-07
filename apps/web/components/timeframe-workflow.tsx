@@ -24,7 +24,7 @@ export function TimeframeWorkflow({ timeframes, size = 'md', showLabels = true, 
 
   if (!timeframes) {
     return (
-      <div className="flex items-center gap-2 rounded-md border border-dashed border-ink-600 bg-ink-850/50 px-3 py-2 text-xs text-ink-500">
+      <div className="flex items-center gap-2 rounded-md border border-dashed border-ink-600 bg-ink-850/50 px-3 py-2 text-xs text-ink-300">
         <span>HTF → Setup → Entry not configured</span>
       </div>
     );
@@ -54,7 +54,7 @@ export function TimeframeWorkflow({ timeframes, size = 'md', showLabels = true, 
               </div>
             </div>
             {idx < ROLE_ORDER.length - 1 && (
-              <div className="flex items-center px-0.5 text-ink-600">
+              <div aria-hidden="true" className="flex items-center px-0.5 text-ink-600">
                 <span className={`${sm ? 'text-[10px]' : 'text-xs'}`}>→</span>
               </div>
             )}

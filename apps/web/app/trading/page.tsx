@@ -304,11 +304,11 @@ function TradingContent() {
                 </Badge>
               </div>
               {status && status.automation.reasons.length > 0 && (
-                <p className="text-xs text-ink-400">
+                <p className="text-xs text-ink-300">
                   Why OFF: {status.automation.reasons.join(', ')}
                 </p>
               )}
-              <p className="text-xs text-ink-400">
+              <p className="text-xs text-ink-300">
                 Automation cannot be enabled by API requests alone; it requires a plan
                 entitlement and passes emergency kill-switch checks before any execution.
               </p>
@@ -336,19 +336,19 @@ function TradingContent() {
             />
             <div className="space-y-3 px-5 pb-5 text-sm">
               {status && status.providers.length === 0 && (
-                <p className="text-ink-400">No execution providers registered.</p>
+                <p className="text-ink-300">No execution providers registered.</p>
               )}
               {status?.providers.map((p) => (
                 <div key={p.id} className="flex items-center justify-between">
                   <span>
-                    {p.name} <span className="text-xs text-ink-400">({p.id})</span>
+                    {p.name} <span className="text-xs text-ink-300">({p.id})</span>
                   </span>
                   <Badge tone={p.healthy ? 'success' : 'neutral'}>
                     {p.healthy ? 'ready' : p.reason ?? 'not ready'}
                   </Badge>
                 </div>
               ))}
-              <p className="text-xs text-ink-400">
+              <p className="text-xs text-ink-300">
                 MT5/Exness-compatible configuration is modeled without a broker transport.
                 Connection status is never inferred from configuration. No real or broker-demo
                 order can be placed from this platform today.
@@ -364,14 +364,14 @@ function TradingContent() {
             />
             <div className="space-y-3 px-5 pb-5 text-sm">
               {profiles !== null && profiles.length === 0 && (
-                <p className="text-ink-400">No execution profiles yet.</p>
+                <p className="text-ink-300">No execution profiles yet.</p>
               )}
               {profiles?.map((profile) => (
                 <div key={profile.id} className="flex items-center justify-between">
                   <span className="capitalize">
-                    {profile.mode} <span className="text-xs text-ink-400">via {profile.providerSlug}</span>
-                    {profile.brokerServer ? <span className="block text-xs text-ink-400">{profile.brokerServer} · {profile.accountRef} · {profile.connectionStatus}</span> : null}
-                    {profile.symbolMappings.length > 0 ? <span className="block text-xs text-ink-400">{profile.symbolMappings.length} explicit symbol mapping(s)</span> : null}
+                    {profile.mode} <span className="text-xs text-ink-300">via {profile.providerSlug}</span>
+                    {profile.brokerServer ? <span className="block text-xs text-ink-300">{profile.brokerServer} · {profile.accountRef} · {profile.connectionStatus}</span> : null}
+                    {profile.symbolMappings.length > 0 ? <span className="block text-xs text-ink-300">{profile.symbolMappings.length} explicit symbol mapping(s)</span> : null}
                   </span>
                   <Badge tone={profile.enabled ? 'success' : 'neutral'}>
                     {profile.enabled ? 'enabled' : 'disabled'}
@@ -410,15 +410,15 @@ function TradingContent() {
             <div className="space-y-3 px-5 pb-5 text-sm">
               <div className="grid gap-2 sm:grid-cols-4">
                 <div>
-                  <div className="text-xs text-ink-400">Open findings</div>
+                  <div className="text-xs text-ink-300">Open findings</div>
                   <div className="text-lg">{reconStatus?.openFindings ?? 0}</div>
                 </div>
                 <div>
-                  <div className="text-xs text-ink-400">Total runs</div>
+                  <div className="text-xs text-ink-300">Total runs</div>
                   <div className="text-lg">{reconStatus?.totalRuns ?? 0}</div>
                 </div>
                 <div>
-                  <div className="text-xs text-ink-400">Last run</div>
+                  <div className="text-xs text-ink-300">Last run</div>
                   <div className="text-sm">
                     {reconStatus?.lastRun
                       ? new Date(reconStatus.lastRun.startedAt).toLocaleString()
@@ -426,7 +426,7 @@ function TradingContent() {
                   </div>
                 </div>
                 <div>
-                  <div className="text-xs text-ink-400">Corrective actions</div>
+                  <div className="text-xs text-ink-300">Corrective actions</div>
                   <div className="text-lg">disabled</div>
                 </div>
               </div>
@@ -448,14 +448,14 @@ function TradingContent() {
 
               {reconFindings.length > 0 && (
                 <div>
-                  <div className="mb-1 text-xs uppercase tracking-wide text-ink-400">
+                  <div className="mb-1 text-xs uppercase tracking-wide text-ink-300">
                     Findings requiring attention
                   </div>
                   <ul className="space-y-1 text-xs">
                     {reconFindings.slice(0, 10).map((f) => (
                       <li key={f.id} className="flex items-start justify-between gap-2">
                         <span className="text-red-400">{f.code}</span>
-                        <span className="text-ink-400">
+                        <span className="text-ink-300">
                           {f.scope}
                           {f.resolutionState !== 'open' ? ` · ${f.resolutionState}` : ''}
                         </span>
@@ -467,7 +467,7 @@ function TradingContent() {
 
               {reconRuns.length > 0 && (
                 <div>
-                  <div className="mb-1 text-xs uppercase tracking-wide text-ink-400">
+                  <div className="mb-1 text-xs uppercase tracking-wide text-ink-300">
                     Recent runs
                   </div>
                   <ul className="space-y-1 text-xs">
@@ -481,7 +481,7 @@ function TradingContent() {
                               : r.healthState === 'uncertain'
                                 ? 'text-amber-400'
                                 : r.healthState === 'provider_unavailable'
-                                  ? 'text-ink-400'
+                                  ? 'text-ink-300'
                                   : 'text-red-400'
                           }
                         >

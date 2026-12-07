@@ -63,7 +63,7 @@ export function AnchorField({
           Use current time
         </button>
         {ms !== null && (
-          <span className="font-mono text-xs text-ink-400" data-testid="anchor-readout">
+          <span className="font-mono text-xs text-ink-300" data-testid="anchor-readout">
             {anchorReadout(ms)}
           </span>
         )}
@@ -73,7 +73,7 @@ export function AnchorField({
           {error}
         </p>
       ) : (
-        <p id={helpId} className="mt-1 text-xs text-ink-500">
+        <p id={helpId} className="mt-1 text-xs text-ink-300">
           {ANCHOR_HELP}
         </p>
       )}

@@ -50,9 +50,9 @@ export function StrategyCard({ strategy }: StrategyCardProps) {
               </h3>
             </Link>
             {strategy.description ? (
-              <p className="mt-1 line-clamp-2 text-xs leading-relaxed text-ink-400">{strategy.description}</p>
+              <p className="mt-1 line-clamp-2 text-xs leading-relaxed text-ink-300">{strategy.description}</p>
             ) : (
-              <p className="mt-1 text-xs italic text-ink-500">No description</p>
+              <p className="mt-1 text-xs italic text-ink-300">No description</p>
             )}
           </div>
           <Badge tone={type.tone}>{type.label}</Badge>
@@ -64,7 +64,7 @@ export function StrategyCard({ strategy }: StrategyCardProps) {
             <TimeframeWorkflow timeframes={current.config.timeframes} size="sm" />
           </div>
         ) : (
-          <div className="mb-3 rounded-md border border-dashed border-ink-600 bg-ink-850/50 px-3 py-2 text-xs text-ink-500">
+          <div className="mb-3 rounded-md border border-dashed border-ink-600 bg-ink-850/50 px-3 py-2 text-xs text-ink-300">
             No timeframes configured — set HTF bias, setup, entry in version
           </div>
         )}
@@ -74,23 +74,23 @@ export function StrategyCard({ strategy }: StrategyCardProps) {
           {current ? (
             <>
               <Badge tone="success">v{current.versionNumber} live</Badge>
-              <span className="text-ink-500">{timeframesLabel(current.config.timeframes ?? null)}</span>
+              <span className="text-ink-300">{timeframesLabel(current.config.timeframes ?? null)}</span>
             </>
           ) : draft ? (
             <>
               <Badge tone="warning">v{draft.versionNumber} draft</Badge>
-              <span className="text-ink-500">Publish to evaluate</span>
+              <span className="text-ink-300">Publish to evaluate</span>
             </>
           ) : (
             <Badge tone="neutral">No version</Badge>
           )}
-          <span className="text-ink-600">·</span>
-          <span className="text-ink-400">{type.description}</span>
+          <span aria-hidden="true" className="text-ink-600">·</span>
+          <span className="text-ink-300">{type.description}</span>
         </div>
 
         {/* Market scope */}
         {current?.config.marketScope && (
-          <div className="mb-4 text-[11px] text-ink-400">
+          <div className="mb-4 text-[11px] text-ink-300">
             {current.config.marketScope.mode === 'instruments'
               ? `${current.config.marketScope.instruments?.length ?? 0} instruments scoped`
               : 'All instruments · capped per run'}
@@ -121,7 +121,7 @@ export function StrategyCard({ strategy }: StrategyCardProps) {
               Edit draft
             </Link>
           )}
-          <div className="ml-auto text-[10px] text-ink-500">
+          <div className="ml-auto text-[10px] text-ink-300">
             {strategy.versions.length} version{strategy.versions.length === 1 ? '' : 's'}
           </div>
         </div>
@@ -135,7 +135,7 @@ export function StrategyCardGrid({ strategies }: { strategies: StrategyDetailDto
     return (
       <Card className="px-6 py-14 text-center">
         <p className="text-sm text-ink-300">No strategies yet.</p>
-        <p className="mt-1 text-xs text-ink-400">Deterministic strategies are defined with HTF bias → setup → entry timeframes.</p>
+        <p className="mt-1 text-xs text-ink-300">Deterministic strategies are defined with HTF bias → setup → entry timeframes.</p>
       </Card>
     );
   }

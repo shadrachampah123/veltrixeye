@@ -56,9 +56,9 @@ function MarketsContent() {
         actions={
           <>
             <div className="flex items-center gap-1 rounded-md border border-ink-600 bg-ink-800 p-0.5">
-              <button onClick={() => setView('overview')} className={`rounded px-2.5 py-1 text-xs font-medium ${view === 'overview' ? 'bg-ink-700 text-ink-50' : 'text-ink-400 hover:text-ink-200'}`}>Overview</button>
-              <button onClick={() => setView('watchlist')} className={`rounded px-2.5 py-1 text-xs font-medium ${view === 'watchlist' ? 'bg-ink-700 text-ink-50' : 'text-ink-400 hover:text-ink-200'}`}>Watchlist</button>
-              <button onClick={() => setView('selector')} className={`rounded px-2.5 py-1 text-xs font-medium ${view === 'selector' ? 'bg-ink-700 text-ink-50' : 'text-ink-400 hover:text-ink-200'}`}>Selector</button>
+              <button onClick={() => setView('overview')} className={`rounded px-2.5 py-1 text-xs font-medium ${view === 'overview' ? 'bg-ink-700 text-ink-50' : 'text-ink-300 hover:text-ink-200'}`}>Overview</button>
+              <button onClick={() => setView('watchlist')} className={`rounded px-2.5 py-1 text-xs font-medium ${view === 'watchlist' ? 'bg-ink-700 text-ink-50' : 'text-ink-300 hover:text-ink-200'}`}>Watchlist</button>
+              <button onClick={() => setView('selector')} className={`rounded px-2.5 py-1 text-xs font-medium ${view === 'selector' ? 'bg-ink-700 text-ink-50' : 'text-ink-300 hover:text-ink-200'}`}>Selector</button>
             </div>
             <Button variant="secondary" onClick={load}>Refresh</Button>
           </>
@@ -93,12 +93,12 @@ function MarketsContent() {
                         <Badge tone="success">connected</Badge>
                         {p.capabilities.historical ? <Badge tone="info">historical</Badge> : <Badge tone="warning">no history</Badge>}
                         {!p.capabilities.realtime && <Badge tone="neutral">no realtime (M2)</Badge>}
-                        <span className="font-mono text-xs text-ink-400">{p.capabilities.timeframes.length} timeframes · {p.capabilities.maxLookbackDays}d lookback</span>
+                        <span className="font-mono text-xs text-ink-300">{p.capabilities.timeframes.length} timeframes · {p.capabilities.maxLookbackDays}d lookback</span>
                       </div>
                     ))}
                   </div>
                 )}
-                <div className="mt-3 text-xs text-ink-500">Market data by Twelve Data. Index values (e.g. SPX500) excluded — see docs. {BRAND.safety.executionNote}.</div>
+                <div className="mt-3 text-xs text-ink-300">Market data by Twelve Data. Index values (e.g. SPX500) excluded — see docs. {BRAND.safety.executionNote}.</div>
               </div>
             </Card>
             <Card>
@@ -120,7 +120,7 @@ function MarketsContent() {
                 <div className="overflow-x-auto">
                   <table className="w-full text-sm">
                     <thead>
-                      <tr className="border-b border-ink-700 text-left text-[11px] uppercase tracking-wider text-ink-400">
+                      <tr className="border-b border-ink-700 text-left text-[11px] uppercase tracking-wider text-ink-300">
                         <th className="px-5 py-2.5 font-medium">Instrument</th>
                         {GRID_TIMEFRAMES.map((tf) => (
                           <th key={tf} className="px-3 py-2.5 text-right font-medium">{tf}</th>
@@ -133,7 +133,7 @@ function MarketsContent() {
                         <tr key={`${i.assetClass}/${i.symbol}`} className="transition-colors hover:bg-ink-750/50">
                           <td className="px-5 py-3">
                             <div className="font-medium text-ink-50">{i.symbol}</div>
-                            <div className="text-xs capitalize text-ink-400">{i.assetClass}{i.displayName ? ` · ${i.displayName}` : ''}</div>
+                            <div className="text-xs capitalize text-ink-300">{i.assetClass}{i.displayName ? ` · ${i.displayName}` : ''}</div>
                           </td>
                           {GRID_TIMEFRAMES.map((tf) => {
                             const c = coverageByKey.get(`${i.assetClass}/${i.symbol}/${tf}`);
@@ -161,7 +161,7 @@ function MarketsContent() {
                 <div className="overflow-x-auto">
                   <table className="w-full text-sm">
                     <thead>
-                      <tr className="border-b border-ink-700 text-left text-[11px] uppercase tracking-wider text-ink-400">
+                      <tr className="border-b border-ink-700 text-left text-[11px] uppercase tracking-wider text-ink-300">
                         <th className="px-5 py-2.5 font-medium">Timeframe</th>
                         <th className="px-3 py-2.5 text-right font-medium">Candle count</th>
                         <th className="px-3 py-2.5 font-medium">Earliest (UTC)</th>
@@ -171,7 +171,7 @@ function MarketsContent() {
                     <tbody className="divide-y divide-ink-750">
                       {(coverage ?? []).filter((c) => c.symbol === 'BTCUSD').length === 0 ? (
                         <tr>
-                          <td colSpan={4} className="px-5 py-3 text-xs text-ink-400">No stored coverage rows for BTCUSD.</td>
+                          <td colSpan={4} className="px-5 py-3 text-xs text-ink-300">No stored coverage rows for BTCUSD.</td>
                         </tr>
                       ) : (
                         (coverage ?? [])
@@ -277,7 +277,7 @@ function BackfillCard({ instruments, onDone }: { instruments: MarketInstrument[]
         <div>
           <Button onClick={() => void run()} disabled={busy || selected.length === 0}>{busy ? 'Backfilling…' : `Backfill ${selected.length} instrument(s)`}</Button>
         </div>
-        <p className="text-xs text-ink-400">Retention: 1m 30d · 5m 90d · 15m 180d · 1h/4h 365d · daily 5y. Ranges beyond retention rejected. M8.7 safety preserved — no live trading.</p>
+        <p className="text-xs text-ink-300">Retention: 1m 30d · 5m 90d · 15m 180d · 1h/4h 365d · daily 5y. Ranges beyond retention rejected. M8.7 safety preserved — no live trading.</p>
       </div>
     </Card>
   );

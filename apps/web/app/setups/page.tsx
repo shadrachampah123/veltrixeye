@@ -96,9 +96,9 @@ function SetupsContent() {
         actions={
           <>
             <div className="flex items-center gap-1 rounded-md border border-ink-600 bg-ink-800 p-0.5">
-              <button onClick={() => setView('cards')} className={`rounded px-2.5 py-1 text-xs font-medium ${view === 'cards' ? 'bg-ink-700 text-ink-50' : 'text-ink-400 hover:text-ink-200'}`}>Cards</button>
-              <button onClick={() => setView('table')} className={`rounded px-2.5 py-1 text-xs font-medium ${view === 'table' ? 'bg-ink-700 text-ink-50' : 'text-ink-400 hover:text-ink-200'}`}>Table</button>
-              <button onClick={() => setView('timeline')} className={`rounded px-2.5 py-1 text-xs font-medium ${view === 'timeline' ? 'bg-ink-700 text-ink-50' : 'text-ink-400 hover:text-ink-200'}`}>History</button>
+              <button onClick={() => setView('cards')} className={`rounded px-2.5 py-1 text-xs font-medium ${view === 'cards' ? 'bg-ink-700 text-ink-50' : 'text-ink-300 hover:text-ink-200'}`}>Cards</button>
+              <button onClick={() => setView('table')} className={`rounded px-2.5 py-1 text-xs font-medium ${view === 'table' ? 'bg-ink-700 text-ink-50' : 'text-ink-300 hover:text-ink-200'}`}>Table</button>
+              <button onClick={() => setView('timeline')} className={`rounded px-2.5 py-1 text-xs font-medium ${view === 'timeline' ? 'bg-ink-700 text-ink-50' : 'text-ink-300 hover:text-ink-200'}`}>History</button>
             </div>
             <LinkButton href="/workbench" variant="secondary">Workbench</LinkButton>
             <Button variant="secondary" onClick={() => void load()} disabled={loading}>{loading ? 'Loading…' : 'Refresh'}</Button>
@@ -155,7 +155,7 @@ function SetupsContent() {
           </Field>
         </div>
         <div className="border-t border-ink-700 px-5 py-3">
-          <div className="flex flex-wrap items-center gap-2 text-[11px] text-ink-400">
+          <div className="flex flex-wrap items-center gap-2 text-[11px] text-ink-300">
             <span>Setup detail includes:</span>
             <span className="rounded bg-ink-800 px-1.5 py-0.5">Market</span>
             <span className="rounded bg-ink-800 px-1.5 py-0.5">Direction</span>
@@ -177,7 +177,7 @@ function SetupsContent() {
         <SetupHistoryTimeline setups={setups} />
       )}
 
-      <p className="mt-4 text-xs text-ink-500">
+      <p className="mt-4 text-xs text-ink-300">
         Setups appear only after an explicit detection run on a published version at an explicit anchor. Scoring (M5) and lifecycle transitions (M4) live on each setup’s detail page. No background scanner creates setups on its own — scanner triggers evaluation pipeline.
       </p>
 

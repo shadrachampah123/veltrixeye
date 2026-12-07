@@ -24,7 +24,7 @@ export function AlertsTable({ alerts }: { alerts: readonly AlertDto[] }) {
     return (
       <Card className="px-6 py-14 text-center">
         <p className="text-sm text-ink-300">No alerts match this view.</p>
-        <p className="mt-1 text-xs text-ink-400">
+        <p className="mt-1 text-xs text-ink-300">
           Alerts are generated explicitly from one of your setups in the <em>confirmed</em> or <em>triggered</em> state
           whose quality score meets the version’s minimum. Use “Generate from a setup” below.
         </p>
@@ -39,7 +39,7 @@ export function AlertsTable({ alerts }: { alerts: readonly AlertDto[] }) {
         <table className="w-full min-w-[860px] text-sm">
           <caption className="sr-only">Your generated setup alerts with trigger state, score and status</caption>
           <thead>
-            <tr className="border-b border-ink-700 text-left text-[11px] uppercase tracking-wider text-ink-400">
+            <tr className="border-b border-ink-700 text-left text-[11px] uppercase tracking-wider text-ink-300">
               <th scope="col" className="px-5 py-2.5 font-medium">Alert</th>
               <th scope="col" className="px-5 py-2.5 font-medium">Instrument</th>
               <th scope="col" className="px-5 py-2.5 font-medium">Trigger</th>
@@ -59,13 +59,13 @@ export function AlertsTable({ alerts }: { alerts: readonly AlertDto[] }) {
                     <Link href={`/alerts/${alert.id}`} className="block truncate font-medium text-ink-50 hover:text-signal-400">
                       {alert.title}
                     </Link>
-                    <div className="mt-0.5 text-[11px] text-ink-500">
+                    <div className="mt-0.5 text-[11px] text-ink-300">
                       v{alert.versionNumber} · {alert.direction}
                     </div>
                   </td>
                   <td className="px-5 py-3">
                     <Monospace>{alert.instrument.symbol}</Monospace>
-                    <div className="mt-0.5 text-[11px] text-ink-500">{alert.instrument.assetClass}</div>
+                    <div className="mt-0.5 text-[11px] text-ink-300">{alert.instrument.assetClass}</div>
                   </td>
                   <td className="px-5 py-3">
                     <Badge tone="info">{triggerStateLabel(alert.triggerState)}</Badge>
@@ -81,10 +81,10 @@ export function AlertsTable({ alerts }: { alerts: readonly AlertDto[] }) {
                   <td className="px-5 py-3">
                     <Badge tone={alertStatusTone(alert.status)}>{alertStatusLabel(alert.status)}</Badge>
                   </td>
-                  <td className="px-5 py-3 text-xs text-ink-400">
+                  <td className="px-5 py-3 text-xs text-ink-300">
                     {isAcknowledged(alert) ? formatDateTime(alert.acknowledgedAt) : '—'}
                   </td>
-                  <td className="px-5 py-3 text-xs text-ink-400">{formatDateTime(alert.createdAt)}</td>
+                  <td className="px-5 py-3 text-xs text-ink-300">{formatDateTime(alert.createdAt)}</td>
                   <td className="px-5 py-3 text-right">
                     <Link href={`/alerts/${alert.id}`} className="text-xs text-signal-400 hover:underline">
                       View
@@ -114,7 +114,7 @@ export function AlertsNeverGeneratedState() {
   return (
     <Card className="px-6 py-14 text-center">
       <p className="text-sm text-ink-300">You have not generated any alerts yet.</p>
-      <p className="mx-auto mt-1 max-w-lg text-xs text-ink-400">
+      <p className="mx-auto mt-1 max-w-lg text-xs text-ink-300">
         An alert is created explicitly from one of your setups — there is no background scanner in this milestone, so
         nothing is generated for you automatically.
       </p>

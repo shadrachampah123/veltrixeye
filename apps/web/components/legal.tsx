@@ -58,7 +58,7 @@ export function LegalNav({ current }: { current?: string }) {
  */
 export function LegalFooter({ className = '' }: { className?: string }) {
   return (
-    <nav aria-label="Legal" className={`flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-[11px] text-ink-500 ${className}`.trim()}>
+    <nav aria-label="Legal" className={`flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-[11px] text-ink-300 ${className}`.trim()}>
       {LEGAL_NAV.map((item) => (
         <Link key={item.href} href={item.href} className="hover:text-ink-200 hover:underline">
           {item.label}
@@ -75,7 +75,7 @@ export function LegalPageView({ page }: { page: LegalPageCopy }) {
       <LegalReviewBanner />
       <header className="mb-6">
         <h1 className="text-2xl font-semibold tracking-tight text-ink-50">{page.title}</h1>
-        <p className="mt-2 text-sm leading-relaxed text-ink-400">{page.summary}</p>
+        <p className="mt-2 text-sm leading-relaxed text-ink-300">{page.summary}</p>
       </header>
       <LegalNav current={page.href} />
       <div className="space-y-8">

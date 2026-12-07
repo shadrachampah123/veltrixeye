@@ -52,14 +52,14 @@ function StatCard({ label, value, sub, href, tone }: { label: string; value: str
       <Card className="group px-5 py-4 transition-all hover:border-ink-600 hover:shadow-md hover:shadow-black/20">
         <div className="flex items-start justify-between">
           <div>
-            <div className="text-[11px] uppercase tracking-wider text-ink-400">{label}</div>
+            <div className="text-[11px] uppercase tracking-wider text-ink-300">{label}</div>
             <div className="mt-1 flex items-center gap-2">
               <span className="font-mono text-2xl font-semibold text-ink-50 group-hover:text-signal-400">{value}</span>
               {tone && <Badge tone={tone === 'success' ? 'success' : tone === 'warning' ? 'warning' : tone === 'info' ? 'info' : 'neutral'}>{tone}</Badge>}
             </div>
-            <div className="mt-1 text-xs text-ink-400">{sub}</div>
+            <div className="mt-1 text-xs text-ink-300">{sub}</div>
           </div>
-          <span className="text-ink-600 group-hover:text-ink-400">→</span>
+          <span aria-hidden="true" className="text-ink-600 group-hover:text-ink-400">→</span>
         </div>
       </Card>
     </Link>
@@ -72,7 +72,7 @@ export function DashboardRecentSetups({ setups }: { setups: SetupDto[] }) {
     return (
       <Card>
         <CardHeader title="Recent Setups" subtitle="Latest detected signals — newest first" actions={<Link href="/setups" className="text-xs text-signal-400 hover:underline">View all →</Link>} />
-        <div className="px-5 py-8 text-center text-sm text-ink-400">No setups yet. Run detection from workbench.</div>
+        <div className="px-5 py-8 text-center text-sm text-ink-300">No setups yet. Run detection from workbench.</div>
       </Card>
     );
   }
@@ -98,11 +98,11 @@ export function DashboardWorkflowIntro() {
           <WorkflowStep icon="◉" title="Setup" desc="Pattern & structure detection on setup timeframe. Generates confirmed setups." tone="success" />
           <WorkflowStep icon="◎" title="Entry" desc="Precise entry timing, SL/TP, R/R calculation. Entry timeframe for execution level." tone="warning" />
         </div>
-        <div className="rounded-md border border-ink-700 bg-ink-850/50 p-3 text-xs leading-relaxed text-ink-400">
+        <div className="rounded-md border border-ink-700 bg-ink-850/50 p-3 text-xs leading-relaxed text-ink-300">
           <strong className="text-ink-200">How it works:</strong> Define a deterministic strategy with 3 timeframes (HTF bias, setup, entry) and rule groups. Evaluate at an explicit anchor (no wall clock), detect setups (idempotent per version/instrument/direction/anchor), score quality (M5 engine), transition lifecycle (M4 state machine), generate alerts (stub ledger — no real delivery yet). All steps are explicit and audited.
         </div>
         <div className="flex flex-wrap gap-2">
-          <Link href="/workbench" className="inline-flex items-center justify-center rounded-md bg-signal-600 px-4 py-2 text-sm font-medium text-white hover:bg-signal-500">
+          <Link href="/workbench" className="inline-flex items-center justify-center rounded-md bg-signal-600 px-4 py-2 text-sm font-medium text-ink-950 hover:bg-signal-500">
             Open Workbench →
           </Link>
           <Link href="/strategies" className="inline-flex items-center justify-center rounded-md border border-ink-600 bg-ink-800 px-4 py-2 text-sm font-medium text-ink-100 hover:bg-ink-700">
@@ -143,7 +143,7 @@ export function DashboardScannerWorkspace({
       <Card>
         <CardHeader title="Scanner Workspace" subtitle="Live market scanning — production data flow" />
         {unavailable === 'forbidden' ? (
-          <div className="space-y-2 px-5 py-6 text-sm text-ink-400">
+          <div className="space-y-2 px-5 py-6 text-sm text-ink-300">
             <p>
               <strong className="text-ink-200">Live scanning is included with Pro and Elite.</strong> The current plan does
               not include the scanner, so no scan status is shown here.
@@ -153,11 +153,11 @@ export function DashboardScannerWorkspace({
             </Link>
           </div>
         ) : unavailable === 'error' ? (
-          <div className="px-5 py-6 text-sm text-ink-400">
+          <div className="px-5 py-6 text-sm text-ink-300">
             Scanner status is unavailable right now. Reload the page to read it again.
           </div>
         ) : (
-          <div className="px-5 py-6 text-sm text-ink-400">Loading scanner health…</div>
+          <div className="px-5 py-6 text-sm text-ink-300">Loading scanner health…</div>
         )}
       </Card>
     );
@@ -172,20 +172,20 @@ export function DashboardScannerWorkspace({
       />
       <div className="grid gap-4 p-5 sm:grid-cols-2">
         <div className="rounded-md border border-ink-700 bg-ink-850/50 p-3">
-          <div className="text-[11px] uppercase tracking-wider text-ink-400">Last Run</div>
+          <div className="text-[11px] uppercase tracking-wider text-ink-300">Last Run</div>
           <div className="mt-1 text-sm text-ink-100">
             {health.lastSuccessfulRun ? new Date(health.lastSuccessfulRun.finishedAt ?? health.lastSuccessfulRun.startedAt).toLocaleString() : 'Never'}
           </div>
-          <div className="mt-1 text-xs text-ink-400">
+          <div className="mt-1 text-xs text-ink-300">
             {health.lastRun ? `${health.lastRun.strategiesScanned} strategies · ${health.lastRun.instrumentsScanned} instruments · ${health.lastRun.setupsDetected} detections` : 'No run data'}
           </div>
         </div>
         <div className="rounded-md border border-ink-700 bg-ink-850/50 p-3">
-          <div className="text-[11px] uppercase tracking-wider text-ink-400">Data Freshness</div>
+          <div className="text-[11px] uppercase tracking-wider text-ink-300">Data Freshness</div>
           <div className="mt-1 text-sm text-ink-100">
             {health.dataFreshness.newestCandleTime ? new Date(health.dataFreshness.newestCandleTime).toLocaleString() : 'No candles'}
           </div>
-          <div className="mt-1 text-xs text-ink-400">{health.dataFreshness.staleRejectionCount} stale rejections (24h) · {health.recentFailures} failures (1h)</div>
+          <div className="mt-1 text-xs text-ink-300">{health.dataFreshness.staleRejectionCount} stale rejections (24h) · {health.recentFailures} failures (1h)</div>
         </div>
       </div>
     </Card>

@@ -196,7 +196,7 @@ function SetupDetailContent() {
       <AppShell>
         <Card className="px-6 py-14 text-center">
           <p className="text-sm text-ink-300">Setup not found.</p>
-          <p className="mt-1 text-xs text-ink-400">It may belong to another account, or it may never have existed.</p>
+          <p className="mt-1 text-xs text-ink-300">It may belong to another account, or it may never have existed.</p>
           <LinkButton href="/setups" variant="secondary" className="mt-3">
             Back to setups
           </LinkButton>
@@ -262,7 +262,7 @@ function SetupDetailContent() {
                     entry: '15m',
                   }}
                 />
-                <p className="mt-2 text-[11px] text-ink-500">
+                <p className="mt-2 text-[11px] text-ink-300">
                   Timeframes shown are illustrative — actual timeframes are stored in strategy version config. This setup was detected at anchor {new Date(detail.setup.asOfMs).toISOString()} using deterministic evaluation.
                 </p>
               </div>
@@ -270,15 +270,15 @@ function SetupDetailContent() {
               {/* Entry / SL / TP visualization */}
               <div className="grid gap-3 sm:grid-cols-3">
                 <div className="rounded-lg border border-ink-700 bg-ink-850/50 p-3">
-                  <div className="text-[11px] uppercase tracking-wider text-ink-400">Entry & Risk</div>
+                  <div className="text-[11px] uppercase tracking-wider text-ink-300">Entry & Risk</div>
                   <div className="mt-2 space-y-1 font-mono text-xs">
                     <div>Entry: <span className="text-ink-100">{formatPrice(detail.setup.entryPrice)}</span></div>
                     <div>Stop: <span className="text-danger-450">{formatPrice(detail.setup.stopLossPrice)}</span></div>
-                    <div className="text-[11px] text-ink-500">Risk = |Entry - SL|</div>
+                    <div className="text-[11px] text-ink-300">Risk = |Entry - SL|</div>
                   </div>
                 </div>
                 <div className="rounded-lg border border-ink-700 bg-ink-850/50 p-3">
-                  <div className="text-[11px] uppercase tracking-wider text-ink-400">Take Profits & R:R</div>
+                  <div className="text-[11px] uppercase tracking-wider text-ink-300">Take Profits & R:R</div>
                   <div className="mt-2 space-y-1 font-mono text-xs">
                     <div>TP1: <span className="text-signal-400">{formatPrice(detail.setup.tp1Price)}</span> · R:R {detail.setup.entryPrice && detail.setup.stopLossPrice && detail.setup.tp1Price ? ((Math.abs(detail.setup.tp1Price - detail.setup.entryPrice) / Math.abs(detail.setup.entryPrice - detail.setup.stopLossPrice)).toFixed(2) + 'R') : '—'}</div>
                     <div>TP2: <span className="text-ink-300">{formatPrice(detail.setup.tp2Price)}</span></div>
@@ -286,11 +286,11 @@ function SetupDetailContent() {
                   </div>
                 </div>
                 <div className="rounded-lg border border-ink-700 bg-ink-850/50 p-3">
-                  <div className="text-[11px] uppercase tracking-wider text-ink-400">Quality & Conditions</div>
+                  <div className="text-[11px] uppercase tracking-wider text-ink-300">Quality & Conditions</div>
                   <div className="mt-2 space-y-1 text-xs">
                     <div>Quality: <span className="font-mono text-ink-100">{detail.setup.qualityScore ?? 'Not scored'}</span> {detail.setup.qualityScore !== null && <Badge tone={detail.setup.qualityScore >= 75 ? 'success' : detail.setup.qualityScore >= 50 ? 'info' : 'warning'}>{detail.setup.qualityScore >= 75 ? 'High' : detail.setup.qualityScore >= 50 ? 'Medium' : 'Low'}</Badge>}</div>
                     <div>Status: <Badge tone={setupStateTone(detail.setup.state)}>{setupStateLabel(detail.setup.state)}</Badge></div>
-                    <div className="text-[11px] text-ink-500">Conditions breakdown in scoring panel</div>
+                    <div className="text-[11px] text-ink-300">Conditions breakdown in scoring panel</div>
                   </div>
                 </div>
               </div>
@@ -338,7 +338,7 @@ function SetupDetailContent() {
           </div>
 
           {/* Safety footer */}
-          <div className="rounded-md border border-ink-700 bg-ink-800 px-4 py-3 text-xs leading-relaxed text-ink-400">
+          <div className="rounded-md border border-ink-700 bg-ink-800 px-4 py-3 text-xs leading-relaxed text-ink-300">
             <strong className="text-ink-200">M8.7 Safety preserved:</strong> This setup detail view shows market, direction, timeframe (HTF→setup→entry), entry, SL, TP, R/R, quality/conditions, status — all from API. No live trading, no order submission, automation OFF, drawdown protection active, kill-switch enforced. Scoring is append-only, transitions are state-machine validated.
           </div>
         </div>

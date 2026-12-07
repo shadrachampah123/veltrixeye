@@ -92,7 +92,7 @@ function BacktestsContent() {
 
       {runs === null ? <Spinner label="Loading your backtests" /> : <BacktestHistoryTable runs={runs} />}
 
-      <p className="mt-4 text-xs text-ink-500">
+      <p className="mt-4 text-xs text-ink-300">
         A run reads the shared candle store only — it never calls a market-data provider and never writes a live setup.
         {backtestHistoryCopy().footnote}
       </p>

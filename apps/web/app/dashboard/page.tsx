@@ -138,7 +138,7 @@ function DashboardContent() {
                   <StrategyCardGrid strategies={strategies ?? []} />
                   {(strategySummaries?.length ?? 0) === 0 && (
                     <div className="mt-4 text-center">
-                      <Link href="/strategies/new" className="inline-flex items-center justify-center rounded-md bg-signal-600 px-4 py-2 text-sm font-medium text-white hover:bg-signal-500">
+                      <Link href="/strategies/new" className="inline-flex items-center justify-center rounded-md bg-signal-600 px-4 py-2 text-sm font-medium text-ink-950 hover:bg-signal-500">
                         Create first strategy
                       </Link>
                     </div>
@@ -162,23 +162,23 @@ function DashboardContent() {
                 <div className="space-y-2 p-4">
                   <Link href="/markets" className="flex items-center justify-between rounded-md border border-ink-700 bg-ink-800 px-3 py-2.5 text-sm hover:bg-ink-750">
                     <span className="text-ink-100">Browse Markets & Watchlist</span>
-                    <span className="text-ink-500">→</span>
+                    <span aria-hidden="true" className="text-ink-400">→</span>
                   </Link>
                   <Link href="/workbench" className="flex items-center justify-between rounded-md border border-ink-700 bg-ink-800 px-3 py-2.5 text-sm hover:bg-ink-750">
                     <span className="text-ink-100">Evaluate → Detect → Score</span>
-                    <span className="text-ink-500">→</span>
+                    <span aria-hidden="true" className="text-ink-400">→</span>
                   </Link>
                   <Link href="/setups" className="flex items-center justify-between rounded-md border border-ink-700 bg-ink-800 px-3 py-2.5 text-sm hover:bg-ink-750">
                     <span className="text-ink-100">Setup History & Lifecycle</span>
-                    <span className="text-ink-500">→</span>
+                    <span aria-hidden="true" className="text-ink-400">→</span>
                   </Link>
                   <Link href="/trading" className="flex items-center justify-between rounded-md border border-ink-700 bg-ink-800 px-3 py-2.5 text-sm hover:bg-ink-750">
                     <span className="text-ink-100">Trading Safety & Paper Sim</span>
-                    <span className="text-ink-500">→</span>
+                    <span aria-hidden="true" className="text-ink-400">→</span>
                   </Link>
                   <Link href="/settings" className="flex items-center justify-between rounded-md border border-ink-700 bg-ink-800 px-3 py-2.5 text-sm hover:bg-ink-750">
                     <span className="text-ink-100">Settings & Subscription</span>
-                    <span className="text-ink-500">→</span>
+                    <span aria-hidden="true" className="text-ink-400">→</span>
                   </Link>
                 </div>
               </Card>
@@ -190,14 +190,14 @@ function DashboardContent() {
                     <div className="flex h-8 w-8 items-center justify-center rounded-md bg-signal-600 font-mono text-xs font-bold text-white">{BRAND.short}</div>
                     <div>
                       <div className="text-sm font-semibold text-ink-50">{BRAND.name}</div>
-                      <div className="text-[11px] text-ink-400">{BRAND.description}</div>
+                      <div className="text-[11px] text-ink-300">{BRAND.description}</div>
                     </div>
                   </div>
                   <div className="mt-3 grid grid-cols-2 gap-2 text-[11px]">
-                    <div className="rounded bg-ink-850 px-2 py-1.5 text-ink-400">Automation OFF</div>
-                    <div className="rounded bg-ink-850 px-2 py-1.5 text-ink-400">Paper only</div>
-                    <div className="rounded bg-ink-850 px-2 py-1.5 text-ink-400">Drawdown protected</div>
-                    <div className="rounded bg-ink-850 px-2 py-1.5 text-ink-400">Kill-switch active</div>
+                    <div className="rounded bg-ink-850 px-2 py-1.5 text-ink-300">Automation OFF</div>
+                    <div className="rounded bg-ink-850 px-2 py-1.5 text-ink-300">Paper only</div>
+                    <div className="rounded bg-ink-850 px-2 py-1.5 text-ink-300">Drawdown protected</div>
+                    <div className="rounded bg-ink-850 px-2 py-1.5 text-ink-300">Kill-switch active</div>
                   </div>
                 </div>
               </Card>

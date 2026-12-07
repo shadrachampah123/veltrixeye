@@ -11,10 +11,10 @@ const BUTTON_BASE =
   'inline-flex items-center justify-center gap-2 rounded-md px-3.5 py-2 text-sm font-medium transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-signal-500 disabled:opacity-50 disabled:pointer-events-none';
 
 const BUTTON_VARIANTS: Record<ButtonVariant, string> = {
-  primary: 'bg-signal-600 text-white hover:bg-signal-500',
+  primary: 'bg-signal-600 text-ink-950 hover:bg-signal-500',
   secondary: 'bg-ink-700 text-ink-100 hover:bg-ink-600 border border-ink-600',
   ghost: 'text-ink-300 hover:text-ink-100 hover:bg-ink-750',
-  danger: 'bg-danger-450/15 text-danger-450 border border-danger-450/40 hover:bg-danger-450/25',
+  danger: 'bg-danger-450/15 text-danger-450 border border-danger-450/40 hover:border-danger-450/80',
 };
 
 /** The shared button styling, so a link and a button can look identical. */
@@ -79,7 +79,7 @@ export function Field({
 export function Input({ className = '', ...props }: React.InputHTMLAttributes<HTMLInputElement>) {
   return (
     <input
-      className={`w-full rounded-md border border-ink-600 bg-ink-850 px-3 py-2 text-sm text-ink-100 placeholder:text-ink-300 focus:border-signal-500 focus:outline-none focus:ring-1 focus:ring-signal-500/50 ${className}`}
+      className={`w-full rounded-md border border-ink-400 bg-ink-850 px-3 py-2 text-sm text-ink-100 placeholder:text-ink-300 focus:border-signal-500 focus:outline-none focus:ring-1 focus:ring-signal-500/50 ${className}`}
       {...props}
     />
   );
@@ -88,7 +88,7 @@ export function Input({ className = '', ...props }: React.InputHTMLAttributes<HT
 export function TextArea({ className = '', ...props }: React.TextareaHTMLAttributes<HTMLTextAreaElement>) {
   return (
     <textarea
-      className={`w-full rounded-md border border-ink-600 bg-ink-850 px-3 py-2 text-sm text-ink-100 placeholder:text-ink-300 focus:border-signal-500 focus:outline-none focus:ring-1 focus:ring-signal-500/50 ${className}`}
+      className={`w-full rounded-md border border-ink-400 bg-ink-850 px-3 py-2 text-sm text-ink-100 placeholder:text-ink-300 focus:border-signal-500 focus:outline-none focus:ring-1 focus:ring-signal-500/50 ${className}`}
       {...props}
     />
   );
@@ -97,7 +97,7 @@ export function TextArea({ className = '', ...props }: React.TextareaHTMLAttribu
 export function Select({ className = '', children, ...props }: React.SelectHTMLAttributes<HTMLSelectElement>) {
   return (
     <select
-      className={`w-full appearance-none rounded-md border border-ink-600 bg-ink-850 px-3 py-2 text-sm text-ink-100 focus:border-signal-500 focus:outline-none focus:ring-1 focus:ring-signal-500/50 ${className}`}
+      className={`w-full appearance-none rounded-md border border-ink-400 bg-ink-850 px-3 py-2 text-sm text-ink-100 focus:border-signal-500 focus:outline-none focus:ring-1 focus:ring-signal-500/50 ${className}`}
       {...props}
     >
       {children}
