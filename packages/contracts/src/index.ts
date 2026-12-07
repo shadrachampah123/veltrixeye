@@ -24,6 +24,7 @@ export * from './billing-fx-source.js';
 export * from './billing-provider.js';
 export * from './billing-customer.js';
 export * from './billing-payment-evidence.js';
+export * from './billing-cancellation.js';
 export * from './billing-checkout.js';
 export * from './billing-portal.js';
 export * from './billing-payment-records.js';
