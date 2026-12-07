@@ -29,6 +29,13 @@ const API_LOG = path.join(OUT_DIR, 'api.log');
 
 const PG_PORT = 5541;
 const API_PORT = 4100;
+/**
+ * Stage A / PR 2 — HMAC secret for signed client-IP forwarding, generated fresh for every
+ * run and handed to BOTH the API (verifier) and the web server (signer). Never committed,
+ * never a production value; it exists only inside this process tree.
+ */
+const CLIENT_IP_SECRET = randomBytes(32).toString('hex');
+const CLIENT_IP_HEADER = 'x-veltrixeye-client';
 const STUB_PORT = 4101;
 const WEB_PORT = 3100;
 const WEB = `http://127.0.0.1:${WEB_PORT}`;
@@ -788,7 +795,7 @@ async function webSmoke(ctx) {
   await new Promise((resolve, reject) => {
     const b = spawn(process.execPath, [path.join(REPO_ROOT, 'node_modules', '.bin', 'next'), 'build'], {
       cwd: WEB_DIR,
-      env: { ...process.env, API_INTERNAL_BASE: API, NEXT_TELEMETRY_DISABLED: '1' },
+      env: { ...process.env, API_INTERNAL_BASE: API, CLIENT_IP_SIGNING_SECRET: CLIENT_IP_SECRET, NEXT_TELEMETRY_DISABLED: '1' },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     let out = '';
@@ -798,6 +805,7 @@ async function webSmoke(ctx) {
   });
   const web = child('web', process.execPath, [path.join(REPO_ROOT, 'node_modules', '.bin', 'next'), 'start', '--port', String(WEB_PORT), '--hostname', '127.0.0.1'], {
     API_INTERNAL_BASE: API,
+    CLIENT_IP_SIGNING_SECRET: CLIENT_IP_SECRET,
     NEXT_TELEMETRY_DISABLED: '1',
   }, path.join(OUT_DIR, 'web.log'), WEB_DIR);
   try {
@@ -864,6 +872,34 @@ async function webSmoke(ctx) {
     const proxiedAnon = await fetch(`${WEB}/api/users/me`);
     check('web: /api/users/me through the proxy without a session → 401', proxiedAnon.status === 401, `HTTP ${proxiedAnon.status}`);
 
+    // Stage A / PR 2 — signed client-IP forwarding through the REAL proxy (middleware → rewrite → API).
+    // Locally there is no Vercel edge, so both servers run with CLIENT_IP_SIGNING_SECRET and the journey
+    // presents the browser address in the header Vercel's edge sets. Unsigned proxied traffic shares the
+    // loopback bucket here — the local stand-in for the shared Vercel-egress bucket.
+    const loginViaWeb = (headers) =>
+      fetch(`${WEB}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', ...headers },
+        body: JSON.stringify({ email: 'nobody-e2e-signed-ip@example.com', password: 'wrong-password-42' }),
+      });
+    const unsignedCodes = [];
+    for (let i = 0; i < 11; i++) unsignedCodes.push((await loginViaWeb({})).status);
+    check('web: unsigned proxied logins share one bucket (10 × 401 then 429) — the fail-safe when no signature is present', unsignedCodes.slice(0, 10).every((c) => c === 401) && unsignedCodes[10] === 429, unsignedCodes.join(','));
+    const forgedViaWeb = await loginViaWeb({ 'x-vercel-forwarded-for': '203.0.113.201', [CLIENT_IP_HEADER]: 'v1.forged.by-the-browser' });
+    check('web: a browser-supplied identity header is replaced by the middleware signature → fresh per-browser bucket (401, not the exhausted shared 429)', forgedViaWeb.status === 401, `HTTP ${forgedViaWeb.status}`);
+    const aliceCodes = [];
+    for (let i = 0; i < 9; i++) aliceCodes.push((await loginViaWeb({ 'x-vercel-forwarded-for': '203.0.113.201' })).status);
+    const aliceEleventh = (await loginViaWeb({ 'x-vercel-forwarded-for': '203.0.113.201' })).status;
+    check('web: ten signed logins from one browser exhaust ITS bucket; the eleventh is 429', aliceCodes.every((c) => c === 401) && aliceEleventh === 429, `${aliceCodes.join(',')},${aliceEleventh}`);
+    const bobViaWeb = await loginViaWeb({ 'x-vercel-forwarded-for': '203.0.113.202' });
+    check('web: a second browser with a valid signature gets an independent bucket (401 while the first is limited)', bobViaWeb.status === 401, `HTTP ${bobViaWeb.status}`);
+    const forgedDirect = await fetch(`${API}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-forwarded-for': ctx.ip(78), [CLIENT_IP_HEADER]: 'v1.forged.by-the-browser' },
+      body: JSON.stringify({ email: 'nobody-e2e-signed-ip@example.com', password: 'wrong-password-42' }),
+    });
+    check('api: a forged identity header sent DIRECTLY to the API is ignored (401 from the auth guard, never trusted, never a 5xx)', forgedDirect.status === 401, `HTTP ${forgedDirect.status}`);
+
     // Sign in THROUGH the web origin: the API's Set-Cookie must survive the proxy.
     const loginRes = await fetch(`${WEB}/api/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-forwarded-for': ctx.ip(20) }, body: JSON.stringify({ email: 'alice@e2e.example', password: PASSWORD2 }) });
     const setCookie = loginRes.headers.getSetCookie?.()[0] ?? '';
@@ -905,6 +941,7 @@ async function main() {
     HOST: '127.0.0.1',
     COOKIE_SECURE: 'never',
     TRUSTED_PROXY_CIDRS: '127.0.0.1/32,::1/128',
+    CLIENT_IP_SIGNING_SECRET: CLIENT_IP_SECRET,
     TWELVE_DATA_API_KEY: 'synthetic-e2e-key',
     TWELVE_DATA_BASE_URL: `http://127.0.0.1:${STUB_PORT}`,
     NOTIFICATION_WORKER_TOKEN: 'e2e-notification-token',

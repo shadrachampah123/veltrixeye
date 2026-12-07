@@ -35,6 +35,8 @@ git-ignored and never contain values you would commit.
 | `SESSION_TTL_DAYS` | int 1–90 | `30` | session lifetime. |
 | `LOG_LEVEL` | string | `info` | fastify log level. |
 | `TRUSTED_PROXY_CIDRS` | comma/space-separated CIDRs, IPs, or `loopback`\|`linklocal`\|`uniquelocal` | Cloudflare edge + Render-internal ranges | **Security boundary**: the only proxies allowed to speak for the client in `X-Forwarded-For`. Decides `req.ip`, which keys every rate limit and is stored in `audit_events.ip` / `sessions.ip`. Replaces (never appends to) the default; a `/0` or malformed entry fails the boot. See [Client IP attribution](#client-ip-attribution-trusted_proxy_cidrs). |
+| `CLIENT_IP_SIGNING_SECRET` | secret, ≥ 32 printable chars | *(empty = feature off)* | Stage A PR 2. HMAC-SHA256 key the API uses to **verify** the signed client identity (`X-VeltrixEye-Client`) the web app attaches to `/api/*` rewrites, so rate limits key on the real browser address instead of the shared Vercel-egress bucket. Must equal the web app's `CLIENT_IP_SIGNING_SECRET`. **Server-only, never logged.** A present value shorter than 32 chars or containing whitespace fails the boot. Generate: `openssl rand -hex 32`. Rollout/rotation: [below](#signed-client-ip-forwarding-client_ip_signing_secret). |
+| `CLIENT_IP_SIGNING_SECRET_PREVIOUS` | secret, ≥ 32 printable chars | *(empty = none)* | Verification-only copy of the previous key, kept during a rotation so tokens minted just before the switch still verify. Clear ≥ 2 minutes after the web app signs with the new key. |
 | `TWELVE_DATA_API_KEY` | secret, ≤128 chars | *(empty = no market data)* | M2 primary provider key. **Server-side only** — never in the repo, image, or browser. Unset: API boots, market routes answer 502. Production display requires a Business (Venture+) plan — see [provider-licensing.md](./provider-licensing.md). |
 | `TWELVE_DATA_BASE_URL` | URL | `https://api.twelvedata.com` | Provider REST base (override for tests only). |
 | `TWELVE_DATA_TIMEOUT_MS` | int 1000–120000 | `15000` | Per-request upstream timeout. |
@@ -147,17 +149,155 @@ Rules and consequences:
   <https://www.cloudflare.com/ips-v4> / <https://www.cloudflare.com/ips-v6>
   and update `apps/api/src/trust-proxy.ts`.
 
-**Known limit — Vercel-proxied traffic.** The web app rewrites `/api/*`
-server-side (`next.config.mjs`), so those requests reach Cloudflare from a
-**Vercel egress** address. Vercel publishes no egress range, so that hop cannot
-be pinned by default: `req.ip` resolves to the Vercel egress address and all
-web-proxied callers share one rate-limit bucket. This is coarser than ideal but
-never attacker-chosen, and it is the reason the API's own origin
-(`*.onrender.com`) is the one that must be spoof-proof. The remedy is
-configuration, not code: enable **Vercel Static IPs** (paid add-on) and add the
-fixed egress addresses to `TRUSTED_PROXY_CIDRS`. Vercel overwrites
-`X-Forwarded-For` rather than appending to it, so once that hop is trusted the
-walk lands on the browser address Vercel vouches for.
+**Known limit — Vercel-proxied traffic (solved by signed forwarding, below).**
+The web app rewrites `/api/*` server-side (`next.config.mjs`), so those
+requests reach Cloudflare from a **Vercel egress** address. Vercel publishes no
+egress range, so that hop cannot be pinned by CIDR: on the proxy-trust path
+alone, `req.ip` resolves to the Vercel egress address and all web-proxied
+callers share one rate-limit bucket. That is coarser than ideal but never
+attacker-chosen, and it is the reason the API's own origin (`*.onrender.com`)
+is the one that must be spoof-proof. Since Stage A PR 2 the web app attaches a
+**signed** client identity to every `/api/*` rewrite and the API keys its
+limiter on the verified address instead of `req.ip` — see the next section. The
+CIDR walk is unchanged and remains the fallback for every request without a
+valid token. (Vercel Static IPs + `TRUSTED_PROXY_CIDRS` would also pin the hop,
+but that is a paid add-on this project does not use.)
+
+### Signed client-IP forwarding (`CLIENT_IP_SIGNING_SECRET`)
+
+Without a shared secret nothing changes: the feature is **off** on both sides
+and behaviour is exactly as described above.
+
+| side | variable | role |
+|---|---|---|
+| `apps/api` | `CLIENT_IP_SIGNING_SECRET` | HMAC-SHA256 key the API **verifies** tokens with. Empty = feature off. |
+| `apps/api` | `CLIENT_IP_SIGNING_SECRET_PREVIOUS` | optional, verification-only key kept during a rotation. Empty = none. |
+| `apps/web` | `CLIENT_IP_SIGNING_SECRET` | the **same value**; `apps/web/middleware.ts` signs with it. Empty or shorter than 32 characters = the middleware forwards no token. Not `NEXT_PUBLIC_*` — server-side only. |
+
+How it works (code: `apps/web/middleware.ts`, `apps/web/lib/client-ip-signing.ts`,
+`apps/api/src/client-identity.ts`):
+
+1. The browser calls same-origin `/api/*`. Vercel's edge overwrites the address
+   headers on every request (`x-vercel-forwarded-for`, `x-real-ip`,
+   `x-forwarded-for` — see <https://vercel.com/docs/headers/request-headers>),
+   so when `middleware.ts` runs the real client address is known and is **not**
+   client-controlled. The middleware reads it only from `x-vercel-forwarded-for`
+   / `x-real-ip` (never the raw `x-forwarded-for`, which a proxy layered in
+   front of Vercel could rewrite).
+2. It deletes any `X-VeltrixEye-Client` header the browser sent, then sets its
+   own: `v1.<issued-at>.<nonce>.<client-ip>.<HMAC-SHA256>` over the preceding
+   fields, and lets the rewrite proceed. The token is a *request* header: the
+   browser never sees it.
+3. The API verifies: format and version, `net.isIP` on the address, timestamp
+   (≤ 60 s old, ≤ 30 s ahead), HMAC in constant time against the current then
+   the previous secret, and a single-use nonce (in-memory replay cache). Any
+   failure ⇒ the request is keyed on `req.ip` as before and the reason is
+   logged once per process through the production logger
+   (`[client-identity] signed client header rejected (reason=…)`, level warn;
+   never the token, secret or address).
+4. `@fastify/rate-limit` keys on the verified address for every route (global
+   300/min and all per-route limits — one `keyGenerator` in `app.ts`), so each
+   browser behind the web app gets its own bucket. `audit_events.ip` and
+   `sessions.ip` still record `req.ip`; that is unchanged in this PR.
+
+**Generation** (run anywhere with OpenSSL; never reuse another secret):
+
+```sh
+openssl rand -hex 32        # 64 hex characters = 256 bits
+```
+
+Store the output only in the platform secret stores below. Do not commit it,
+paste it into chats, or put it in `.env` files that get shared.
+
+**Configuration (owner-controlled; nothing is configured by this PR):**
+
+| environment | where | value |
+|---|---|---|
+| API — Render web service | Environment → add `CLIENT_IP_SIGNING_SECRET` (and later `CLIENT_IP_SIGNING_SECRET_PREVIOUS` during rotation) | the generated secret |
+| Web — Vercel project | Settings → Environment Variables → `CLIENT_IP_SIGNING_SECRET`, type **Sensitive** (Vercel's write-only *Secret* type), **Production only** by default — see "Scope and sensitivity in Vercel" below | the **same** generated secret |
+
+No `TRUSTED_PROXY_CIDRS` change is needed. The Free plan is unaffected: the
+mechanism uses no paid feature.
+
+**Scope and sensitivity in Vercel (required):**
+
+- Mark the variable **Sensitive** — Vercel's write-only type (called *Secret*
+  in dashboards since 2026; variables created as *Sensitive* earlier keep
+  working as Secrets). Its value then cannot be read back in the dashboard or
+  API, and Vercel redacts it from build logs (values of 32+ characters). The
+  middleware reads it **at runtime** — `process.env.CLIENT_IP_SIGNING_SECRET`
+  is looked up when the Edge function runs and is not inlined into the build
+  (verified against the compiled `middleware.js`) — so the write-only type has
+  no functional cost.
+- Enable it for **Production only**. Enable **Preview** only when
+  preview-environment testing of the signing is deliberately required: a
+  Preview deployment is built from an arbitrary branch, is reachable by anyone
+  with its URL, and — when its `API_INTERNAL_BASE` is the Production API —
+  would have to carry the Production secret, which
+  [deployment.md](./deployment.md) forbids ("Never put Production secrets in
+  Preview"). The two-network login test under *Rollout* verifies the feature in
+  Production without that exposure. Leave **Development** off: local
+  `next dev` / `next start` never need to sign, and without Vercel's edge
+  headers the middleware signs nothing anyway.
+- Why this matters: whoever holds this key can mint client identities for the
+  API's rate limiter through the web path (the web deployment becomes an
+  identity authority — see the threat table in
+  [security.md](./security.md#signed-client-ip-forwarding-stage-a-pr-2--2026-12-06-checkpoint)).
+  Every environment that holds it must be one you would trust with that role.
+
+**Rollout (zero-downtime order):**
+
+1. Set `CLIENT_IP_SIGNING_SECRET` on the **API** first and deploy. The API
+   logs `[client-identity] signed client-IP forwarding: enabled` at boot
+   (production logger; the development logger is off); until the web app
+   signs, every request still falls back to `req.ip` — nothing changes for
+   users.
+2. Set the **same** value on the **Vercel** project (type **Sensitive**,
+   **Production** only — see "Scope and sensitivity in Vercel") and redeploy
+   the web app.
+   From then on web-proxied traffic is limited per browser. The API log line
+   `rejected (reason=…)` should stay absent; `reason=bad_signature` means the
+   two sides hold different values, `reason=expired`/`future` means clock skew.
+3. Verify safely (no production mutation): from two different networks, make
+   11 wrong-password sign-in attempts through the web app in one minute from
+   network A (expect 10 × 401 then 429) while network B can still sign in.
+
+**Rollback:** unset `CLIENT_IP_SIGNING_SECRET` on the **web** project and
+redeploy (the middleware forwards nothing, the API falls back to `req.ip`).
+Unsetting it on the API alone also disables the feature (tokens are ignored).
+Both directions need no code change and cause no errors — only the coarser
+shared bucket returns.
+
+**Rotation:**
+
+1. On the API set `CLIENT_IP_SIGNING_SECRET_PREVIOUS` = current secret.
+2. On the API set `CLIENT_IP_SIGNING_SECRET` = new secret; deploy.
+3. On Vercel set `CLIENT_IP_SIGNING_SECRET` = new secret; redeploy.
+4. After ≥ 2 minutes (longer than the 60 s validity window), unset
+   `CLIENT_IP_SIGNING_SECRET_PREVIOUS` on the API.
+
+Tokens minted moments before step 3 keep verifying against the previous key, so
+no request is mis-attributed during the switch. A present value shorter than 32
+characters, or containing whitespace, fails the API boot on purpose.
+
+**When the secret is missing** (either side): the feature is off — no token
+is forwarded, the API keys on `req.ip`, and web-proxied callers share the
+egress bucket exactly as before this PR. The API logs
+`[client-identity] signed client-IP forwarding: disabled (CLIENT_IP_SIGNING_SECRET unset)`
+once at boot (production logger) so the state is visible. The
+middleware warns once if a secret is configured but the deployment does not
+look like Vercel (no `x-vercel-id`), because only enable the signing where the
+edge in front of the web app overwrites the address headers — on a bare host a
+client could otherwise choose its own identity.
+
+**Limits to know:** the replay cache is per API process (one instance on Render
+Free) — with several instances a captured token could be accepted once per
+instance within its 60 s window; a proxy layered in front of Vercel (e.g. a
+Cloudflare-proxied custom domain) makes `x-vercel-forwarded-for` the proxy's
+address, which coarsens buckets to that proxy's egress set but is still not
+client-chosen. Verification/regression tests: `apps/api/test/client-identity.test.ts`,
+`apps/web/test/client-ip-signing.test.ts`, `scripts/qa/e2e-journey.mjs` (proxy
+chain with `WITH_WEB=1`).
 
 ## Web variables (`apps/web`)
 
@@ -165,6 +305,7 @@ walk lands on the browser address Vercel vouches for.
 |---|---|---|
 | `WEB_PORT` | `3000` | dev server port. |
 | `API_INTERNAL_BASE` | `http://127.0.0.1:4000` | server-side address the Next.js `/api/*` rewrite proxies to. The **browser only ever sees same-origin `/api`** — this URL is never exposed to the client (it is read in `next.config.mjs`, not a `NEXT_PUBLIC_*` variable). |
+| `CLIENT_IP_SIGNING_SECRET` | *(unset = signing off)* | Stage A PR 2. HMAC-SHA256 key `middleware.ts` signs the browser address with before the `/api/*` rewrite (token `X-VeltrixEye-Client`). Must be the **same** value as the API's. Server-side only — never `NEXT_PUBLIC_*`. Available at runtime in middleware on Vercel; **must be the Sensitive (write-only) type and enabled for Production only** — Preview only if deliberately required. Details: [below](#signed-client-ip-forwarding-client_ip_signing_secret). |
 
 `API_INTERNAL_BASE` is resolved **at build time** (the rewrite destination is
 compiled into the build), so in production it must be set in the Vercel project

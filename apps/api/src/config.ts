@@ -58,6 +58,17 @@ function boolEnv(fallback: boolean) {
 }
 
 /**
+ * Shape rule for the client-IP signing secrets (value already trimmed): empty
+ * means the feature is off; anything else must be ≥ 32 printable, non-space
+ * ASCII characters — `openssl rand -hex 32` / `-base64 32` both qualify, and a
+ * pasted value with an embedded newline does not.
+ */
+export function isAcceptableClientIpSecret(value: string): boolean {
+  if (value === '') return true;
+  return value.length >= 32 && /^[\x21-\x7e]+$/.test(value);
+}
+
+/**
  * Minimal .env loader (no dependency): reads the repo-root .env and fills
  * process.env for keys that are not already set. Real environment variables
  * always win.
@@ -141,6 +152,41 @@ const baseEnvSchema = z.object({
    * A `/0` entry is rejected at boot. See apps/api/src/trust-proxy.ts.
    */
   TRUSTED_PROXY_CIDRS: z.string().min(1).default(DEFAULT_TRUSTED_PROXIES.join(',')),
+  /**
+   * HMAC-SHA256 secret the API uses to VERIFY the signed client identity the
+   * web app attaches to `/api/*` rewrites (`X-VeltrixEye-Client`, see
+   * apps/api/src/client-identity.ts). Empty (the default) = feature off: signed
+   * headers are ignored and rate limits key on `req.ip` exactly as before —
+   * the web-proxied path then keeps sharing the Vercel-egress bucket
+   * (trust-proxy.ts, "known limit"). Must be the SAME value as the web app's
+   * `CLIENT_IP_SIGNING_SECRET`; server-side only, never logged. A present
+   * value shorter than 32 characters or containing whitespace fails the boot
+   * (a weak key would make the attestation forgeable). Generate with
+   * `openssl rand -hex 32`; rotation/rollout: docs/environment.md.
+   */
+  CLIENT_IP_SIGNING_SECRET: z
+    .string()
+    .trim()
+    .max(512)
+    .refine(isAcceptableClientIpSecret, {
+      message: 'CLIENT_IP_SIGNING_SECRET must be empty (feature off) or at least 32 characters of printable ASCII without whitespace',
+    })
+    .default(''),
+  /**
+   * Previous HMAC secret, accepted for VERIFICATION ONLY during a rotation so
+   * tokens minted moments before the switch are not rejected. Empty = none.
+   * Clear it once every web deployment has signed with the new secret for
+   * longer than the token validity window (2 minutes).
+   */
+  CLIENT_IP_SIGNING_SECRET_PREVIOUS: z
+    .string()
+    .trim()
+    .max(512)
+    .refine(isAcceptableClientIpSecret, {
+      message:
+        'CLIENT_IP_SIGNING_SECRET_PREVIOUS must be empty or at least 32 characters of printable ASCII without whitespace',
+    })
+    .default(''),
   /**
    * Twelve Data API key (M2 primary provider). Empty = no market data: the
    * API boots and market routes answer 502. Server-side only — the vendor

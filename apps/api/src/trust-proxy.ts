@@ -53,13 +53,17 @@ import net from 'node:net';
  * from a **Vercel egress** address, which Vercel does not publish as a range
  * (https://vercel.com/kb/guide/can-i-get-a-fixed-ip-address). For that path
  * `req.ip` resolves to the Vercel egress address instead of the browser's, so
- * those callers share a bucket. That is coarser, never attacker-chosen. To
- * restore per-browser attribution on that path, enable **Vercel Static IPs**
- * and add the fixed egress addresses to `TRUSTED_PROXY_CIDRS`; the walk then
- * skips the Vercel hop and lands on the browser address that Vercel vouches
- * for (Vercel overwrites `X-Forwarded-For` rather than appending to it, so
- * that value is not client-controlled either —
- * https://vercel.com/docs/headers/request-headers).
+ * those callers share a bucket. That is coarser, never attacker-chosen.
+ *
+ * The remedy — implemented, and needing no address list — is the signed
+ * client-identity header in `client-identity.ts`: the web middleware, which
+ * does see the browser address in Vercel's overwritten headers
+ * (https://vercel.com/docs/headers/request-headers), HMAC-signs it with a
+ * secret shared with the API, and the rate limiter keys on the verified
+ * address instead of `req.ip`. The CIDR walk above is unchanged and stays the
+ * fallback for every request without a valid token (direct traffic, health
+ * checks, webhooks, forged or expired tokens). Pinning Vercel Static IPs here
+ * would also work, but it is a paid add-on this project does not use.
  *
  * Local development and tests are unaffected: the peer is loopback (trusted),
  * so a single `X-Forwarded-For` value still resolves as it always did.
