@@ -298,3 +298,37 @@ DATABASE_URL="<new-branch direct URL>" npm run db:migrate -- --status     # expe
   say so and to keep the distinction: *isolated rehearsal (done)* ≠ *restore
   into production Neon (not done)*; RTO unmeasured. No workflow or secret was
   changed for this note.
+
+## Addendum — 2026-12-08 (Batch C audit reconciliation)
+
+- The 2026-12-08 02:00 tick was delivered **late**: run `48063757078`,
+  **2026-12-08T12:50:20Z**, 55 s, `success` (commit `75fe4a1`). Every step
+  passed: custom-format dump, encrypt + byte-verify, R2 upload +
+  download-verify, **recovery rehearsal restoring the archive into an isolated
+  PostgreSQL with schema and data checks**, retention pruning, and the optional
+  dead-man's-switch *success* ping (configured-secret state unverifiable from
+  this environment; logs not independently readable). **Newest verified
+  restorable point: 2026-12-08T12:50:20Z.**
+- Observed `schedule:` delivery pattern: 2026-12-05 10:15 (`47508420957`),
+  2026-12-06 09:56 (`47635727849`), 2026-12-07 10:59 (`47805608718`),
+  2026-12-08 12:50 (`48063757078`) — ~8–11 h late every day, and GitHub
+  exposed no run for 12-08 until 12:50. During 12-06→12-08,
+  Monitoring probes firing before the tick landed reported
+  `backup_schedule=missed` (critical) — the cause of monitoring runs
+  `47633430521`, `47775756459`, `48007399487` (all exit 1 with reporting
+  unconfigured). #185 contains the fix (600-minute grace; delivery-confirmed
+  advisory rule; dedupe only on confirmed delivery). No backup was triggered,
+  rerun or repaired by anyone as part of that fix.
+- The #185 report §19.1 ("no backup newer than 2026-12-07T10:59:48Z") was
+  written before the 12:50 run landed; it is corrected in place in
+  [notifications-and-monitoring.md](./notifications-and-monitoring.md) §19.1.
+- **Production restore drill and measured RTO remain unevidenced.** The 24 h
+  RPO above remains *proposed and unratified*; no RTO target exists. A restore
+  of the R2 archive into the production Neon project has never been performed
+  and requires explicit owner authorization; the rehearsal path (throwaway
+  isolated PostgreSQL) is the only restore-like execution to date.
+- Retention step continues to pass daily; off-platform archive integrity is
+  verified on every run (checksum + decrypt), not only on upload.
+- One unresolved historical item: `47407576728` (2026-12-04T19:22:12Z,
+  `workflow_dispatch`, failure) — cause never established; superseded by the
+  same-day scheduled/dispatch success `47427524071` (21:19). Noted for completeness.

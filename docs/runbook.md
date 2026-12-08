@@ -180,3 +180,52 @@ none of which this repository change performs:
    accounts being hammered. There is no manual token invalidation endpoint —
    a password change revokes reset links; a new verification request revokes
    older verification links.
+
+---
+
+## 11. Reading a red Monitoring run (added 2026-12-08, Batch C)
+
+A red `Monitoring` run on the Actions tab is **a request for attention, not a
+diagnosis**. In 2026-12 it failed on 12-06, 12-07 and 12-08 while nothing about
+the website, API or database was actually wrong (12-08: the only failing check
+was `backup_schedule=missed`, raised because GitHub `schedule:` had not
+delivered the 02:00 tick yet; the backup ran at 12:50 and passed everything).
+
+**What exit code 1 means after #185** (`scripts/monitoring/lib.mjs`,
+`run-checks.mjs`): at least one check was `fail`/`missed` **and** its report was
+not confirmed delivered — no API response accepted the report and no direct
+fallback send was confirmed by every configured provider. A failing check
+*with confirmed delivery* is labelled advisory and stays green. If reporting is
+unconfigured (today's state), every failing check fails the job — deliberately,
+as a last-resort signal.
+
+**Triage order (owner-run; Arena has no production access):**
+
+| # | Question | Where |
+| --- | --- | --- |
+| 1 | Which check failed — `website`, `api_ready`, `backup_schedule`, `backup_workflow`, `backup_r2_upload`, `backup_rehearsal`? | The run's **Summary** tab (`renderSummary` output) or job log |
+| 2 | If `backup_*`: did the backup run today at all? | `gh run list -R shadrachampah123/veltrixeye --workflow neon-r2-backup.yml --limit 3` |
+| 3 | If `website`/`api_ready`: are they actually down? | Bounded read-only probe **only with explicit authorization** — see `docs/deployment.md` gate. A red prober alone proves nothing about either. |
+| 4 | Was a report delivered anywhere (API endpoint, Resend/WhatsApp)? | Run log lines `report delivered to API` / `direct fallback:` |
+| 5 | Is this the known 03:00–12:00 dead window before a late tick? | Compare now with the last successful backup run; if < 10 h late, this is expected (see below) |
+
+**The 2026-12-08 case study (all facts verified against run metadata):**
+
+- 12-05/12-06/12-07 ticks delivered at 10:15 / 09:56 / 10:59 UTC (~8–9 h late).
+- 12-08: no tick by 07:03 → probes at 07:03 (and earlier) reported
+  `backup_schedule=missed`; exit 1 because delivery is unconfigured.
+- 12-08 12:50:20Z: the tick landed (run `48063757078`, full pipeline green).
+- 12-08 14:07: `#185` merged: missed-backup deadline moved to 12:00 UTC;
+  failing checks may never pass silently; dedupe only on confirmed delivery.
+- After #185, any day the tick has not arrived by 12:00 the prober correctly
+  reports `missed` — and, with reporting configured, *re-reports every probe
+  until a backup succeeds*. An unconfigured `MONITORING_REPORT_TOKEN`/alert
+  path therefore converts to a red Actions run you must look at; it does not
+  page anyone.
+
+**Never conclude a customer-facing impact from a red Monitoring run without
+steps 1–3 above.** If the API is confirmed down, escalate to §4 of this
+runbook; if the backup is genuinely late (past 12:00, no run), the owner may
+dispatch `neon-r2-backup.yml` manually (`gh workflow run neon-r2-backup.yml`)
+— an owner action, not this repository's, and not done by any automation in
+this pass.
