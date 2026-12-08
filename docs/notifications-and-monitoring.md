@@ -267,9 +267,14 @@ for Meta's WhatsApp Business Platform (Cloud API):
    in the workflow) because an "API down" page that is never sent would defeat
    the prober's purpose; it still needs the provider and recipient secrets on
    the repository, and without them it only logs that it is unconfigured. Set
-   the secret to any other value to disable it. The job exits non-zero when
-   checks are failing and the report was delivered nowhere (so the Actions run
-   itself is a last-resort signal).
+   the secret to any other value to disable it. **A failing check is never
+   allowed to pass silently.** The job exits non-zero whenever a failing check
+   was not confirmed reported — `website`/`api_ready` and `backup_*` alike (so
+   the Actions run itself is a last-resort signal). `backup_*` failures become
+   advisory (logged, still in the report, exit 0) **only** when a reporting or
+   alert-delivery path confirmed the report: an API response, or a direct send
+   that no provider refused. An enabled-but-unconfigured fallback, a provider
+   refusal or an API error is not a confirmation. See §19.
 
 The prober deliberately runs **outside** the API's hosting platform so it can
 observe that platform being down. GitHub may delay scheduled runs and disables
@@ -282,7 +287,7 @@ itself subject to that rule.
 |---|---|---|---|---|
 | `website` | HTTP 2xx/3xx | timeout, DNS, connection, TLS → **critical** "unreachable"; 4xx/5xx or a body failing validation → **warning** "unhealthy" | — | — |
 | `api_ready` | as above, body must report `status: "ready"` (`validateReadiness` in `lib.mjs`; `status: "ok"` — the liveness contract — is rejected as "unhealthy") | as above | — | — |
-| `backup_schedule` | a run was created since the last 02:00 UTC schedule point | no run in the window **and** the 60-minute grace has passed → `missed` (critical) | grace not yet over | the run list itself could not be read |
+| `backup_schedule` | a run was created since the last 02:00 UTC schedule point | no run in the window **and** the late-start deadline (02:00 + 10 h = 12:00 UTC, see §19) has passed → `missed` (critical) | deadline not reached | the run list itself could not be read |
 | `backup_workflow` | newest run in the window (else newest overall) concluded `success` | concluded `failure`/`cancelled` → `fail` (critical), failed step names listed | — | run in progress, no runs, or runs unreadable |
 | `backup_r2_upload` | that run's upload/verification step concluded `success` | a failed step classified as upload → `fail` (critical) | — | step not reached / no run / unreadable |
 | `backup_rehearsal` | rehearsal step concluded `success` | rehearsal step failed → `fail` (critical) | — | as above |
@@ -484,7 +489,7 @@ with `WEBSITE_URL`, `API_READY_URL`, `BACKUP_WORKFLOW_FILE` in the workflow's
 | verification code never arrives | `message_deliveries` row `phone.verification.whatsapp.v1` | same rows as above; also check the Authentication template approval |
 | phone route answers 503 | — | no WhatsApp provider or no `PHONE_VERIFICATION_PEPPER` on that deployment |
 | no admin alert while the site is down | `GET /api/internal/monitoring/status`; the Actions run summary | prober cannot reach the API **and** fallback disabled/unconfigured; or no `ADMIN_ALERT_*` recipient set; or the channel is `unavailable` |
-| "Backup schedule missed" page | `monitoring_checks.detail` | no `neon-r2-backup.yml` run since the last 02:00 UTC + 60 min — check the Actions tab |
+| "Backup schedule missed" page | `monitoring_checks.detail` | no `neon-r2-backup.yml` run since the last 02:00 UTC + 10 h (12:00 UTC) — check the Actions tab; GitHub delivers `schedule` ticks hours late, so a run that is merely late is not a failure (§19) |
 | "unknown" for every backup check | step summary | `GITHUB_TOKEN` could not list runs (permissions) — check `permissions: actions: read` |
 | reminder e-mails for expiring subscriptions are missing | maintenance result `reminders` | maintenance only runs when the worker ticker is enabled or the internal maintenance route is called |
 
@@ -662,3 +667,143 @@ or SMTP settings); `failed … permanent` in a cluster points at the sender
 domain or the recipient. The essential 0041 notifications `password_changed`
 (after a reset) and `account_verified` (first verification) continue to flow
 through the normal outbox. Full write-up: [account-recovery.md](./account-recovery.md).
+
+## 19. Checkpoint — 2026-12-08: Monitoring #9 (`backup_schedule` false alarm)
+
+**Symptom.** Monitoring run #9 (run `48007399487`, commit `4d5990e`, schedule,
+2026-12-08T07:03:52Z) failed. The "Probe and report" step (07:04:08–07:04:10Z)
+logged:
+
+```
+[monitoring] MONITORING_API_URL / MONITORING_REPORT_TOKEN not set — report not delivered to the API
+[monitoring] website=ok api_ready=ok backup_schedule=missed backup_workflow=ok backup_r2_upload=ok backup_rehearsal=ok
+[monitoring] direct fallback: failing checks present but no provider/recipient secrets are configured
+[monitoring] failing checks could not be reported anywhere — failing the job as a last-resort signal
+##[error]Process completed with exit code 1.
+```
+
+**What was *not* wrong.** The website and the API readiness contract were both
+`ok`, the newest backup run (#5, 2026-12-07T10:59:48Z) concluded `success`, and
+the upload/rehearsal steps inside it succeeded. No artifact was missing, the
+backup itself never failed on the 8th, and alert dedupe was not involved (the
+dedupe cache restored correctly from `monitoring-dedupe-47918897260`).
+
+**Root cause — two independent defects, both on the same line of reasoning.**
+
+1. **The grace was shorter than GitHub's own delivery latency.**
+   `BACKUP_GRACE_MINUTES = 60` treated "no 02:00 run by 03:00" as a missed
+   backup. The backup workflow's real runs show GitHub delivering that tick
+   **hours** late or not at all: 2026-12-05 10:15 (8 h 15 m late), 12-06 09:56
+   (7 h 56 m), 12-07 10:59 (8 h 59 m), and **no `schedule` run at all on
+   12-08**. [operations-scheduling.md](./operations-scheduling.md) §1 already
+   documented this behaviour; the constant simply did not account for it.
+2. **The wrong thing was allowed to redden the prober — and, in the first
+   revision of this fix, the wrong thing was allowed to silence it.**
+   `run-checks.mjs`
+   failed the job for *any* failing check that could not be delivered. That
+   made a secondary fact ("GitHub skipped a tick") produce the strongest
+   possible signal, and on this repository `MONITORING_REPORT_TOKEN` and every
+   direct-send secret are unset, so the exit code was the *only* effect — with
+   nothing delivered, and the owner already receiving GitHub's own failed-run
+   e-mail for backup failures.
+
+**Why runs #4 and #7 failed the same way.** With `0 2 * * *` and a 60-minute
+grace, the prober declares `missed` from 03:00 UTC. Runs #4 (03:03Z),
+#7 (03:00Z) and #9 (03:00Z) were the only probe runs that landed inside
+03:00–11:00 UTC — exactly the hours in which GitHub had not yet delivered the
+tick. Every run after ~11:00 UTC saw that day's run and passed. The failure was
+a **time-of-day** effect, not a regression in a commit: Monitoring #9's code was
+byte-identical to #8's.
+
+**Change.**
+
+- `BACKUP_GRACE_MINUTES` 60 → **600** (late-start deadline 12:00 UTC), with the
+  rationale in `lib.mjs`. The `backup_schedule = missed` alert is **unchanged**;
+  it is simply no longer raised for a delay GitHub routinely produces.
+  **Why 600 minutes is the right size.** It is sized against GitHub's observed
+  delivery behaviour, not against the recovery target. The backup ticks on
+  12-05/06/07 arrived at 10:15, 09:56 and 10:59 UTC, so a deadline before noon
+  would have kept failing on days when nothing was actually wrong; a deadline
+  after noon would start eating into the actionable part of the day. At 12:00
+  UTC a skipped 02:00 tick is detected with the rest of the working day still
+  available to take manual action before the next expected tick, and
+  `backup_schedule` re-reports `missed` on **every** probe until it is
+  resolved, so the longer window costs no recovery time.
+  The comparison is against a **proposed** RPO, not an agreed guarantee: the
+  24-hour target in
+  [neon-backup-recovery.md](./neon-backup-recovery.md) §5 (restated in §7.5)
+  is headed "proposed targets (to be confirmed by the owner)" and remains
+  unratified. The grace therefore does not rely on it — it relies on the
+  deadline leaving a working day to act.
+- `pending` now reads "Backup not yet late" (02:00 plus nine hours is not
+  "not yet due").
+- New `jobFailureDecision()` in `lib.mjs`, with one rule and one exception:
+  **a failing check never passes silently.** Any failing check whose report was
+  not confirmed delivered fails the job — `website`, `api_ready` and
+  `backup_*` alike. `backup_*` failures are *labelled* advisory and keep the
+  run green **only** when delivery is confirmed (`reported`). Delivery is
+  confirmed by an API response or by a direct send no provider refused;
+  `sendDirectFallback()` now reports `rejected`, so a refused send can never be
+  mistaken for a delivery, and an enabled-but-unconfigured fallback (exactly
+  today's production state) is not delivery either. The first revision of this
+  fix made `backup_*` advisory unconditionally, which could have turned a real
+  missed backup silently green; the owner rejected that and the tests now pin
+  the stricter rule.
+
+**Tests.** `npm run test:monitoring-scripts` — `lib.test.mjs` pins the 10-hour
+deadline, the reworded `pending` title and the exit-code split (including the
+exact 2026-12-08T07:04:08Z probe replayed against the real run list);
+`run-checks.test.mjs` runs the real script as a child process with a scripted
+`fetch` and a frozen clock to assert the **actual exit status** for the #9
+scenario (0), a genuinely missed backup (0 + advisory), a failed backup run
+(0), unreadable run metadata (0), and a down API or website (1). A dedicated
+suite covers the delivery matrix — **both** configured and unconfigured
+reporting: unconfigured + missed backup → 1, unconfigured + failed backup run →
+1, API report refused (HTTP 503) → 1, direct-send refused by the providers → 1,
+report accepted by the API → 0 + advisory, direct send delivered → 0 +
+advisory. Mutating any one guarantee (backups advisory when unreported, a
+refusal counted as delivery, an unconfigured fallback counted as delivery,
+delivery never excusing the run, grace back to 60) fails 7–8 tests.
+
+**Not changed.** No workflow trigger, no secret, no production setting, no
+backup run and no scheduler. The missed-backup *detection* is untouched; only
+its timing and its blast radius on the prober's exit code changed.
+
+### 19.1 Open operational issue (unresolved, not caused by the code fix)
+
+**Status: unresolved and deliberately untouched.** The 2026-12-08 gap is a real
+missing backup, not a monitoring defect. This change makes sure it is
+**reported**, not that it is fixed.
+
+| Fact | Value |
+|---|---|
+| Last backup run in the repository | #5, **2026-12-07T10:59:48Z**, `success` (dump, encrypt, R2 upload/verify, recovery rehearsal all passed) |
+| Backup runs expected since | 1 per day at `0 2 * * *` → 12-08 and every day after |
+| 12-08 `schedule` delivery | **none** — no run was created; GitHub exposes no "dropped tick" state |
+| Backup workflow state | `active` (not disabled) |
+| Newest restorable archive as of this writing | 2026-12-07 — the newest restorable point is already **more than 24 h old and ages by a day each day** no backup runs. No backup has been created or restored since run #5; nothing was triggered, rerun or repaired while preparing this change. |
+| Recovery target in force | **None, formally.** The 24 h RPO in [neon-backup-recovery.md](./neon-backup-recovery.md) §5 / §7.5 is a *proposed* target still awaiting the owner's confirmation; treat the current exposure as "at least a day of data, unbounded while ticks keep being dropped", not as a met objective. |
+
+What this means operationally:
+
+1. **`backup_schedule` will read `missed` from 12:00 UTC on 2026-12-08** and on
+   every day the tick does not arrive. With reporting unconfigured (today's
+   state — `MONITORING_REPORT_TOKEN` and `ADMIN_ALERT_*`/provider secrets are
+   unset) that now means **the Monitoring run goes red**, which is the intended
+   last-resort signal. It will keep failing until either the backup runs or a
+   reporting path is configured.
+2. **Nothing in this change triggers, reruns or repairs the backup.** No
+   `workflow_dispatch` was issued, no scheduler was activated and no secret or
+   production setting was touched, by explicit instruction.
+3. **The root cause of the 12-08 delivery gap is not yet known.** Candidates,
+   in the order worth checking: GitHub scheduling delay/drop (documented at
+   high load; the 12-05/06/07 ticks were already 8 h late — see
+   [operations-scheduling.md](./operations-scheduling.md) §1), the 60-day
+   inactivity rule (not yet reached), and the workflow being disabled at the
+   repository level (it is not — `state: active`).
+4. **Owner action required, outside this repository:** decide whether to
+   dispatch one backup run manually to close the gap, and whether the external
+   scheduler (`infra/scheduler/`, still inert) should be activated so backups
+   stop depending on GitHub's `schedule` delivery. Both are operational
+   decisions with cost implications (Neon egress, R2 storage) and are listed
+   here rather than taken.
