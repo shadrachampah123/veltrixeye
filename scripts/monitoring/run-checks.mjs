@@ -25,10 +25,18 @@
  *   Dedupe for the fallback: one marker file per (check, 30-minute window) in
  *   MONITORING_DEDUPE_DIR, which the workflow persists through the Actions cache.
  *
- * Exit code: 0 when every check is ok/pending/unknown, or when failing checks
- * were reported (to the API or directly). 1 only when checks are failing AND
- * nothing could be delivered anywhere — the red job is then the last-resort
- * signal (GitHub e-mails the workflow's actor about failed scheduled runs).
+ * Exit code: 0 when every check is ok/pending/unknown, or when the failing
+ * checks were confirmed reported (the API accepted the report, or the
+ * direct-send fallback actually delivered an alert). A failing check is NEVER
+ * allowed to pass silently:
+ *
+ *   1 when a `website`/`api_ready` failure was not reported anywhere, and
+ *   1 when a `backup_*` failure was not reported anywhere either.
+ *
+ * `backup_*` failures become advisory (logged, still reported, exit 0) ONLY
+ * when a reporting or alert-delivery path confirmed it reported them. An
+ * enabled-but-unconfigured fallback, a provider refusal or an API error is not
+ * a confirmation. See `jobFailureDecision` in lib.mjs.
  *
  * Logs contain statuses, latencies and run ids only — never a secret, never a
  * response body, never a recipient address.
@@ -42,6 +50,8 @@ import {
   checkHttp,
   evaluateBackup,
   httpCheck,
+  isFailing,
+  jobFailureDecision,
   renderSummary,
   validateReadiness,
 } from './lib.mjs';
@@ -126,10 +136,26 @@ async function postReport(apiBaseUrl, token, report) {
   }
 }
 
-/** Direct-send fallback. Returns the number of alerts attempted. */
+/**
+ * Direct-send fallback. Returns what actually happened, because the caller
+ * decides the job's exit code from it.
+ *
+ *   attempted    checks whose send was tried in this run
+ *   deduplicated checks skipped because an EARLIER run DELIVERED them in this
+ *                window (a marker only ever exists after a confirmed delivery)
+ *   delivered    provider confirmations (HTTP ok), one per channel per check
+ *   rejected     provider refusals and network failures
+ *   unreported   check keys for which NO provider confirmed delivery
+ *
+ * The dedupe marker means "an alert for this check was delivered in this 30
+ * minute window" — never "an attempt was made". It is written ONLY after a
+ * provider confirms, so a refused send leaves no marker and the next run in the
+ * window retries. A marker written before the send would let the next run
+ * mistake a refusal for a delivered alert.
+ */
 async function sendDirectFallback(report, dir, now) {
-  const failing = report.checks.filter((check) => check.status === 'fail' || check.status === 'missed');
-  if (failing.length === 0) return { attempted: 0, deduplicated: 0, delivered: 0 };
+  const failing = report.checks.filter(isFailing);
+  if (failing.length === 0) return { attempted: 0, deduplicated: 0, delivered: 0, rejected: 0, unreported: [] };
   mkdirSync(dir, { recursive: true });
   const window = Math.floor(now.getTime() / FALLBACK_WINDOW_MS);
   const emailTo = env('ADMIN_ALERT_EMAIL');
@@ -145,19 +171,24 @@ async function sendDirectFallback(report, dir, now) {
   const canWhatsapp = Boolean(whatsappTo && waToken && waPhoneId);
   if (!canEmail && !canWhatsapp) {
     console.warn('[monitoring] direct fallback: failing checks present but no provider/recipient secrets are configured');
-    return { attempted: 0, deduplicated: 0, delivered: 0, unconfigured: true };
+    // Unconfigured is not delivery: every failing check stays unreported.
+    return { attempted: 0, deduplicated: 0, delivered: 0, rejected: 0, unreported: failing.map((check) => check.key), unconfigured: true };
   }
   let attempted = 0;
   let deduplicated = 0;
   let delivered = 0;
+  let rejected = 0;
+  const unreported = [];
   for (const check of failing) {
     const marker = path.join(dir, `${check.key}.${window}`);
     if (existsSync(marker)) {
+      // The marker only exists after a confirmed delivery, so skipping is safe.
       deduplicated += 1;
       continue;
     }
-    writeFileSync(marker, `${check.status} ${now.toISOString()}\n`);
     attempted += 1;
+    let sent = 0;
+    let refused = 0;
     const subject = `[${check.severity.toUpperCase()}][${check.status.toUpperCase()}] ${check.service}: ${check.title}`;
     const text = [
       `Service: ${check.service}`,
@@ -176,9 +207,13 @@ async function sendDirectFallback(report, dir, now) {
           headers: { authorization: `Bearer ${resendKey}`, 'content-type': 'application/json' },
           body: JSON.stringify({ from, to: [emailTo], subject, text }),
         });
-        if (response.ok) delivered += 1;
-        else console.warn(`[monitoring] fallback e-mail for ${check.key} rejected (HTTP ${response.status})`);
+        if (response.ok) sent += 1;
+        else {
+          refused += 1;
+          console.warn(`[monitoring] fallback e-mail for ${check.key} rejected (HTTP ${response.status})`);
+        }
       } catch {
+        refused += 1;
         console.warn(`[monitoring] fallback e-mail for ${check.key} failed to send`);
       }
     }
@@ -195,14 +230,30 @@ async function sendDirectFallback(report, dir, now) {
             template: { name: waTemplate, language: { code: waLang, policy: 'deterministic' }, components: [{ type: 'body', parameters: [{ type: 'text', text: subject }, { type: 'text', text: text.slice(0, 1000) }] }] },
           }),
         });
-        if (response.ok) delivered += 1;
-        else console.warn(`[monitoring] fallback WhatsApp for ${check.key} rejected (HTTP ${response.status})`);
+        if (response.ok) sent += 1;
+        else {
+          refused += 1;
+          console.warn(`[monitoring] fallback WhatsApp for ${check.key} rejected (HTTP ${response.status})`);
+        }
       } catch {
+        refused += 1;
         console.warn(`[monitoring] fallback WhatsApp for ${check.key} failed to send`);
       }
     }
+    delivered += sent;
+    rejected += refused;
+    if (sent > 0 && refused === 0) {
+      // Every configured provider confirmed: record the delivery so a later run
+      // in this window may deduplicate against it.
+      writeFileSync(marker, `delivered ${now.toISOString()} channel(s)=${sent}\n`);
+    } else {
+      // Nothing confirmed (or a partial delivery): leave no marker so the next
+      // run retries, and keep the check unreported when nothing got through.
+      console.warn(`[monitoring] fallback ${check.key}: no confirmed delivery (sent=${sent} refused=${refused}); marker not written, the next run in this window retries`);
+      if (sent === 0) unreported.push(check.key);
+    }
   }
-  return { attempted, deduplicated, delivered };
+  return { attempted, deduplicated, delivered, rejected, unreported };
 }
 
 async function main() {
@@ -236,13 +287,17 @@ async function main() {
   }
   console.info(`[monitoring] ${report.checks.map((c) => `${c.key}=${c.status}`).join(' ')}`);
 
-  const failing = report.checks.filter((check) => check.status === 'fail' || check.status === 'missed');
+  const failing = report.checks.filter(isFailing);
   let delivered = false;
+  let apiDelivered = false;
+  /** Keys no delivery path confirmed (the API report covers them all at once). */
+  const unreportedKeys = new Set();
 
   if (isSet('MONITORING_API_URL') && isSet('MONITORING_REPORT_TOKEN')) {
     try {
       const response = await postReport(process.env.MONITORING_API_URL, process.env.MONITORING_REPORT_TOKEN, report);
       delivered = true;
+      apiDelivered = true;
       const fired = response?.fired?.length ?? 0;
       const resolved = response?.resolved?.length ?? 0;
       console.info(`[monitoring] report delivered to API: recorded=${response?.recorded ?? '?'} fired=${fired} resolved=${resolved}`);
@@ -257,12 +312,31 @@ async function main() {
   if (!delivered && env('MONITORING_DIRECT_ALERTS') === 'true') {
     const dir = env('MONITORING_DEDUPE_DIR', path.join(env('RUNNER_TEMP', '/tmp'), 'monitoring-dedupe'));
     const outcome = await sendDirectFallback(report, dir, now);
-    console.info(`[monitoring] direct fallback: attempted=${outcome.attempted} deduplicated=${outcome.deduplicated} delivered=${outcome.delivered}${outcome.unconfigured ? ' (unconfigured)' : ''}`);
-    delivered = outcome.delivered > 0 || outcome.deduplicated > 0;
+    console.info(`[monitoring] direct fallback: attempted=${outcome.attempted} deduplicated=${outcome.deduplicated} delivered=${outcome.delivered}${outcome.rejected > 0 ? ` rejected=${outcome.rejected}` : ''}${outcome.unconfigured ? ' (unconfigured)' : ''}`);
+    // A check counts as reported only when a provider confirmed it now
+    // (`delivered`) or an earlier run CONFIRMED and RECORDED it (a marker only
+    // exists after a successful send). An enabled-but-unconfigured fallback, a
+    // provider refusal and a network failure are all NOT delivery.
+    for (const key of outcome.unreported ?? []) unreportedKeys.add(key);
+    if (outcome.rejected > 0 && (outcome.delivered ?? 0) === 0) {
+      console.error('[monitoring] direct fallback was REFUSED by every provider — the alert was not reported');
+    }
+    delivered = apiDelivered || (outcome.delivered ?? 0) > 0 || (outcome.deduplicated ?? 0) > 0;
   }
 
-  if (failing.length > 0 && !delivered) {
-    console.error('[monitoring] failing checks could not be reported anywhere — failing the job as a last-resort signal');
+  // The API report covers every check at once; the direct fallback covers only
+  // the checks a provider confirmed for. Pass BOTH facts: `reported` says some
+  // path worked, `reportedKeys` names the checks that no path covered, so a
+  // partial delivery still fails the job for the checks nobody was told about.
+  const reported = apiDelivered || delivered;
+  const decision = jobFailureDecision(report.checks, { reported, reportedKeys: [...unreportedKeys] });
+  const advisoryChecks = report.checks.filter((check) => decision.advisory.includes(check.key));
+  if (advisoryChecks.length > 0) {
+    console.warn(`[monitoring] backup checks failing, reporting confirmed (advisory): ${advisoryChecks.map((check) => `${check.key}="${check.title}"`).join(' ')} — the alert path confirmed this report, so the run itself stays green`);
+  }
+  if (decision.failsRun) {
+    const unreported = report.checks.filter((check) => decision.jobFailing.includes(check.key));
+    console.error(`[monitoring] failing checks not reported anywhere (${unreported.map((check) => check.key).join(', ')}) — failing the job as a last-resort signal`);
     process.exitCode = 1;
   }
 }

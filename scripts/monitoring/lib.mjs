@@ -10,9 +10,12 @@
  *
  * Backup semantics (the workflow runs daily at 02:00 UTC):
  *   backup_schedule   — did a run START in the current schedule window?
- *                       `pending` until the window's grace period has passed
+ *                       `pending` until the late-start deadline has passed
  *                       (so "it has not run YET today" is never a failure),
- *                       `missed` once the grace period passed with no run.
+ *                       `missed` once the deadline passed with no run.
+ *                       The deadline allows for GitHub's documented, observed
+ *                       late delivery of `schedule` events — see
+ *                       BACKUP_GRACE_MINUTES.
  *   backup_workflow   — the outcome of the most relevant run (newest run in
  *                       the window, else the newest run overall).
  *   backup_r2_upload  — did the "Upload … R2" step succeed in that run?
@@ -22,7 +25,27 @@
  */
 
 export const BACKUP_SCHEDULE_HOUR_UTC = 2;
-export const BACKUP_GRACE_MINUTES = 60;
+/**
+ * How long after the 02:00 UTC schedule point a run may still legitimately
+ * start before `backup_schedule` is called `missed`.
+ *
+ * 60 minutes was wrong: the backup workflow's OWN observed runs show GitHub
+ * delivers `schedule` events hours late and sometimes not at all —
+ * 2026-12-05 10:15 (8 h 15 m late), 12-06 09:56, 12-07 10:59 (8 h 59 m late),
+ * and 2026-12-08 delivered no run. A one-hour grace therefore converted a
+ * GitHub scheduling delay into a "critical: Backup schedule missed" alert and
+ * failed Monitoring #9 (2026-12-08 03:00-11:00 UTC), the same window in which
+ * runs #4 (12-06) and #7 (12-07) failed.
+ *
+ * 600 minutes puts the missed-backup deadline at 12:00 UTC. The backup RPO in
+ * docs/neon-backup-recovery.md is a 24-hour PROPOSED target (section 5,
+ * restated in 7.5) that still awaits the owner's confirmation — it is not a
+ * ratified guarantee. Detecting a skipped 02:00 tick at noon leaves the rest
+ * of the working day to take manual action before the next expected tick
+ * (observed ~10:00-11:00 UTC), and `backup_schedule` re-reports `missed` on
+ * every probe until it is resolved, so a longer window costs no recovery time.
+ */
+export const BACKUP_GRACE_MINUTES = 600;
 
 /** @typedef {'ok'|'fail'|'missed'|'pending'|'unknown'} CheckStatus */
 
@@ -187,7 +210,7 @@ export function evaluateBackup({ runs, jobsByRun = {}, error = null, now, workfl
   if (inWindow.length > 0) {
     schedule = base('backup_schedule', 'ok', 'info', 'Backup ran in the current window', `A ${workflowLabel} run started at ${inWindow[0].created_at} (window from ${expectedAt.toISOString()}).`, inWindow[0], { expectedAt: expectedAt.toISOString() });
   } else if (now.getTime() < dueAt.getTime()) {
-    schedule = base('backup_schedule', 'pending', 'info', 'Backup not yet due', `Next schedule point was ${expectedAt.toISOString()}; a run is only considered missed after ${dueAt.toISOString()}.`, null, { expectedAt: expectedAt.toISOString(), dueAt: dueAt.toISOString() });
+    schedule = base('backup_schedule', 'pending', 'info', 'Backup not yet late', `Schedule point was ${expectedAt.toISOString()}; GitHub may deliver it late, so no run is considered missed before ${dueAt.toISOString()}.`, null, { expectedAt: expectedAt.toISOString(), dueAt: dueAt.toISOString() });
   } else {
     schedule = base('backup_schedule', 'missed', 'critical', 'Backup schedule missed', `No ${workflowLabel} run has started since ${expectedAt.toISOString()} (grace until ${dueAt.toISOString()}).`, null, { expectedAt: expectedAt.toISOString(), dueAt: dueAt.toISOString(), lastRunAt: latest?.created_at ?? null });
   }
@@ -280,4 +303,52 @@ export function renderSummary(report) {
     lines.push(`| ${check.service}: **${check.title}** | ${icon[check.status] ?? ''} ${check.status} | ${latency} | ${check.detail.replace(/\|/g, '/')} |`);
   }
   return `${lines.join('\n')}\n`;
+}
+
+/** True when a check is a failure (the statuses the API alerts on). */
+export function isFailing(check) {
+  return check?.status === 'fail' || check?.status === 'missed';
+}
+
+/**
+ * Decide whether a run must end in **failure** (non-zero exit) for a report.
+ *
+ * Failing the job is a last-resort signal for a human. It exists so that a
+ * failing check can never pass silently — and that rule is the same for every
+ * check. What differs is what counts as "loud enough":
+ *
+ *   `website` / `api_ready` — failing, undelivered => the run fails. Delivered
+ *       (to the API, or through the direct-send fallback) => the run stays
+ *       green, because somebody was told.
+ *
+ *   `backup_*` — derived from another workflow's runs rather than probed
+ *       directly. They are **advisory only when a reporting or alert-delivery
+ *       path confirms it reported them** (`reported`), and they fail the job
+ *       whenever nothing confirmed delivery. They are never silently green.
+ *
+ * `reported` means "a working delivery path confirmed this report": an API
+ * response, or a direct send that a provider accepted. It is never inferred
+ * from a fallback being *enabled* — an unconfigured fallback delivers nothing
+ * and must not silence a run.
+ *
+ * `reportedKeys` names the checks that a delivery path did NOT confirm (the
+ * direct-send fallback covers only the checks a provider accepted, so a partial
+ * delivery is possible). Those always fail the job, whatever `reported` says.
+ *
+ * @param {Array<{key:string, status:string}>} checks
+ * @param {{ advisoryKeys?: string[], reported?: boolean, reportedKeys?: string[] }} options
+ * @returns {{ failsRun: boolean, jobFailing: string[], advisory: string[], advisoryKeys: string[] }}
+ */
+export function jobFailureDecision(checks, { advisoryKeys = ['backup_schedule', 'backup_workflow', 'backup_r2_upload', 'backup_rehearsal'], reported = false, reportedKeys = [] } = {}) {
+  const failing = (checks ?? []).filter(isFailing).map((check) => check.key);
+  const advisorySet = new Set(advisoryKeys);
+  const unconfirmed = new Set(reportedKeys);
+  // Nobody was told: every failing check — website, API and backup alike —
+  // must fail the job. There is no advisory tier when delivery is unconfirmed.
+  const jobFailing = reported ? failing.filter((key) => unconfirmed.has(key)) : failing;
+  // Somebody was told: the run itself need not scream. `backup_*` are labelled
+  // advisory (derived from another workflow's runs); a website/API outage is a
+  // direct fact and is simply reported.
+  const advisory = reported ? failing.filter((key) => advisorySet.has(key) && !unconfirmed.has(key)) : [];
+  return { failsRun: jobFailing.length > 0, jobFailing, advisory, advisoryKeys: [...advisorySet] };
 }
