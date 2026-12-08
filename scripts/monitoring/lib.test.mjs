@@ -19,6 +19,7 @@ import {
   failedStepCategory,
   failedSteps,
   httpCheck,
+  jobFailureDecision,
   lastScheduledAt,
   renderSummary,
   validateReadiness,
@@ -46,7 +47,27 @@ describe('lastScheduledAt', () => {
     assert.equal(lastScheduledAt(new Date('2026-12-04T02:00:00Z')).toISOString(), '2026-12-04T02:00:00.000Z');
     assert.equal(lastScheduledAt(new Date('2026-12-04T23:30:00Z')).toISOString(), '2026-12-04T02:00:00.000Z');
     assert.equal(BACKUP_SCHEDULE_HOUR_UTC, 2);
-    assert.equal(BACKUP_GRACE_MINUTES, 60);
+    // 600 minutes = 12:00 UTC. Pinned deliberately: the value has to clear
+    // GitHub's observed 8–9 h late delivery of the 02:00 schedule tick (see
+    // the regression block at the bottom of this file). Changing it back to a
+    // short grace re-opens the 2026-12-08 false alarm.
+    assert.equal(BACKUP_GRACE_MINUTES, 600);
+  });
+
+  test('the late-start deadline is 12:00 UTC: a 10 hour late tick is still pending, 10 h 1 m is missed', () => {
+    const pending = byKey(evaluateBackup({ runs: [], jobsByRun: {}, now: new Date('2026-12-08T11:59:00Z'), workflowFile: FILE }));
+    assert.equal(pending.backup_schedule.evidence.dueAt, '2026-12-08T12:00:00.000Z');
+    assert.equal(pending.backup_schedule.status, 'pending');
+    const missed = byKey(evaluateBackup({ runs: [], jobsByRun: {}, now: new Date('2026-12-08T12:00:00Z'), workflowFile: FILE }));
+    assert.equal(missed.backup_schedule.status, 'missed');
+  });
+
+  test('the pending title says "late", never "not yet due" (02:00 long passed is not "not yet due")', () => {
+    const checks = byKey(evaluateBackup({ runs: [], jobsByRun: {}, now: new Date('2026-12-08T09:54:00Z'), workflowFile: FILE }));
+    assert.equal(checks.backup_schedule.status, 'pending');
+    assert.equal(checks.backup_schedule.title, 'Backup not yet late');
+    assert.match(checks.backup_schedule.detail, /2026-12-08T02:00:00\.000Z/);
+    assert.match(checks.backup_schedule.detail, /2026-12-08T12:00:00\.000Z/);
   });
 });
 
@@ -75,15 +96,15 @@ describe('evaluateBackup — schedule', () => {
     assert.equal(checks.backup_workflow.status, 'unknown');
   });
 
-  test('no run in the window and the grace period has passed → missed', () => {
-    const now = new Date('2026-12-04T03:05:00Z');
+  test('no run in the window and the late-start deadline has passed → missed', () => {
+    const now = new Date('2026-12-04T12:05:00Z');
     const checks = byKey(evaluateBackup({ runs: [], jobsByRun: {}, now, workflowFile: FILE }));
     assert.equal(checks.backup_schedule.status, 'missed');
     assert.equal(checks.backup_schedule.severity, 'critical');
   });
 
   test('unreadable run list → every backup check is unknown, never "missed"', () => {
-    const now = new Date('2026-12-04T06:00:00Z'); // four hours past the 02:00 schedule point
+    const now = new Date('2026-12-04T18:00:00Z'); // sixteen hours past the 02:00 schedule point
     const checks = evaluateBackup({ runs: [], jobsByRun: {}, error: 'GITHUB_REPOSITORY not set', now, workflowFile: '.github/workflows/neon-r2-backup.yml' });
     assert.equal(checks.length, 4);
     assert.deepEqual(checks.map((c) => c.status), ['unknown', 'unknown', 'unknown', 'unknown']);
@@ -102,7 +123,7 @@ describe('evaluateBackup — schedule', () => {
     assert.equal(checks.backup_workflow.status, 'fail');
   });
 
-  test('yesterday’s successful run does not count for today’s window; before the grace it is still pending', () => {
+  test('yesterday’s successful run does not count for today’s window; before the deadline it is still pending', () => {
     const now = new Date('2026-12-04T02:10:00Z');
     const checks = byKey(evaluateBackup({ runs: [run({ id: 9, created_at: '2026-12-03T02:01:00Z' })], jobsByRun: {}, now, workflowFile: FILE }));
     assert.equal(checks.backup_schedule.status, 'pending');
@@ -298,7 +319,158 @@ describe('HTTP checks', () => {
     assert.equal(report.source, 'github-actions');
     const summary = renderSummary(report);
     assert.match(summary, /API readiness/);
-    assert.match(summary, /Backup not yet due/);
+    assert.match(summary, /Backup not yet late/);
     assert.doesNotMatch(summary, /ghp_|Bearer |AKIA[0-9A-Z]{8}|password\s*[:=]/i);
   });
 });
+
+/**
+ * Regression — Monitoring #9, run 48007399487, 2026-12-08.
+ *
+ * Observed job log (step "Probe and report", 07:04:08–07:04:10Z):
+ *   [monitoring] website=ok api_ready=ok backup_schedule=missed
+ *                backup_workflow=ok … backup_rehearsal=ok
+ *   [monitoring] direct fallback: failing checks present but no
+ *                provider/recipient secrets are configured
+ *   [monitoring] failing checks could not be reported anywhere — failing the job
+ *   ##[error]Process completed with exit code 1.
+ *
+ * Nothing operational was wrong except that GitHub had not delivered the
+ * 02:00 backup tick (indeed no `schedule` event was delivered on 2026-12-08).
+ * The same assertion failed runs #4 (2026-12-06) and #7 (2026-12-07) in the
+ * identical 02:00–11:00 UTC window, while those days' backup runs started
+ * 8 h 00 m and 8 h 59 m late — i.e. the probe's 60-minute grace was shorter
+ * than GitHub's own delivery delay.
+ *
+ * The `backup_*` scenarios use the headline from the incident captured above,
+ * run through the exit-code logic.
+ */
+describe('regression: Monitoring #9 (2026-12-08) — a late GitHub schedule tick is not a prober failure', () => {
+  // The runs the prober could see at 2026-12-08T07:04Z: newest is 12-07 10:59.
+  const observedRuns = [
+    { id: 47805608718, run_number: 5, status: 'completed', conclusion: 'success', created_at: '2026-12-07T10:59:48Z', html_url: 'https://github.com/shadrachampah123/veltrixeye/actions/runs/47805608718', event: 'schedule' },
+    { id: 47635727849, run_number: 4, status: 'completed', conclusion: 'success', created_at: '2026-12-06T09:56:07Z', html_url: 'https://github.com/shadrachampah123/veltrixeye/actions/runs/47635727849', event: 'schedule' },
+    { id: 47508420957, run_number: 3, status: 'completed', conclusion: 'success', created_at: '2026-12-05T10:15:22Z', html_url: 'https://github.com/shadrachampah123/veltrixeye/actions/runs/47508420957', event: 'schedule' },
+  ];
+  const okJobs = {
+    47805608718: jobsWith([
+      ['Create PostgreSQL custom-format dump', 'success'],
+      ['Upload the encrypted archive to Cloudflare R2 and verify the stored bytes', 'success'],
+      ['Rehearse recovery: restore the downloaded archive into an isolated PostgreSQL and check schema and data', 'success'],
+    ]),
+  };
+  const allOk = (over = {}) => [
+    { key: 'website', service: 'Website', status: 'ok', severity: 'info', title: 'www.veltrixeye.com is up', detail: '', link: null, latencyMs: 200, evidence: null },
+    { key: 'api_ready', service: 'API', status: 'ok', severity: 'info', title: 'API readiness is up', detail: '', link: null, latencyMs: 300, evidence: null },
+    ...evaluateBackup({ runs: observedRuns, jobsByRun: okJobs, now: new Date(over.now ?? '2026-12-08T07:04:08Z'), workflowFile: FILE }),
+  ];
+
+  test('the exact 2026-12-08T07:04:08Z probe now reports six ok/pending checks and no failure', () => {
+    const checks = allOk();
+    assert.deepEqual(checks.map((c) => `${c.key}=${c.status}`), [
+      'website=ok', 'api_ready=ok', 'backup_schedule=pending', 'backup_workflow=ok', 'backup_r2_upload=ok', 'backup_rehearsal=ok',
+    ]);
+    const decision = jobFailureDecision(checks, { reported: false });
+    assert.equal(decision.failsRun, false, 'Monitoring #9 must not fail on a pending backup schedule');
+    assert.deepEqual(decision.jobFailing, []);
+    assert.deepEqual(decision.advisory, []);
+  });
+
+  test('the grace clears every observed late backup start (8 h 0 m and 8 h 59 m late)', () => {
+    // Each probe below is the one that failed on 2026-12-06 and 2026-12-07.
+    for (const now of ['2026-12-06T09:30:20Z', '2026-12-07T07:55:22Z']) {
+      const checks = byKey(evaluateBackup({ runs: observedRuns.filter((r) => Date.parse(r.created_at) < Date.parse(now)), jobsByRun: okJobs, now: new Date(now), workflowFile: FILE }));
+      assert.equal(checks.backup_schedule.status, 'pending', `probe at ${now} must not report missed`);
+    }
+  });
+
+  const missedOn1208 = () => allOk({ now: '2026-12-08T12:00:00Z' });
+
+  test('the missed backup itself is unchanged: still `missed`, still critical, still in the report', () => {
+    const schedule = missedOn1208().find((c) => c.key === 'backup_schedule');
+    assert.equal(schedule.status, 'missed');
+    assert.equal(schedule.severity, 'critical');
+    assert.match(schedule.detail, /No neon-r2-backup\.yml run has started since 2026-12-08T02:00:00\.000Z/);
+  });
+
+  const failingBackupChecks = () => [
+    ...allOk().filter((c) => !c.key.startsWith('backup_')),
+    ...evaluateBackup({
+      runs: [{ ...observedRuns[0], conclusion: 'failure' }],
+      jobsByRun: { 47805608718: jobsWith([['Create PostgreSQL custom-format dump', 'failure']]) },
+      now: new Date('2026-12-07T12:00:00Z'),
+      workflowFile: FILE,
+    }),
+  ];
+
+  /**
+   * The delivery matrix the owner required: a backup failure may be advisory
+   * ONLY when reporting/delivery is confirmed. Every "not confirmed" case must
+   * fail the job — never silently green.
+   */
+  describe('backup failures are never silently green', () => {
+    test('UNCONFIGURED reporting (API token unset, fallback unconfigured) + missed schedule → job FAILS', () => {
+      const decision = jobFailureDecision(missedOn1208(), { reported: false });
+      assert.equal(decision.failsRun, true, 'a missed backup with no reporting path must be red');
+      assert.deepEqual(decision.jobFailing, ['backup_schedule']);
+      assert.deepEqual(decision.advisory, []);
+    });
+
+    test('UNCONFIGURED reporting + failed backup workflow run → job FAILS', () => {
+      const decision = jobFailureDecision(failingBackupChecks(), { reported: false });
+      assert.equal(decision.failsRun, true);
+      // A failed dump is classified `dump`, so upload/rehearsal stay `unknown`
+      // (never claimed ok) rather than failing — by design.
+      assert.deepEqual(decision.jobFailing, ['backup_workflow']);
+      assert.deepEqual(decision.advisory, []);
+    });
+
+    test('CONFIGURED reporting (report accepted by the API / alert delivered) + missed schedule → advisory, exit 0', () => {
+      const decision = jobFailureDecision(missedOn1208(), { reported: true });
+      assert.equal(decision.failsRun, false);
+      assert.deepEqual(decision.jobFailing, []);
+      assert.deepEqual(decision.advisory, ['backup_schedule']);
+    });
+
+    test('CONFIGURED reporting + failed backup workflow run → advisory, exit 0', () => {
+      const decision = jobFailureDecision(failingBackupChecks(), { reported: true });
+      assert.equal(decision.failsRun, false);
+      assert.deepEqual(decision.advisory, ['backup_workflow']);
+    });
+
+    test('a failing backup schedule plus a failing website is red for BOTH reasons when undelivered', () => {
+      const checks = missedOn1208().map((c) => (c.key === 'website' ? { ...c, status: 'fail', severity: 'critical', title: 'www.veltrixeye.com is unreachable' } : c));
+      const decision = jobFailureDecision(checks, { reported: false });
+      assert.equal(decision.failsRun, true);
+      assert.deepEqual(decision.jobFailing.sort(), ['backup_schedule', 'website']);
+    });
+
+    test('when reported, the backup part is labelled advisory and the run is green', () => {
+      // Delivery is confirmed, so *somebody has been told* about both the
+      // website failure and the missed backup; the report is the signal.
+      const checks = missedOn1208().map((c) => (c.key === 'website' ? { ...c, status: 'fail', severity: 'critical', title: 'www.veltrixeye.com is unreachable' } : c));
+      const decision = jobFailureDecision(checks, { reported: true });
+      assert.equal(decision.failsRun, false);
+      assert.deepEqual(decision.jobFailing, []);
+      assert.deepEqual(decision.advisory, ['backup_schedule'], 'only backup checks carry the advisory label');
+    });
+
+    test('a failing /api/health/ready fails the job when nothing could be delivered (last-resort signal intact)', () => {
+      const checks = allOk().map((c) => (c.key === 'api_ready' ? { ...c, status: 'fail', severity: 'critical', title: 'API readiness is unhealthy' } : c));
+      const decision = jobFailureDecision(checks, { reported: false });
+      assert.equal(decision.failsRun, true);
+      assert.deepEqual(decision.jobFailing, ['api_ready']);
+    });
+
+    test('a failing website fails the job when nothing could be delivered', () => {
+      const checks = allOk().map((c) => (c.key === 'website' ? { ...c, status: 'fail', severity: 'critical', title: 'www.veltrixeye.com is unreachable' } : c));
+      assert.equal(jobFailureDecision(checks, { reported: false }).failsRun, true);
+    });
+
+    test('delivered website/API failures do not fail the job (the red run is only the fallback)', () => {
+      const checks = allOk().map((c) => (c.key === 'api_ready' ? { ...c, status: 'fail' } : c));
+      assert.equal(jobFailureDecision(checks, { reported: true }).failsRun, false);
+    });
+  });
+});
+
