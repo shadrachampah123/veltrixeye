@@ -771,17 +771,19 @@ its timing and its blast radius on the prober's exit code changed.
 
 ### 19.1 Open operational issue (unresolved, not caused by the code fix)
 
+> **Correction, 2026-12-08T13:05Z (evidence-based, supersedes three rows below):** the 2026-12-08 02:00 tick **was delivered — late**. Run `48063757078` started 2026-12-08T12:50:20Z on commit `75fe4a1` and concluded `success` (55 s): dump, encrypt + byte-verify, R2 upload + download-verify, **recovery rehearsal into an isolated PostgreSQL (schema + data checks)**, retention and the optional dead-man's-switch success ping all passed. The rows below marked *superseded* were accurate when written and are retained for the incident record. The conclusion that an operational issue persists is **unchanged**: the cadence problem (GitHub `schedule:` delivering 8–11 h late or not at all) and the unconfigured alerting path both remain.
+
 **Status: unresolved and deliberately untouched.** The 2026-12-08 gap is a real
 missing backup, not a monitoring defect. This change makes sure it is
 **reported**, not that it is fixed.
 
 | Fact | Value |
 |---|---|
-| Last backup run in the repository | #5, **2026-12-07T10:59:48Z**, `success` (dump, encrypt, R2 upload/verify, recovery rehearsal all passed) |
+| Last backup run in the repository | ~~#5, 2026-12-07T10:59:48Z~~ **Superseded: run `48063757078`, 2026-12-08T12:50:20Z, `success` — full pipeline green incl. rehearsal.** |
 | Backup runs expected since | 1 per day at `0 2 * * *` → 12-08 and every day after |
-| 12-08 `schedule` delivery | **none** — no run was created; GitHub exposes no "dropped tick" state |
+| 12-08 `schedule` delivery | ~~**none** — no run was created~~ **Superseded: no run until 12:50:20Z — i.e. ~10 h 50 m late, well past the 12:00 missed-deadline.** |
 | Backup workflow state | `active` (not disabled) |
-| Newest restorable archive as of this writing | 2026-12-07 — the newest restorable point is already **more than 24 h old and ages by a day each day** no backup runs. No backup has been created or restored since run #5; nothing was triggered, rerun or repaired while preparing this change. |
+| Newest restorable archive as of this writing | ~~2026-12-07 — more than 24 h old and aging~~ **Superseded: 2026-12-08T12:50:20Z.** The exposure statement stands for the general case: any day the tick does not arrive, the newest restorable point ages unboundedly, and nothing in this change creates or repairs backups. |
 | Recovery target in force | **None, formally.** The 24 h RPO in [neon-backup-recovery.md](./neon-backup-recovery.md) §5 / §7.5 is a *proposed* target still awaiting the owner's confirmation; treat the current exposure as "at least a day of data, unbounded while ticks keep being dropped", not as a met objective. |
 
 What this means operationally:
