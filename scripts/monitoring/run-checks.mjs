@@ -141,7 +141,8 @@ async function postReport(apiBaseUrl, token, report) {
           const parts = Object.entries(fields).slice(0, 12).map(([path, messages]) => {
             const cleanPath = String(path).replace(/[^A-Za-z0-9._[\]-]/g, '').slice(0, 80);
             const list = Array.isArray(messages) ? messages.map((m) => String(m)) : [String(messages)];
-            const cleanMsg = list.join('; ').replace(/[\r\n]+/g, ' ').slice(0, 160);
+            // eslint-disable-next-line no-control-regex -- intentional: strip ANSI/control bytes before anything reaches the CI log
+            const cleanMsg = list.join('; ').replace(/[\x00-\x1f\x7f]+/g, ' ').slice(0, 160);
             return `${cleanPath}: ${cleanMsg}`;
           });
           if (parts.length > 0) detail = ` — ${parts.join(' | ')}`;
