@@ -129,7 +129,29 @@ async function postReport(apiBaseUrl, token, report) {
       body: JSON.stringify(report),
       signal: controller.signal,
     });
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    if (!response.ok) {
+      // Best-effort, sanitized diagnostics: surface the API's validation
+      // details as field paths and schema messages only. Never log tokens,
+      // authorization headers, or payload values beyond that.
+      let detail = '';
+      try {
+        const body = await response.json();
+        const fields = body?.error?.fields;
+        if (fields && typeof fields === 'object') {
+          const parts = Object.entries(fields).slice(0, 12).map(([path, messages]) => {
+            const cleanPath = String(path).replace(/[^A-Za-z0-9._[\]-]/g, '').slice(0, 80);
+            const list = Array.isArray(messages) ? messages.map((m) => String(m)) : [String(messages)];
+            // eslint-disable-next-line no-control-regex -- intentional: strip ANSI/control bytes before anything reaches the CI log
+            const cleanMsg = list.join('; ').replace(/[\x00-\x1f\x7f]+/g, ' ').slice(0, 160);
+            return `${cleanPath}: ${cleanMsg}`;
+          });
+          if (parts.length > 0) detail = ` — ${parts.join(' | ')}`;
+        }
+      } catch {
+        // The body was not JSON we can safely quote — the status alone suffices.
+      }
+      throw new Error(`HTTP ${response.status}${detail}`);
+    }
     return await response.json().catch(() => null);
   } finally {
     clearTimeout(timer);
