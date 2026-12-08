@@ -186,6 +186,12 @@ export function evaluateBackup({ runs, jobsByRun = {}, error = null, now, workfl
     title,
     detail,
     link: linkFor(run),
+    // The API contract (monitoringCheckSchema) requires the key with a
+    // nullable value. HTTP probes emit a real number; derived checks have no
+    // latency to report and emit null. Omitting the key rejects the whole
+    // report with HTTP 400 — see docs/runbook.md §11 and the 2026-12-08
+    // monitoring-HTTP-400 fix.
+    latencyMs: null,
     evidence: {
       ...(run ? { runId: run.id, runNumber: run.run_number ?? null, runStatus: run.status, runConclusion: run.conclusion ?? null, runEvent: run.event ?? null, startedAt: run.created_at } : {}),
       ...evidence,
@@ -258,7 +264,7 @@ export function evaluateBackup({ runs, jobsByRun = {}, error = null, now, workfl
   const where = failed.length > 0 ? ` Failed step(s): ${failed.slice(0, 5).join('; ')}.` : ' No failed step was reported.';
   return [
     schedule,
-    base('backup_workflow', 'fail', 'critical', title, `Run #${latest.run_number ?? latest.id} ended with conclusion "${latest.conclusion}".${where}`, latest, { failedSteps: failed.slice(0, 10) }),
+    base('backup_workflow', 'fail', 'critical', title, `Run #${latest.run_number ?? latest.id} ended with conclusion "${latest.conclusion}".${where}`, latest, { failedSteps: failed.slice(0, 10).join('; ').slice(0, 200) }),
     base('backup_r2_upload', kind('r2_upload'), 'critical', 'Backup R2 upload verification failed', categories.includes('r2_upload') ? `The upload/download verification step failed: ${where}` : 'The upload step did not fail in this run (it may not have been reached).', latest),
     base('backup_rehearsal', kind('rehearsal'), 'critical', 'Backup recovery rehearsal failed', categories.includes('rehearsal') ? `The recovery rehearsal step failed: ${where}` : 'The rehearsal step did not fail in this run (it may not have been reached).', latest),
   ];

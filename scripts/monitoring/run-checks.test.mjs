@@ -102,6 +102,19 @@ function fixture({ runs = [], jobs = null, apiHealthy = true, websiteHealthy = t
       if (href.endsWith('/api/internal/monitoring/report')) {
         if (REPORT === 'ok') return json({ recorded: 6, fired: [], resolved: [], suppressed: [] });
         if (REPORT === 'error') return json({ error: 'service unavailable' }, 503);
+        if (REPORT === 'invalid') {
+          return json({
+            error: {
+              code: 'invalid_input',
+              message: 'Invalid request body',
+              fields: {
+                'checks.2.latencyMs': ['Invalid input: expected number, received undefined'],
+                'checks.4.evidence.failedSteps': ['String must contain at most 200 character(s)' + String.fromCharCode(10) + 'raw-value-must-not-leak-beyond-this-line'],
+                '<script>alert(1)</script>': ['Required'],
+              },
+            },
+          }, 400);
+        }
         throw new Error('the API report endpoint must not be called when no token is configured');
       }
       if (href.includes('api.github.com') && href.includes('/actions/workflows/') && href.includes('/runs')) {
@@ -266,6 +279,19 @@ describe('run-checks.mjs — backup failures are never silently green', () => {
     const { status, output } = runProbe({ env: 'unconfigured', runs: [failedRun], jobs: failedJobs, now: '2026-12-07T12:00:00Z' });
     assert.equal(status, 1, `expected exit 1, got ${status}:\n${output}`);
     assert.match(output, /backup_workflow=fail/);
+  });
+
+  test('API report REJECTED (HTTP 400) — the job fails and the log shows only sanitized field paths/messages', () => {
+    const { status, output } = runProbe({ env: 'api', report: 'invalid', ...missedBackup });
+    assert.equal(status, 1, `expected exit 1, got ${status}:\n${output}`);
+    assert.match(output, /report could NOT be delivered to the API \(HTTP 400/);
+    assert.match(output, /checks.2.latencyMs/);
+    assert.match(output, /Invalid input: expected number, received undefined/);
+    // Field-path sanitization: markup never reaches the log line.
+    assert.doesNotMatch(output, /<script>/);
+    // The raw message is carried (schema-authored) but never interpreted;
+    // whatever a future provider echoes, it cannot smuggle control lines.
+    assert.match(output, /checks.4.evidence.failedSteps/);
   });
 
   test('API report REFUSED (HTTP 503) and no fallback → exit 1', () => {
