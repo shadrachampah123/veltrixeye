@@ -28,6 +28,8 @@ import {
   type ClaimedBillingProviderEvent,
   type SettledBillingProviderEventState,
 } from './webhook.js';
+import { recordAuditEvent } from '../audit.js';
+import { BILLING_CANCELLATION_AUDIT_ACTION } from './cancellation.js';
 
 /**
  * Later-billing-PR #7 — VERIFY + SYNCHRONIZE a provider-backed subscription.
@@ -305,13 +307,14 @@ export class BillingSubscriptionSyncService {
 
       // Optimistic concurrency: the write lands only on the version that was
       // verified. `plan` and every commercial column are absent from SET.
-      const updated = await client.query<{ state_version: number }>(
+      const updated = await client.query<{ state_version: number; current_period_end: Date | null }>(
         `UPDATE subscriptions
             SET status = COALESCE($3, status),
                 provider_state = COALESCE($4, provider_state),
                 provider_subscription_id = COALESCE(provider_subscription_id, $10),
                 cancel_at_period_end = CASE WHEN $11::boolean THEN true ELSE cancel_at_period_end END,
                 cancel_at = CASE WHEN $11::boolean THEN COALESCE(cancel_at, current_period_end) ELSE cancel_at END,
+                cancellation_reason = CASE WHEN $11::boolean THEN COALESCE(cancellation_reason, 'provider') ELSE cancellation_reason END,
                 sync_state = $5,
                 sync_required = $6,
                 last_sync_source = 'verification',
@@ -320,7 +323,7 @@ export class BillingSubscriptionSyncService {
                 state_version = state_version + 1
           WHERE id = $1 AND state_version = $2 AND provider = $9
             AND ($10::text IS NULL OR provider_subscription_id IS NULL OR provider_subscription_id = $10)
-          RETURNING state_version`,
+          RETURNING state_version, current_period_end`,
         [
           row.id,
           row.state_version,
@@ -355,6 +358,33 @@ export class BillingSubscriptionSyncService {
       await settle(client, settlement.processed, 'processed', syncedAt, null);
       await settle(client, settlement.ignored, 'ignored', syncedAt, appliedPlan.reason);
       await settle(client, settlement.failed, 'failed', syncedAt, appliedPlan.reason);
+
+      // Batch B (M1): a provider-initiated will-not-renew observation is
+      // audited on the same transaction, exactly once per row (the
+      // `cancellationScheduled` fixed point makes re-observations `unchanged`
+      // and reach this point with $11 = false — no event then). Provenance is
+      // `provider`; `reason` is free of any user claim and nothing here
+      // touches entitlements, plans or periods.
+      if (appliedPlan.cancellationScheduled === true) {
+        await recordAuditEvent(client, {
+          userId: row.user_id,
+          action: BILLING_CANCELLATION_AUDIT_ACTION,
+          entityType: 'subscription',
+          entityId: row.id,
+          metadata: {
+            reason: 'provider',
+            source: 'synchronization',
+            grantsExecution: false,
+            planChanged: false,
+            entitlementsChanged: false,
+            immediate: false,
+            cancellationScheduled: true,
+            accessEndsAt: written.current_period_end === null || written.current_period_end === undefined
+              ? null
+              : new Date(written.current_period_end).toISOString(),
+          },
+        });
+      }
       await client.query('COMMIT');
 
       return subscriptionSyncResultSchema.parse({

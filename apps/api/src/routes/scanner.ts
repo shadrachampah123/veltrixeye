@@ -7,7 +7,7 @@ import {
   scannerTriggerRequestSchema,
   type UserPlan,
 } from '@veltrixeye/contracts';
-import { Errors, redactScannerRunForViewer, resolveEntitlements } from '@veltrixeye/core';
+import { Errors, redactScannerRunForViewer, lapseEffectiveStatus, resolveEntitlements } from '@veltrixeye/core';
 import type { AppContext } from '../app.js';
 import type { AppConfig } from '../config.js';
 import { consoleDeliveryLogger } from '../delivery-worker.js';
@@ -57,6 +57,33 @@ import { recordWorkerFailure, recordWorkerStart, recordWorkerSuccess } from '../
 /** Header carrying the shared scanner worker secret. */
 export const SCANNER_WORKER_TOKEN_HEADER = 'x-veltrixeye-worker-token';
 
+/**
+ * The ONE scanner entitlement decision for this route module (Batch B). The
+ * derived paid-through end is applied HERE, at the decision point, by the
+ * shared `lapseEffectiveStatus` predicate — a live lifecycle whose trusted
+ * `current_period_end` is at/before now is `expired` for entitlement
+ * purposes, whatever the stored status says. No prior portal read and no
+ * best-effort write-back is relied on.
+ */
+interface ScannerEntitlementRow {
+  plan: string | null;
+  status: string | null;
+  provider: string | null;
+  activated: boolean;
+  granted_plan: string | null;
+  current_period_end: Date | null;
+}
+
+function scannerEntitlements(sub: ScannerEntitlementRow) {
+  return resolveEntitlements(
+    (sub.plan ?? 'free') as UserPlan,
+    lapseEffectiveStatus(sub.status ?? 'active', sub.current_period_end),
+    sub.provider,
+    sub.activated === true,
+    sub.granted_plan as UserPlan | null,
+  );
+}
+
 export async function scannerRoutes(app: FastifyInstance, ctx: AppContext, config: AppConfig): Promise<void> {
   const requireAuth = createSessionAuth(config, ctx);
   const adminRateLimit = { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } };
@@ -74,9 +101,9 @@ export async function scannerRoutes(app: FastifyInstance, ctx: AppContext, confi
     // activation fact for it (Billing Step 8, migration 0034).
     const billing = await ctx.pool.query<{
       plan: string | null; status: string | null; provider: string | null;
-      activated: boolean; granted_plan: string | null;
+      activated: boolean; granted_plan: string | null; current_period_end: Date | null;
     }>(
-      `SELECT sub.plan, sub.status, sub.provider,
+      `SELECT sub.plan, sub.status, sub.provider, sub.current_period_end,
               EXISTS (SELECT 1 FROM billing_subscription_activations a
                        WHERE a.subscription_id = sub.id) AS activated,
               (SELECT g.plan FROM billing_entitlement_grants g
@@ -87,14 +114,8 @@ export async function scannerRoutes(app: FastifyInstance, ctx: AppContext, confi
       [user.id],
     );
     const sub = billing.rows[0]
-      ?? { plan: null, status: null, provider: null, activated: false, granted_plan: null };
-    const entitlements = resolveEntitlements(
-      (sub.plan ?? 'free') as UserPlan,
-      sub.status ?? 'active',
-      sub.provider,
-      sub.activated === true,
-      sub.granted_plan as UserPlan | null,
-    );
+      ?? { plan: null, status: null, provider: null, activated: false, granted_plan: null, current_period_end: null };
+    const entitlements = scannerEntitlements(sub);
     if (!entitlements.canAccessScanner) {
       throw Errors.forbidden('Scanner access requires a Pro or Premium subscription');
     }
@@ -116,9 +137,9 @@ export async function scannerRoutes(app: FastifyInstance, ctx: AppContext, confi
     // activation fact for it (Billing Step 8, migration 0034).
     const billing = await ctx.pool.query<{
       plan: string | null; status: string | null; provider: string | null;
-      activated: boolean; granted_plan: string | null;
+      activated: boolean; granted_plan: string | null; current_period_end: Date | null;
     }>(
-      `SELECT sub.plan, sub.status, sub.provider,
+      `SELECT sub.plan, sub.status, sub.provider, sub.current_period_end,
               EXISTS (SELECT 1 FROM billing_subscription_activations a
                        WHERE a.subscription_id = sub.id) AS activated,
               (SELECT g.plan FROM billing_entitlement_grants g
@@ -129,14 +150,8 @@ export async function scannerRoutes(app: FastifyInstance, ctx: AppContext, confi
       [user.id],
     );
     const sub = billing.rows[0]
-      ?? { plan: null, status: null, provider: null, activated: false, granted_plan: null };
-    const entitlements = resolveEntitlements(
-      (sub.plan ?? 'free') as UserPlan,
-      sub.status ?? 'active',
-      sub.provider,
-      sub.activated === true,
-      sub.granted_plan as UserPlan | null,
-    );
+      ?? { plan: null, status: null, provider: null, activated: false, granted_plan: null, current_period_end: null };
+    const entitlements = scannerEntitlements(sub);
     if (!entitlements.canAccessScanner) {
       throw Errors.forbidden('Scanner access requires a Pro or Premium subscription');
     }
@@ -175,9 +190,9 @@ export async function scannerRoutes(app: FastifyInstance, ctx: AppContext, confi
       // authority read alongside them.
       const billing = await ctx.pool.query<{
         plan: string | null; status: string | null; provider: string | null;
-        activated: boolean; granted_plan: string | null;
+        activated: boolean; granted_plan: string | null; current_period_end: Date | null;
       }>(
-        `SELECT sub.plan, sub.status, sub.provider,
+        `SELECT sub.plan, sub.status, sub.provider, sub.current_period_end,
                 EXISTS (SELECT 1 FROM billing_subscription_activations a
                          WHERE a.subscription_id = sub.id) AS activated,
                 (SELECT g.plan FROM billing_entitlement_grants g
@@ -188,14 +203,8 @@ export async function scannerRoutes(app: FastifyInstance, ctx: AppContext, confi
         [user.id],
       );
       const sub = billing.rows[0]
-        ?? { plan: null, status: null, provider: null, activated: false, granted_plan: null };
-      const entitlements = resolveEntitlements(
-        (sub.plan ?? 'free') as UserPlan,
-        sub.status ?? 'active',
-        sub.provider,
-        sub.activated === true,
-        sub.granted_plan as UserPlan | null,
-      );
+        ?? { plan: null, status: null, provider: null, activated: false, granted_plan: null, current_period_end: null };
+      const entitlements = scannerEntitlements(sub);
       if (!entitlements.canAccessScanner) {
         throw Errors.forbidden('Scanner access requires a Pro or Premium subscription');
       }

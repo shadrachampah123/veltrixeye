@@ -218,7 +218,7 @@ describe('PR #7 — source boundaries', () => {
     assert.equal(updates.length, 1, 'exactly one subscriptions UPDATE');
     const assigned = [...updates[0]!.matchAll(/(\w+)\s*=/g)].map((m) => m[1]!).sort();
     assert.deepEqual(assigned, [
-      'cancel_at', 'cancel_at_period_end',
+      'cancel_at', 'cancel_at_period_end', 'cancellation_reason',
       'last_event_idempotency_key', 'last_sync_source', 'last_synced_at', 'provider_state',
       'provider_subscription_id', 'state_version', 'status', 'sync_required', 'sync_state',
     ]);

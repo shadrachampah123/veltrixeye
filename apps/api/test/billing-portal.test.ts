@@ -484,11 +484,16 @@ test('a missing renewal date remains unavailable, and is never inferred from the
 test('a persisted period end and cancellation state are published verbatim', async () => {
   const owner = await user(true);
   await seedActivatedSubscription(db.pool, owner.id);
-  const periodEnd = '2026-10-22T12:00:00.000Z';
+  // The persisted end must sit in the FUTURE for the row to be an unlapsed
+  // (live) lifecycle; a persisted PAST end is spent and reads as `unknown`
+  // by the derived-lapse rule. Relative dates keep that property as the
+  // wall clock moves.
+  const periodStart = new Date(Date.now() - 10 * 86_400_000).toISOString();
+  const periodEnd = new Date(Date.now() + 40 * 86_400_000).toISOString();
   await db.pool.query(
     `UPDATE subscriptions SET current_period_start = $2, current_period_end = $3, cancel_at_period_end = true
       WHERE user_id = $1`,
-    [owner.id, '2026-09-22T12:00:00.000Z', periodEnd],
+    [owner.id, periodStart, periodEnd],
   );
 
   const state = await summary(owner.cookie);

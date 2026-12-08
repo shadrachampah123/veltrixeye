@@ -79,14 +79,54 @@ export function derivePaidThroughPeriodEnd(paidAt: Date | string, interval: Bill
   return addCalendarMonthsUTC(start, PAID_THROUGH_INTERVAL_MONTHS[parsed.data]);
 }
 
-/**
- * True when a paid period has lapsed at `now` — ends at or before `now`.
- * An unparseable stored end is NEVER treated as lapsed: missing/unreadable
- * data is not evidence of an expiry, and a lapse that would strip a paid
- * entitlement is the one direction in which a guess may never run.
- */
+/** True when a paid period has lapsed at `now` — ends at or before `now`. */
 export function isPeriodLapsed(periodEnd: Date | string, now: Date = new Date()): boolean {
   const end = periodEnd instanceof Date ? periodEnd : new Date(periodEnd);
   if (Number.isNaN(end.getTime())) return false;
   return end.getTime() <= now.getTime();
+}
+
+/**
+ * The lifecycle statuses whose paid entitlement may be in force — the exact
+ * set `getEntitlements()` resolves a paid tier for. Every enforcement site
+ * that consults an entitlement must use this same list, or display and
+ * enforcement drift apart.
+ */
+export const PAID_LIFECYCLE_STATUSES: ReadonlySet<string> = new Set(['active', 'trialing', 'past_due']);
+
+/**
+ * The ONE paid-lifecycle lapse predicate, shared by the read-time derivation
+ * (`getBillingState`), the billing portal projection and every atomic
+ * entitlement gate (M7.4).
+ *
+ * True only when the row is a live paid lifecycle (`active` / `trialing` /
+ * `past_due`) AND its trusted `current_period_end` is at or before `now`
+ * (inclusive — an end at exactly `now` is spent). A missing or unreadable end
+ * is NEVER treated as lapsed (missing data is not evidence of an expiry), and
+ * a non-live status is never revived by this predicate. Callers use it at the
+ * point of decision; none of them relies on a prior read or on the
+ * best-effort write-back.
+ */
+export function isPaidLifecycleLapsed(
+  status: string | null | undefined,
+  currentPeriodEnd: Date | string | null | undefined,
+  now: Date = new Date(),
+): boolean {
+  if (status === null || status === undefined || !PAID_LIFECYCLE_STATUSES.has(status)) return false;
+  if (currentPeriodEnd === null || currentPeriodEnd === undefined) return false;
+  return isPeriodLapsed(currentPeriodEnd, now);
+}
+
+/**
+ * The status entitlement resolution must see: `expired` once the trusted
+ * paid-through end is at or before `now`, whatever the stored status says.
+ * The stored row is never rewritten by this helper — the answer is derived
+ * at the point of decision.
+ */
+export function lapseEffectiveStatus(
+  status: string,
+  currentPeriodEnd: Date | string | null | undefined,
+  now: Date = new Date(),
+): string {
+  return isPaidLifecycleLapsed(status, currentPeriodEnd, now) ? 'expired' : status;
 }

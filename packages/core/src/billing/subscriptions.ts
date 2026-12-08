@@ -9,7 +9,7 @@ import {
 import type { Entitlements } from './entitlements.js';
 import { resolveEntitlements } from './entitlement-resolution.js';
 import { grantableEntitlementPlan } from './entitlement-grants.js';
-import { isPeriodLapsed } from './period.js';
+import { isPaidLifecycleLapsed } from './period.js';
 
 /** Columns the billing-state read needs beyond the 0014 subscription shape. */
 interface SubscriptionStateRow {
@@ -66,23 +66,6 @@ export interface BillingState {
    * money changed hands. It carries no operator identity and no reason.
    */
   entitlementGrant: BillingEntitlementGrantDisclosure | null;
-}
-
-/**
- * A paid lifecycle whose DERIVED paid-through end (`current_period_end`) is at
- * or before now has lapsed, whatever the persisted `status` says. The rule is
- * deliberately the one already used for the portal: ends at-or-before now are
- * lapsed. `canceled` and `expired` are terminal and never resurrect; a
- * missing/unreadable end is NEVER treated as lapsed (fail-open on missing
- * data, fail-closed on entitlement stripping).
- */
-const PAID_LIFECYCLE_STATUSES: ReadonlySet<string> = new Set(['active', 'trialing', 'past_due']);
-
-function derivedExpiredStatus(row: { status: string; current_period_end: Date | null }): boolean {
-  if (!PAID_LIFECYCLE_STATUSES.has(row.status)) return false;
-  const end = row.current_period_end;
-  if (end === null) return false;
-  return isPeriodLapsed(end);
 }
 
 /**
@@ -232,7 +215,7 @@ export async function getBillingState(
 
   // A lapsed paid period reads as `expired` NOW, before the DTO and the
   // entitlement resolution see the row, and before any other caller does.
-  const lapsed = derivedExpiredStatus(row);
+  const lapsed = isPaidLifecycleLapsed(row.status, row.current_period_end);
   if (lapsed) {
     await expirePaidLifecycleRow(db, row.id!);
   }

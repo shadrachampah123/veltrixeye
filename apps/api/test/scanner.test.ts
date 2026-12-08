@@ -193,6 +193,83 @@ async function registerUser(plan: 'free' | 'pro' = 'pro'): Promise<{ cookie: str
   return { cookie: cookieFrom(res), user };
 }
 
+describe('M7.5: Scanner API — Batch B derived lapse at the gate', () => {
+  /** A pro row whose trusted paid-through end has already passed. */
+  async function lapsedPro(): Promise<{ cookie: string; userId: string }> {
+    const { cookie, user } = await registerUser('pro');
+    await pool.query(
+      `UPDATE subscriptions
+          SET current_period_end = now() - interval '1 day'
+        WHERE user_id = $1`,
+      [user.id],
+    );
+    return { cookie, userId: user.id };
+  }
+
+  test('a stored-active pro row whose paid period lapsed cannot reach the scanner health gate', async () => {
+    const { cookie, userId } = await lapsedPro();
+    const stored = await pool.query<{ status: string }>(
+      'SELECT status FROM subscriptions WHERE user_id = $1', [userId],
+    );
+    assert.equal(stored.rows[0]!.status, 'active', 'the fixture row stays stored-active');
+    const res = await app.inject({
+      method: 'GET',
+      url: '/api/scanner/health',
+      headers: { cookie, 'x-forwarded-for': freshIp() },
+    });
+    assert.equal(res.statusCode, 403, res.body);
+  });
+
+  test('a stored-active pro row whose paid period lapsed cannot list scanner runs', async () => {
+    const { cookie } = await lapsedPro();
+    const res = await app.inject({
+      method: 'GET',
+      url: '/api/scanner/runs?limit=5',
+      headers: { cookie, 'x-forwarded-for': freshIp() },
+    });
+    assert.equal(res.statusCode, 403, res.body);
+  });
+
+  test('a stored-active pro row whose paid period lapsed cannot trigger the scanner', async () => {
+    const { cookie } = await lapsedPro();
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/scanner/trigger',
+      headers: { cookie, 'x-forwarded-for': freshIp() },
+      payload: { force: true },
+    });
+    assert.equal(res.statusCode, 403, res.body);
+  });
+
+  test('boundary: a paid end at exactly now() is spent at the scanner gate', async () => {
+    const { cookie, user } = await registerUser('pro');
+    await pool.query(
+      'UPDATE subscriptions SET current_period_end = now() WHERE user_id = $1',
+      [user.id],
+    );
+    const res = await app.inject({
+      method: 'GET',
+      url: '/api/scanner/health',
+      headers: { cookie, 'x-forwarded-for': freshIp() },
+    });
+    assert.equal(res.statusCode, 403, res.body);
+  });
+
+  test('a paid end one hour ahead stays live at the scanner gate', async () => {
+    const { cookie, user } = await registerUser('pro');
+    await pool.query(
+      `UPDATE subscriptions SET current_period_end = now() + interval '1 hour' WHERE user_id = $1`,
+      [user.id],
+    );
+    const res = await app.inject({
+      method: 'GET',
+      url: '/api/scanner/health',
+      headers: { cookie, 'x-forwarded-for': freshIp() },
+    });
+    assert.equal(res.statusCode, 200, res.body);
+  });
+});
+
 describe('M7.5: Scanner API', () => {
   test('unauthenticated health → 401', async () => {
     const res = await app.inject({

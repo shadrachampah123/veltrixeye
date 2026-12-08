@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
+  PAID_LIFECYCLE_STATUSES,
   PAID_THROUGH_INTERVAL_MONTHS,
   derivePaidThroughPeriodEnd,
+  isPaidLifecycleLapsed,
   isPeriodLapsed,
+  lapseEffectiveStatus,
 } from '../src/billing/period.js';
 
 /* ==========================================================================
@@ -99,5 +102,48 @@ describe('isPeriodLapsed', () => {
 
   it('an unparseable stored end is NEVER lapsed (missing data is not evidence of expiry)', () => {
     assert.equal(isPeriodLapsed('not-a-date', now), false);
+  });
+});
+
+describe('isPaidLifecycleLapsed / lapseEffectiveStatus (shared Batch B predicate)', () => {
+  const now = new Date('2026-12-07T12:00:00.000Z');
+
+  it('a live lifecycle whose trusted end is exactly now is spent', () => {
+    assert.equal(isPaidLifecycleLapsed('active', new Date('2026-12-07T12:00:00.000Z'), now), true);
+    assert.equal(lapseEffectiveStatus('active', new Date('2026-12-07T12:00:00.000Z'), now), 'expired');
+  });
+
+  it('a live lifecycle one millisecond before its end is still live', () => {
+    assert.equal(isPaidLifecycleLapsed('active', new Date('2026-12-07T12:00:00.001Z'), now), false);
+    assert.equal(lapseEffectiveStatus('active', new Date('2026-12-07T12:00:00.001Z'), now), 'active');
+  });
+
+  it('trialing and past_due are live lifecycles and lapse the same way', () => {
+    assert.equal(isPaidLifecycleLapsed('trialing', new Date('2026-12-07T11:59:00.000Z'), now), true);
+    assert.equal(isPaidLifecycleLapsed('past_due', new Date('2026-12-07T11:59:00.000Z'), now), true);
+  });
+
+  it('missing or unreadable ends are NEVER lapsed (fail-open on data, not on entitlement)', () => {
+    assert.equal(isPaidLifecycleLapsed('active', null, now), false);
+    assert.equal(isPaidLifecycleLapsed('active', undefined, now), false);
+    assert.equal(isPaidLifecycleLapsed('active', 'not-a-date', now), false);
+    assert.equal(isPaidLifecycleLapsed('active', new Date('not-a-date'), now), false);
+  });
+
+  it('non-live statuses are never revived (and terminal statuses are never lapsed-by-predicate)', () => {
+    assert.equal(isPaidLifecycleLapsed('expired', new Date('2020-01-01T00:00:00.000Z'), now), false);
+    assert.equal(isPaidLifecycleLapsed('canceled', new Date('2020-01-01T00:00:00.000Z'), now), false);
+    assert.equal(isPaidLifecycleLapsed('free', new Date('2020-01-01T00:00:00.000Z'), now), false);
+    assert.equal(isPaidLifecycleLapsed(null, new Date('2020-01-01T00:00:00.000Z'), now), false);
+    assert.equal(isPaidLifecycleLapsed(undefined, new Date('2020-01-01T00:00:00.000Z'), now), false);
+  });
+
+  it('accepts ISO strings as well as Dates', () => {
+    assert.equal(isPaidLifecycleLapsed('active', '2026-12-07T12:00:00.000Z', now), true);
+    assert.equal(isPaidLifecycleLapsed('active', '2026-12-08T00:00:00.000Z', now), false);
+  });
+
+  it('the live-status set is pinned to the entitlement matrix', () => {
+    assert.deepEqual([...PAID_LIFECYCLE_STATUSES], ['active', 'trialing', 'past_due']);
   });
 });
