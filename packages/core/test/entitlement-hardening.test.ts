@@ -114,15 +114,19 @@ async function seedSubscription(userId: string, args: {
   status: string;
   provider?: string | null;
   providerState?: string | null;
+  /** Batch B fixture: the trusted derived paid-through end. */
+  periodEnd?: Date | string | null;
 }): Promise<void> {
   const provider = args.provider ?? null;
+  const periodEnd = args.periodEnd === undefined ? null : args.periodEnd;
   await pool.query(
-    `INSERT INTO subscriptions (user_id, plan, status, provider, provider_state)
-     VALUES ($1, $2, $3, $4, $5)
+    `INSERT INTO subscriptions (user_id, plan, status, provider, provider_state, current_period_end)
+     VALUES ($1, $2, $3, $4, $5, $6)
      ON CONFLICT (user_id) DO UPDATE
        SET plan = EXCLUDED.plan, status = EXCLUDED.status,
-           provider = EXCLUDED.provider, provider_state = EXCLUDED.provider_state`,
-    [userId, args.plan, args.status, provider, provider === null ? null : (args.providerState ?? null)],
+           provider = EXCLUDED.provider, provider_state = EXCLUDED.provider_state,
+           current_period_end = EXCLUDED.current_period_end`,
+    [userId, args.plan, args.status, provider, provider === null ? null : (args.providerState ?? null), periodEnd],
   );
 }
 
@@ -582,6 +586,32 @@ describe('AutomationService.readState — the execution gate reads the same reso
       assert.deepEqual(state.entitlements, FREE_ENTITLEMENTS, `provider_state=${providerState ?? 'NULL'}`);
       assert.equal(state.entitlements.canAccessAutomation, false);
     }
+  });
+
+  it('a stored live status whose paid-through end has passed resolves to the free tier (Batch B B1)', async () => {
+    const userId = await seededUser({
+      plan: 'premium', status: 'active', provider: null,
+      periodEnd: new Date(Date.now() - 60_000),
+    });
+    const state = await automation().readState(userId);
+    assert.deepEqual(state.entitlements, FREE_ENTITLEMENTS);
+    assert.equal(state.entitlements.canAccessAutomation, false);
+  });
+
+  it('a live paid-through end keeps the paid tier; the boundary at now() is spent', async () => {
+    const live = await seededUser({
+      plan: 'premium', status: 'active', provider: null,
+      periodEnd: new Date(Date.now() + 3_600_000),
+    });
+    assert.deepEqual(
+      (await automation().readState(live)).entitlements,
+      getEntitlements('premium', 'active'),
+    );
+    const boundary = await seededUser({
+      plan: 'premium', status: 'active', provider: null,
+      periodEnd: new Date(),
+    });
+    assert.deepEqual((await automation().readState(boundary)).entitlements, FREE_ENTITLEMENTS);
   });
 
   it('is unchanged for a user with no subscription row at all', async () => {

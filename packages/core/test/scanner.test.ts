@@ -214,6 +214,18 @@ async function makePro(userId: string): Promise<void> {
   );
 }
 
+/** Stored live status whose TRUSTED derived paid-through end has passed (Batch B fixture). */
+async function makeLapsedPro(userId: string): Promise<void> {
+  await pool.query(
+    `INSERT INTO subscriptions (user_id, plan, status, current_period_end)
+     VALUES ($1, 'pro', 'active', now() - interval '1 day')
+     ON CONFLICT (user_id) DO UPDATE
+       SET plan = EXCLUDED.plan, status = EXCLUDED.status,
+           current_period_end = EXCLUDED.current_period_end`,
+    [userId],
+  );
+}
+
 // ---------------------------------------------------------------------------
 // Normalization
 // ---------------------------------------------------------------------------
@@ -1286,6 +1298,114 @@ describe('M7.5: Observability', () => {
     assert.ok(!metaStr.toLowerCase().includes('password'));
     assert.ok(!metaStr.toLowerCase().includes('secret'));
     assert.ok(!metaStr.toLowerCase().includes('api_key'));
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Batch B: the scanner's strategy-eligibility read applies the derived lapse
+// ---------------------------------------------------------------------------
+
+describe('Batch B: derived lapse at the scanner eligibility read', () => {
+  async function publishedStrategyFor(userId: string, tag: string): Promise<string> {
+    const detail = await strategies.createStrategy(userId, {
+      name: `Eligibility ${tag} ${Date.now()}`,
+      description: 'test',
+      version: {
+        timeframes: { htf_bias: '4h', setup: '1h', entry: '15m' },
+        marketScope: {
+          mode: 'instruments',
+          instruments: [{ assetClass: 'forex', symbol: 'EURUSD' }],
+        },
+        sessionFilters: [],
+        risk: {
+          minRr: 2,
+          stopLossMethod: 'fixed',
+          stopLossBuffer: 1,
+          stopLossBufferUnit: 'pips',
+          takeProfitMethod: 'rr',
+          tp1Rr: 1,
+          tp2Rr: 2,
+          tp3Rr: 3,
+          minQualityScore: 65,
+        },
+        filters: [],
+        ruleGroups: [
+          {
+            name: 'Pass',
+            logic: 'AND',
+            position: 0,
+            conditions: [
+              {
+                conditionType: 'volatility_filter',
+                classification: 'required',
+                timeframeRole: 'setup',
+                params: { metric: 'body_range', period: 2, min: 0 },
+                position: 0,
+              },
+            ],
+          },
+        ],
+      },
+    });
+    const draft = detail.versions[0]!;
+    await strategies.publishVersion(userId, detail.id, draft.id);
+    // The eligibility read requires an ACTIVE strategy; publication covers the version.
+    await pool.query("UPDATE strategies SET status = 'active' WHERE id = $1", [detail.id]);
+    return detail.id;
+  }
+
+  test('a lapsed paid row is not scanner-eligible even though the stored status stays active', async () => {
+    mockProvider.candles = makeCandles(100, Date.now() - 100 * 60_000, 60_000);
+    const email = uniqueEmail();
+    const user = await users.create({ email, passwordHash: await hashPassword(PASSWORD), name: 'Lapsed Eligible' });
+    await makeLapsedPro(user.id);
+    const strategyId = await publishedStrategyFor(user.id, 'lapsed');
+
+    const result = await scanner.triggerScan({ strategyId, force: true });
+    assert.ok(result.run);
+    assert.equal(result.run.strategiesScanned, 0, 'a lapsed paid row must not be scanner-eligible');
+    const stored = await pool.query<{ status: string }>(
+      'SELECT status FROM subscriptions WHERE user_id = $1', [user.id],
+    );
+    assert.equal(stored.rows[0]!.status, 'active', 'the scan derived the lapse; the stored row was not coerced');
+  });
+
+  test('a live paid row remains scanner-eligible', async () => {
+    mockProvider.candles = makeCandles(100, Date.now() - 100 * 60_000, 60_000);
+    const email = uniqueEmail();
+    const user = await users.create({ email, passwordHash: await hashPassword(PASSWORD), name: 'Live Eligible' });
+    await pool.query(
+      `INSERT INTO subscriptions (user_id, plan, status, current_period_end)
+       VALUES ($1, 'pro', 'active', now() + interval '30 days')
+       ON CONFLICT (user_id) DO UPDATE
+         SET plan = EXCLUDED.plan, status = EXCLUDED.status,
+             current_period_end = EXCLUDED.current_period_end`,
+      [user.id],
+    );
+    const strategyId = await publishedStrategyFor(user.id, 'live');
+
+    const result = await scanner.triggerScan({ strategyId, force: true });
+    assert.ok(result.run);
+    assert.equal(result.run.strategiesScanned, 1, 'a live paid row keeps scanner eligibility');
+  });
+
+  test('the boundary: a paid end at exactly now() is not scanner-eligible', async () => {
+    mockProvider.candles = makeCandles(100, Date.now() - 100 * 60_000, 60_000);
+    const email = uniqueEmail();
+    const user = await users.create({ email, passwordHash: await hashPassword(PASSWORD), name: 'Boundary Eligible' });
+    await pool.query(
+      `INSERT INTO subscriptions (user_id, plan, status, current_period_end)
+       VALUES ($1, 'pro', 'active', now())
+       ON CONFLICT (user_id) DO UPDATE
+         SET plan = EXCLUDED.plan, status = EXCLUDED.status,
+             current_period_end = EXCLUDED.current_period_end`,
+      [user.id],
+    );
+    const strategyId = await publishedStrategyFor(user.id, 'boundary');
+
+    const result = await scanner.triggerScan({ strategyId, force: true });
+    assert.ok(result.run);
+    assert.equal(result.run.strategiesScanned, 0, 'an end at exactly now() is spent at the eligibility read');
   });
 });
 
