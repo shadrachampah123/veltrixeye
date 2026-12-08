@@ -172,7 +172,7 @@ export const TERMS_COPY: LegalPageCopy = {
       heading: 'Subscriptions and billing',
       paragraphs: [
         'Paid plans, where offered, are billed through the payment provider named at checkout. Prices shown in the product are the authoritative prices. Plan entitlements are enforced server-side.',
-        `${LEGAL_PLACEHOLDERS.refundPolicy} Cancellation and invoice options, where offered, are described in the billing screens; some actions may currently be handled by support rather than self-service.`,
+        `${LEGAL_PLACEHOLDERS.refundPolicy} Cancellation, where offered, is described in the billing screens; it is self-service and non-immediate — it stops future renewals and the paid period runs to its end. Invoice options, where offered, are described in the billing screens; some actions (plan change, refunds) may currently be handled by support rather than self-service.`,
       ],
     },
     {

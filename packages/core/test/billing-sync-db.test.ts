@@ -13,6 +13,7 @@ import {
   type ProviderSubscriptionState,
 } from '@veltrixeye/contracts';
 import {
+  BILLING_CANCELLATION_AUDIT_ACTION,
   BILLING_SYNC_REASONS,
   BillingPricingSnapshotStore,
   BillingProviderEventStore,
@@ -54,6 +55,8 @@ const NOW = new Date('2027-06-01T12:00:00.000Z');
 const SYNC_WRITABLE_COLUMNS = new Set([
   'status', 'provider_state', 'sync_state', 'sync_required', 'last_sync_source',
   'last_synced_at', 'last_event_idempotency_key', 'provider_subscription_id', 'state_version', 'updated_at',
+  // Written ONLY by the will-not-renew path, once per row (never by replays).
+  'cancel_at_period_end', 'cancel_at', 'cancellation_reason',
 ]);
 
 let db: Awaited<ReturnType<typeof startBillingTestDb>>;
@@ -78,7 +81,7 @@ interface Fixture {
 }
 
 /** A provider-backed subscription exactly as checkout leaves it (status active, provider_state pending). */
-async function providerBacked(options: { plan?: 'pro' | 'elite'; status?: string } = {}): Promise<Fixture> {
+async function providerBacked(options: { plan?: 'pro' | 'elite'; status?: string; currentPeriodEnd?: Date | null } = {}): Promise<Fixture> {
   const cataloguePlan = options.plan ?? 'pro';
   // One active epoch per plan (0032): retire the previous test's epoch first.
   // Existing locks are immutable, so earlier fixtures are unaffected.
@@ -89,11 +92,14 @@ async function providerBacked(options: { plan?: 'pro' | 'elite'; status?: string
   const user = await insertUser(db.pool, true);
   const { rows } = await db.pool.query(
     `INSERT INTO subscriptions (user_id, plan, status, catalogue_plan, billing_interval, currency,
-       provider, provider_plan_id, provider_state, locked_pricing_snapshot_id)
-     VALUES ($1, $2, $3, $4, 'monthly', 'USD', 'paystack', $5, 'pending', $6)
+       provider, provider_plan_id, provider_state, locked_pricing_snapshot_id,
+       current_period_start, current_period_end)
+     VALUES ($1, $2, $3, $4, 'monthly', 'USD', 'paystack', $5, 'pending', $6, $7, $8)
      RETURNING id`,
     [user.id, cataloguePlan === 'elite' ? 'premium' : 'pro', options.status ?? 'active', cataloguePlan,
-      snapshot.providerPlanId, stored.id],
+      snapshot.providerPlanId, stored.id,
+      options.currentPeriodEnd === undefined || options.currentPeriodEnd === null ? null : new Date(Date.UTC(2000, 0, 1)),
+      options.currentPeriodEnd === undefined ? null : options.currentPeriodEnd],
   );
   const customer = await db.pool.query(
     'SELECT provider_customer_code FROM billing_customers WHERE user_id = $1', [user.id],
@@ -232,8 +238,10 @@ describe('PR #7 (db) — every canonical state goes through the ONE mapping', ()
     active: { outcome: 'unchanged', status: 'active', syncState: 'synced', syncRequired: false, review: false },
     trialing: { outcome: 'updated', status: 'trialing', syncState: 'synced', syncRequired: false, review: false },
     past_due: { outcome: 'updated', status: 'past_due', syncState: 'synced', syncRequired: false, review: false },
-    cancelled: { outcome: 'updated', status: 'canceled', syncState: 'synced', syncRequired: false, review: false },
-    unsubscribed: { outcome: 'updated', status: 'canceled', syncState: 'synced', syncRequired: false, review: false },
+    // Will-not-renew signals NEVER move the status (the paid period keeps its
+    // entitlement); they persist the schedule instead. See the dedicated test.
+    cancelled: { outcome: 'updated', status: 'active', syncState: 'synced', syncRequired: false, review: false },
+    unsubscribed: { outcome: 'updated', status: 'active', syncState: 'synced', syncRequired: false, review: false },
     expired: { outcome: 'updated', status: 'expired', syncState: 'synced', syncRequired: false, review: false },
     unprovisioned: { outcome: 'ignored', status: 'active', syncState: 'pending', syncRequired: false, review: false },
     pending: { outcome: 'requires_manual_review', status: 'active', syncState: 'conflict', syncRequired: true, review: true },
@@ -257,7 +265,11 @@ describe('PR #7 (db) — every canonical state goes through the ONE mapping', ()
       assert.equal(result.requiresManualReview, expected.review);
       assert.equal(result.providerState, state);
       assert.equal(result.fromStatus, 'active');
-      assert.equal(result.toStatus, SUBSCRIPTION_STATUS_FOR_PROVIDER_STATE[state]);
+      if (state === 'cancelled' || state === 'unsubscribed') {
+        assert.equal(result.toStatus, 'active', 'scheduling keeps the authoritative status');
+      } else {
+        assert.equal(result.toStatus, SUBSCRIPTION_STATUS_FOR_PROVIDER_STATE[state]);
+      }
       assert.equal(result.planChanged, false);
       assert.equal(result.entitlementsChanged, false);
       assert.equal(result.grantsExecution, false);
@@ -277,11 +289,29 @@ describe('PR #7 (db) — every canonical state goes through the ONE mapping', ()
       for (const column of changedColumns(before, afterRow)) {
         assert.ok(SYNC_WRITABLE_COLUMNS.has(column), `synchronization must not write ${column}`);
       }
+      const scheduling = state === 'cancelled' || state === 'unsubscribed';
       for (const column of ['plan', 'catalogue_plan', 'billing_interval', 'locked_pricing_snapshot_id',
-        'provider_plan_id', 'current_period_start', 'current_period_end', 'cancel_at', 'cancelled_at',
-        'cancellation_reason', 'cancel_at_period_end', 'provider_reference', 'provider_customer_id',
-        'provider_subscription_id', 'provider_subscription_code']) {
+        'provider_plan_id', 'current_period_start', 'current_period_end', 'cancelled_at',
+        scheduling ? 'provider_subscription_id' : 'cancel_at',
+        'provider_reference', 'provider_customer_id', 'provider_subscription_code']) {
         assert.deepEqual(afterRow[column], before[column], `${column} unchanged`);
+      }
+      if (scheduling) {
+        // Batch B (M1): provider-initiated scheduling records provider provenance.
+        assert.equal(afterRow.cancellation_reason, 'provider');
+      } else {
+        assert.equal(afterRow.cancellation_reason, before.cancellation_reason);
+      }
+      if (!scheduling) {
+        for (const column of ['cancel_at', 'cancel_at_period_end']) {
+          assert.deepEqual(afterRow[column], before[column], `${column} unchanged`);
+        }
+        assert.deepEqual(afterRow.provider_subscription_id, before.provider_subscription_id,
+          'provider_subscription_id unchanged');
+      } else {
+        assert.equal(afterRow.cancel_at_period_end, true, 'will-not-renew records the schedule');
+        assert.equal(afterRow.cancel_at, before.current_period_end,
+          'cancel_at falls back to the stored period end when unset (null here)');
       }
     });
   }
@@ -297,6 +327,47 @@ describe('PR #7 (db) — every canonical state goes through the ONE mapping', ()
     assert.equal(afterRow.catalogue_plan, 'elite');
     assert.equal(afterRow.plan, before.plan);
     assert.equal(afterRow.status, 'expired');
+  });
+});
+
+describe('Batch B (db) — will-not-renew records the schedule, never the lapse', () => {
+  it('with a stored period end, cancel_at falls back to it and the status is untouched', async () => {
+    const paidThrough = new Date(NOW.getTime() + 30 * 86_400_000);
+    const fixture = await providerBacked({ currentPeriodEnd: paidThrough });
+    const before = await subscriptionRow(fixture.subscriptionId);
+    const { service } = serviceWith(reporting(fixture, 'unsubscribed'));
+    const result = await service.synchronize(fixture.userId);
+
+    assert.equal(result.outcome, 'updated');
+    assert.equal(result.toStatus, 'active');
+    const afterRow = await subscriptionRow(fixture.subscriptionId);
+    assert.equal(afterRow.status, 'active', 'paid access is preserved');
+    assert.equal(afterRow.cancel_at_period_end, true);
+    assert.equal((afterRow.cancel_at as Date).toISOString(), paidThrough.toISOString());
+    assert.equal(afterRow.cancelled_at, null);
+    assert.equal(afterRow.state_version, Number(before.state_version) + 1);
+
+    // Re-synchronization is a fixed point: the schedule stays, nothing drifts.
+    const { service: second } = serviceWith(reporting(fixture, 'unsubscribed'));
+    const replay = await second.synchronize(fixture.userId);
+    assert.equal(replay.outcome, 'unchanged');
+    const after2 = await subscriptionRow(fixture.subscriptionId);
+    assert.equal(after2.cancel_at_period_end, true);
+    assert.equal((after2.cancel_at as Date).toISOString(), paidThrough.toISOString());
+    assert.equal(after2.status, 'active');
+    assert.equal(after2.state_version, Number(afterRow.state_version) + 1);
+  });
+
+  it('a paid-through period that has lapsed reads as expired with stamped cancellation facts', async () => {
+    const paidThrough = new Date(Date.now() - 60_000); // genuinely in the past on the real clock
+    const fixture = await providerBacked({ currentPeriodEnd: paidThrough });
+    const state = await getBillingState(db.pool, fixture.userId);
+    assert.equal(state.subscription.status, 'expired');
+    assert.deepEqual(state.entitlements, FREE_ENTITLEMENTS);
+    const afterRow = await subscriptionRow(fixture.subscriptionId);
+    assert.equal(afterRow.status, 'expired');
+    assert.ok(afterRow.cancelled_at !== null, 'the paid-through lapse stamps cancelled_at');
+    assert.equal(afterRow.cancellation_reason, 'expired');
   });
 });
 
@@ -336,22 +407,40 @@ describe('Part 3 (db) — a bound provider code drives the exact subscription re
     });
     assert.equal(result.outcome, 'updated');
     assert.equal(result.providerState, 'cancelled');
-    assert.equal(result.toStatus, 'canceled');
+    assert.equal(result.toStatus, 'active');
 
     const afterRow = await subscriptionRow(fixture.subscriptionId);
     assert.equal(afterRow.provider_subscription_id, '292646');
     assert.equal(afterRow.provider_subscription_code, code);
-    assert.equal(afterRow.status, 'canceled');
+    assert.equal(afterRow.status, 'active');
+    assert.equal(afterRow.cancel_at_period_end, true);
+    assert.equal(afterRow.cancel_at, before.current_period_end,
+      'cancel_at falls back to the stored period end (null here)');
+    assert.equal(afterRow.cancelled_at, null, 'cancelled_at is stamped only when the paid period lapses');
     assert.equal(afterRow.state_version, Number(before.state_version) + 1);
 
+    // Batch B (M1): the provider-initiated scheduling is audited exactly once,
+    // on the same transaction, with provider provenance.
+    const { rows: audits } = await db.pool.query<{ metadata: Record<string, unknown> }>(
+      'SELECT metadata FROM audit_events WHERE action = $1 AND entity_id = $2',
+      [BILLING_CANCELLATION_AUDIT_ACTION, fixture.subscriptionId],
+    );
+    assert.equal(audits.length, 1, 'exactly one scheduling audit event');
+    assert.equal(audits[0]!.metadata.reason, 'provider');
+    assert.equal(audits[0]!.metadata.source, 'synchronization');
+    assert.equal(audits[0]!.metadata.grantsExecution, false);
+    assert.equal(audits[0]!.metadata.immediate, false);
+
     // Existing portal projection consumes only its current summary facts: a
-    // verified non-live lifecycle cannot expose raw provider state/id/code or
-    // become an activation/receipt claim.
+    // will-not-renew schedule exposes the SCHEDULE (cancel_at_period_end) and
+    // nothing provider-shaped, and never becomes an activation/receipt claim.
     const portal = projectBillingPortalSummary(await readBillingPortalFacts(db.pool, fixture.userId));
-    assert.equal(portal.state, 'unknown');
-    assert.equal(portal.plan, null);
+    assert.equal(portal.state, 'awaiting_verification');
+    // The portal contract REQUIRES the commercial plan it states for any state
+    // that carries a subscription; nothing more is exposed.
+    assert.deepEqual(portal.plan, { cataloguePlan: 'pro', interval: 'monthly' });
     assert.equal(portal.periodEnd, null);
-    assert.equal(portal.cancelAtPeriodEnd, null);
+    assert.equal(portal.cancelAtPeriodEnd, true);
     assert.equal('providerState' in portal, false);
     assert.equal('providerSubscriptionId' in portal, false);
 
@@ -359,11 +448,55 @@ describe('Part 3 (db) — a bound provider code drives the exact subscription re
       assert.ok(SYNC_WRITABLE_COLUMNS.has(column), `synchronization must not write ${column}`);
     }
     for (const column of ['plan', 'catalogue_plan', 'billing_interval', 'locked_pricing_snapshot_id',
-      'provider_plan_id', 'current_period_start', 'current_period_end', 'cancel_at', 'cancelled_at',
-      'cancellation_reason', 'cancel_at_period_end', 'provider_reference', 'provider_customer_id',
+      'provider_plan_id', 'current_period_start', 'current_period_end', 'cancelled_at',
+      'provider_reference', 'provider_customer_id',
       'provider_subscription_code']) {
       assert.deepEqual(afterRow[column], before[column], `${column} unchanged`);
     }
+    // Batch B (M1): the will-not-renew scheduling path records PROVIDER
+    // provenance exactly once — never the user reason, and a replay leaves it
+    // untouched.
+    assert.equal(afterRow.cancellation_reason, 'provider');
+  });
+
+  it('a replayed will-not-renew observation writes nothing further and audits nothing further', async () => {
+    const fixture = await providerBacked();
+    const code = 'SUB_replay300001';
+    await bindSubscriptionCode(fixture, code);
+    const { service } = serviceWithSubscriptionRead(async () => observed({
+      state: 'cancelled',
+      providerSubscriptionId: '292647',
+      providerSubscriptionCode: code,
+      providerCustomerCode: fixture.customerCode,
+    }));
+
+    const first = await service.synchronize(fixture.userId);
+    assert.equal(first.outcome, 'updated');
+    const afterFirst = await subscriptionRow(fixture.subscriptionId);
+
+    const { rows: auditsAfterFirst } = await db.pool.query(
+      'SELECT 1 FROM audit_events WHERE action = $1 AND entity_id = $2',
+      [BILLING_CANCELLATION_AUDIT_ACTION, fixture.subscriptionId],
+    );
+    assert.equal(auditsAfterFirst.length, 1);
+
+    const replay = await service.synchronize(fixture.userId);
+    assert.equal(replay.outcome, 'unchanged', 'the will-not-renew fixed point holds');
+    const afterReplay = await subscriptionRow(fixture.subscriptionId);
+    // The replay is a fixed point on every durable fact (only the bookkeeping
+    // version/sync timestamps advance, exactly as the canonical replay test shows).
+    assert.equal(afterReplay.cancel_at_period_end, true);
+    assert.deepEqual(afterReplay.cancel_at, afterFirst.cancel_at);
+    assert.equal(afterReplay.cancellation_reason, 'provider');
+    assert.equal(afterReplay.cancelled_at, afterFirst.cancelled_at);
+    assert.equal(afterReplay.status, 'active');
+    assert.equal(afterReplay.current_period_end, afterFirst.current_period_end);
+
+    const { rows: auditsAfterReplay } = await db.pool.query(
+      'SELECT 1 FROM audit_events WHERE action = $1 AND entity_id = $2',
+      [BILLING_CANCELLATION_AUDIT_ACTION, fixture.subscriptionId],
+    );
+    assert.equal(auditsAfterReplay.length, 1, 'no second audit event');
   });
 
   it('refuses to bind an id already owned by another subscription and records a conflict', async () => {
@@ -496,12 +629,14 @@ describe('PR #7 (db) — idempotent replay and optimistic concurrency', () => {
 
     const second = await service.synchronize(fixture.userId);
     assert.equal(second.outcome, 'unchanged');
-    assert.equal(second.fromStatus, 'canceled');
-    assert.equal(second.toStatus, 'canceled');
+    assert.equal(second.fromStatus, 'active');
+    assert.equal(second.toStatus, 'active');
     assert.deepEqual(second.appliedEventIdempotencyKeys, []);
     assert.equal(second.stateVersion, first.stateVersion + 1);
     const afterSecond = await subscriptionRow(fixture.subscriptionId);
-    assert.equal(afterSecond.status, 'canceled');
+    assert.equal(afterSecond.status, 'active', 'scheduling never moves the authoritative status');
+    assert.equal(afterSecond.cancel_at_period_end, true, 'the recorded schedule is kept');
+    assert.equal(afterSecond.cancel_at, afterFirst.cancel_at, 'the schedule is not rewritten on replay');
     assert.equal(afterSecond.plan, afterFirst.plan);
     assert.equal(afterSecond.last_event_idempotency_key, paid, 'the last applied key is kept');
     assert.deepEqual(await ledger(paid), ledgerAfterFirst, 'a settled row is never re-settled');

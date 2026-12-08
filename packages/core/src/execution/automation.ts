@@ -3,6 +3,7 @@ import type { AutomationStatusDto, UserPlan } from '@veltrixeye/contracts';
 import { Errors } from '../errors.js';
 import { type Entitlements } from '../billing/entitlements.js';
 import { resolveEntitlements } from '../billing/entitlement-resolution.js';
+import { lapseEffectiveStatus } from '../billing/period.js';
 import type { AuditService } from '../audit.js';
 import type { KillSwitchService } from './kill-switch.js';
 
@@ -127,9 +128,10 @@ export class AutomationService {
     // on `users` so a granted account with no subscription row still resolves.
     const res = await this.pool.query<{
       plan: string | null; status: string | null; provider: string | null; automation_enabled: boolean;
+      current_period_end: Date | null;
       activated: boolean; granted_plan: string | null;
     }>(
-      `SELECT sub.plan, sub.status, sub.provider, u.automation_enabled,
+      `SELECT sub.plan, sub.status, sub.provider, sub.current_period_end, u.automation_enabled,
               EXISTS (SELECT 1 FROM billing_subscription_activations a
                        WHERE a.subscription_id = sub.id) AS activated,
               (SELECT g.plan FROM billing_entitlement_grants g
@@ -142,7 +144,7 @@ export class AutomationService {
     const row = res.rows[0];
     if (!row) throw Errors.notFound('User not found');
     const plan = (row.plan ?? 'free') as UserPlan;
-    const status = row.status ?? 'active';
+    const status = lapseEffectiveStatus(row.status ?? 'active', row.current_period_end);
     return {
       // `canAccessAutomation` is false in every tier, activated, granted or
       // not: no activation fact and no grant can ever grant execution.

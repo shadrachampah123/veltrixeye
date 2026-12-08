@@ -75,13 +75,17 @@
 > could be sold are inventoried under *Starter disposition* below. Step 10a is
 > documentation and display copy only: **no route, no service, no migration, no
 > schema change, no provider operation and no authority.**
-> **Billing Step 9b is partially delivered.** C-1 still defers customer-facing
-> in-app cancellation: the existing non-immediate Paystack adapter capability
-> remains, but there is no cancellation route or button. Reconsider only after
-> paid-through-period entitlement behavior, durable cancellation status,
-> provider uncertainty/retry behavior, and customer support/terms implications
-> are addressed. This does not imply that a provider-hosted cancellation portal
-> exists.
+> **Batch B delivers customer-facing non-immediate cancellation.** The C-1
+> deferral is superseded: `POST /api/billing/cancel` (session-authenticated,
+> empty `{}` body, rate-limited, no provider detail in the answer) stops
+> FUTURE RENEWALS with the provider and preserves the paid period already
+> purchased. The paid-through end is **derived** from the server-verified
+> `paid_at` plus the purchased calendar-month interval at activation time,
+> persisted once (`IS NULL` guard), and is labelled derived everywhere; a
+> lapsed paid period reads as `expired` at read time with no scheduler or
+> worker. **There is no immediate cancellation anywhere in this build.**
+> See *Cancellation and the derived paid-through period (Batch B)* below. No
+> provider-hosted cancellation portal exists or is claimed.
 > R-1's bounded, read-only Settings view labelled **Verified Payment Records**
 > is implemented at `GET /api/billing/verified-payment-records`, using only
 > `billing_verified_transactions`. This implementation was explicitly
@@ -96,11 +100,18 @@
 > proration / dunning / production go-live remain out. Subscription lookup and
 > non-immediate cancellation are adapter capabilities, not customer-facing
 > authorization. This implementation performs no provisioning or provider
-> calls. There is still no saved payment method, in-app cancellation, provider
-> invoice or receipt history, refund/proration/dunning execution, notification,
-> live payment, production credential, production activation, or Starter selling
-> (Step 10a records that as a decision, not as a pending gap).
+> calls. There is still no saved payment method, provider invoice history,
+> refund/proration/dunning execution, live payment, production credential,
+> production activation, or Starter selling (Step 10a records that as a
+> decision, not as a pending gap). In-app non-immediate cancellation now
+> exists — see the Batch B section; everything else in this list stands.
 > **Receipt is still not confirmation**: the webhook receiver records deliveries; `POST /api/billing/sync` applies the canonical status mapping without confirming payment; `POST /api/billing/verify` records verified-transaction evidence after reconciliation — none of them changes subscription plan or grants execution. The only payment-confirmation authority is the out-of-band activation fact, written by a named operator with a stated reason.
+> A payment receipt notification is sent ONLY after server-side verification
+> records `billing_verified_transactions` (`POST /api/billing/verify`, fresh
+> evidence only — never on replay), deduplicated as
+> `payment_receipt:{evidence_hash}`. A notification failure never reverses or
+> blocks the verified payment: the evidence row and its audit are committed
+> first and the notification is best-effort out-of-band.
 >
 > **A non-commercial operator grant exists, and it is deliberately NOT a payment.** `npm run billing:grant` (`scripts/billing/grant-entitlements.ts` → `BillingEntitlementGrantService`, migration `0036_billing_entitlement_grants.sql`) records one immutable, append-only **non-commercial grant** for a named account — a standing operator authorization of a commercial entitlement tier for an account that made no purchase. It exists because the payment path is *correctly* closed to any account that has not paid: `BillingActivationService` refuses without verified payment evidence, and that evidence is only ever produced by a **real** provider read. The grant is therefore a **separate authority beside the payment path, not a shortcut through it**: it calls no provider, reads no key, consults no `PAYSTACK_MODE`, writes no subscription/evidence/activation/epoch/FX row, and has **no HTTP surface** (no route, no admin role, no token — `DATABASE_URL` is the whole trust boundary). `paymentConfirmed` remains derived from the 0034 activation fact alone and stays **`false`** for a granted account; `canAccessAutomation` stays `false` and automation/live/broker execution stay OFF. `GET /api/billing/me` discloses it read-only as `entitlementGrant: { plan }` (the tier, nothing else — no operator, no reason, no id, no payment field). See *Non-commercial operator grant*.
 >
@@ -160,7 +171,7 @@
 | Paystack API integration | **Seven of eight seam operations** (`findCustomer`, `createCustomer`, `initializeCheckout`, `findSubscription` (`GET /subscription/:id_or_code`), `cancelSubscription` (non-immediate only), `verifySubscription` (`GET /transaction/verify/:reference`) — provider calls — plus `normalizeEvent`, a pure local normalization of delivered events). `POST /api/billing/checkout` initializes sandbox checkouts through `initializeCheckout` (PR-C); the Step 5.2 receiver (`POST /api/billing/webhook`) verifies deliveries and records them in `billing_provider_events` — it confirms nothing; **Step 7 `POST /api/billing/verify` verifies the caller's own checkout reference through `verifySubscription` and reconciles it against the immutable pricing snapshot before recording durable evidence in `billing_verified_transactions` — it likewise confirms no payment to entitlements**. Aggregate `implemented` stays `false`; only adapter-level `synchronizeSubscription` is unimplemented (core owns synchronization). Adapter capability is not self-service authorization |
 | Provider plan mutation | **Never.** `PUT /plan` is never called; a price change is a NEW epoch + a NEW provider plan, and the previous epoch is retired locally |
 | Entitlements / execution | **Unchanged.** `canAccessAutomation` stays `false` for every plan |
-| Billing Step 9b — C-1 (cancellation) | **Defer customer-facing in-app cancellation.** Keep the existing adapter capability, but add no route or button. Reconsider only after paid-through-period entitlement behavior, durable cancellation status, provider uncertainty/retry behavior, and customer support/terms implications are addressed. No provider-hosted portal is asserted to exist. |
+| Billing Step 9b — C-1 (cancellation) | **Superseded by Batch B — customer-facing non-immediate cancellation is DELIVERED.** `POST /api/billing/cancel` stops future renewals and preserves the paid period (derived paid-through end). There is still no immediate cancellation, no refund, no plan-change/payment-method verb and no provider-hosted portal is asserted to exist. |
 | Billing Step 9b — R-1 (payment history) | **Delivered:** read-only **Verified Payment Records** view from existing `billing_verified_transactions` only. The authenticated-user and server-mode scoped `GET /api/billing/verified-payment-records` returns at most 25 newest records in a strict DTO with stored GHS minor amounts and persisted paid/verified times. It discloses that coverage is limited to transactions verified through VeltrixEye—not complete invoice, renewal, failure, or refund history. No provider invoice/receipt creation, Paystack call, FX recalculation, cancellation, or entitlement behavior. |
 
 ## Pricing decisions (D-1 … D-9)
@@ -865,11 +876,11 @@ ledger write — receipt only) — while everything below remains true at the
   `billing_customers` now has exactly one writer — the Billing Step 6 customer
   provisioning flow (`POST /api/billing/customer`, see below) — which records
   provider customer identity only and grants nothing.
-- **No customer-facing billing management beyond checkout, verification, and
-  the two read-only views.** There is no cancellation route or button, provider
-  invoice endpoint, payment-method management, plan mutation or refund action.
-  The Paystack adapter contains a non-immediate cancellation operation, but
-  approved C-1 keeps it unexposed. **Billing Portal v1 provides the READ-ONLY
+- **No customer-facing billing management beyond checkout, verification,
+  cancellation, and the two read-only views.** There is no provider invoice
+  endpoint, payment-method management, plan mutation or refund action.
+  **Batch B exposes the one approved write** — `POST /api/billing/cancel`
+  (non-immediate, stops future renewals, preserves the paid period). **Billing Portal v1 provides the READ-ONLY
   overview** (`GET /api/billing/portal` plus the `/settings` card), while
   **Billing Step 9b-R1 provides the bounded Verified Payment Records view**
   (`GET /api/billing/verified-payment-records` plus its `/settings` card),
@@ -1084,9 +1095,10 @@ Roughly in order; each is its own PR and may be re-scoped.
      only)**; see *Customer provisioning (Billing Step 6)* below.
    - 8b. ~~**Billing portal — read-only v1**~~ — **delivered by Billing Portal
      v1** (the overview only; see *Read-only billing overview (Billing Portal
-     v1)* below). Customer-facing cancellation remains deferred; the separate
-     Verified Payment Records view is now delivered under Step 9b-R1. No
-     provider-hosted cancellation portal is asserted to exist.
+     v1)* below). Customer-facing cancellation is **delivered by Batch B**
+     (see *Cancellation and the derived paid-through period (Batch B)*);
+     the separate Verified Payment Records view is delivered under Step 9b-R1.
+     No provider-hosted cancellation portal is asserted to exist.
 9. **Web UI** — checkout and portal surfaces in `apps/web`.
    - **9a. Sandbox checkout surface — delivered by Billing Step 9 (sandbox
      only)**; see *Sandbox checkout surface (Billing Step 9)* below. Four
@@ -1094,11 +1106,10 @@ Roughly in order; each is its own PR and may be re-scoped.
      authorization URL used verbatim, an explicit verification action, no
      polling, and a disclosed response projection that carries no checkout
      reference, provider identifier, idempotency key or pricing snapshot.
-   - 9b. Billing portal and self-serve management — **PARTIALLY DELIVERED**.
-     The READ-ONLY overview card shipped with Billing Portal v1 and offers no
-     action. C-1 still defers an in-app cancellation route/button, retaining the
-     adapter capability without exposing it; provider-hosted management is not
-     claimed. R-1's read-only **Verified Payment Records** view is delivered at
+   - 9b. Billing portal and self-serve management — **cancellation delivered by
+     Batch B** (see *Cancellation and the derived paid-through period (Batch
+     B)*); the remainder stays out of scope. The READ-ONLY overview card
+     shipped with Billing Portal v1. R-1's read-only **Verified Payment Records** view is delivered at
      `GET /api/billing/verified-payment-records`, sourced only from
      `billing_verified_transactions`. It is authenticated-user and
      server-mode scoped, uses a strict minimal DTO, returns the 25 newest
@@ -1512,7 +1523,7 @@ GET /api/billing/portal   (session-authenticated; no body, query or header is re
 
 ### What Billing Portal v1 deliberately does not do
 
-- **No self-service management.** There is no cancellation endpoint and no cancellation control, no invoice endpoint/model/download, no payment-method management, no upgrade or downgrade, no plan mutation, no refund, no proration and no dunning — and **no provider operation of any kind**: the portal holds no provider, reads none and calls none.
+- **No self-service management beyond cancellation.** The overview adds no invoice endpoint/model/view, no payment-method management, no plan mutation and no refund action. Batch B adds exactly one self-service verb — `POST /api/billing/cancel` (see *Cancellation and the derived paid-through period*) — which stops future renewals and never ends paid access early.
 - **No renewal arithmetic.** `periodEnd` is published only when `subscriptions.current_period_end` already holds one. Nothing is derived from `monthly`/`annual`, from the activation instant or from any clock — the contract module contains no date construction at all.
 - **No new authority and no entitlement change.** `activated` is a READ of the Step 8 activation fact; `resolveEntitlements`, `getBillingState`, the webhook receiver, the sync mapping, checkout, pricing and the pricing lock are untouched, and `canAccessAutomation` / `grantsExecution` stay `false`.
 - **No migration.** The overview reads the existing 0014 / 0031 / 0033 / 0034 columns and tables; no schema change was required or made.
@@ -1612,29 +1623,29 @@ change.
 
 ## Self-serve billing management scope (Billing Step 9b)
 
-**Status: C-1 DEFERRED; R-1 DELIVERED (2026-10-17).** This section records
-the approved Billing Step 9b scope and what remains outside it. R-1 is
-implemented as the bounded, read-only **Verified Payment Records** API and
-Settings card, using existing verified evidence. The implementation adds no
-migration, schema change, provider operation or call, credential, payment
-confirmation, entitlement, or execution authority. The existing adapter
-capability is unchanged.
+**Status: C-1 DELIVERED (by Batch B); R-1 DELIVERED (2026-10-17).** This
+section records the Billing Step 9b scope as superseded by Batch B for
+cancellation, and what remains outside it. R-1 is implemented as the bounded,
+read-only **Verified Payment Records** API and Settings card, using existing
+verified evidence. C-1 (customer-facing cancellation) is now implemented as
+the non-immediate **`POST /api/billing/cancel`** — see *Cancellation and the
+derived paid-through period (Batch B)* below. The implementation adds no
+migration, schema change, provider operation beyond the documented disable,
+credential, payment confirmation, entitlement, or execution authority.
 
-9b is partially complete under *Later billing PRs* (#9): the read-only R-1
-surface is delivered; in-app cancellation remains deferred, and provider-issued
-invoices are not approved. No other customer-facing billing management is
-included.
+9b is complete under *Later billing PRs* (#9): the read-only R-1 surface and
+Batch B non-immediate cancellation are delivered; provider-issued invoices
+are not approved. No other customer-facing billing management is included.
 
 **C-1** and **R-1** are operator-approved and recorded in *Decisions
 (operator-confirmed)* above. The detailed dispositions and implementation
-boundaries follow. The R-1 implementation is limited to the read-only evidence
-view described below; it does not authorize any other billing feature.
+boundaries follow.
 
 ### 1. The 9b boundary
 
 | Capability | In 9b? | Disposition |
 | --- | --- | --- |
-| **Customer-facing cancellation** | **DEFERRED / out of the current 9b implementation** | Retain the existing adapter capability, but expose no cancellation route or button. Reconsider only after paid-through-period entitlement behavior, durable cancellation status, provider uncertainty/retry behavior, and customer support/terms implications are addressed. Do not imply a provider-hosted portal exists. |
+| **Customer-facing cancellation** | **DELIVERED by Batch B — non-immediate only** | `POST /api/billing/cancel` stops future renewals; paid access runs to the derived paid-through end. No immediate cancellation, no refund, no plan/payment-method verbs. |
 | **Verified payment records** | **DELIVERED — read-only R-1 scope** | Uses only existing `billing_verified_transactions` evidence. The authenticated-user and server-mode scoped route returns at most 25 newest records in a strict minimal DTO with stored integer GHS minor amounts and persisted paid/verified times. It discloses that records cover only transactions verified through VeltrixEye—not complete invoice, renewal, failure, or refund history. No provider invoices/receipts, Paystack calls, FX recalculation, cancellation, or entitlement behavior. |
 | **Provider-issued invoices** | **Not approved / out of 9b** | Subscription lookup is not an invoice source. Local verified payment evidence must not be labelled as invoices or provider receipts. |
 | **Payment-method management** | **OUT of 9b** | This build persists no card, authorization or bank detail and reads none. The provider's `authorizations[]` on a customer fetch is credential-shaped material the adapter never reads, and a management surface over it would have to display reusable payment credentials. That is a separate decision with its own security review, not a 9b capability. |
@@ -1644,15 +1655,16 @@ view described below; it does not authorize any other billing feature.
 | **Dunning** | OUT | Later billing work (#11), its own PR. The provider documents that "subscriptions aren't retried", so a local dunning policy would be new product behaviour rather than a passthrough. |
 | **Production go-live** | OUT | Later billing work (#12), gated on everything above. |
 
-9b's approved customer-facing scope includes one read-only **Verified Payment
-Records** view, now implemented at `GET /api/billing/verified-payment-records`.
-Customer-facing cancellation remains deferred, provider-issued invoices are
-not approved, and payment-method management, plan changes, refunds, proration,
-dunning and go-live remain out. The existing non-immediate cancellation
-adapter is a provider capability, not authorization for a self-service
-feature. There is still no cancellation route or button.
+9b's approved customer-facing scope is now fully accounted for: the bounded
+read-only **Verified Payment Records** view is implemented at
+`GET /api/billing/verified-payment-records`, and Batch B delivers
+non-immediate **in-app cancellation** at `POST /api/billing/cancel` (stops
+future renewals; preserves paid access; no further provider surface).
+Provider-issued invoices are not approved, and payment-method management,
+plan changes, refunds, proration, dunning and go-live remain out. There is
+no immediate cancellation anywhere in this build.
 
-### 2. Decision C-1 — defer customer-facing in-app cancellation (APPROVED)
+### 2. Decision C-1 — customer-facing in-app cancellation (DELIVERED by Batch B)
 
 **Verified implementation.** `cancelSubscription` in
 `packages/providers/paystack/src/provider.ts` implements non-immediate
@@ -1680,19 +1692,25 @@ result, not a database write, entitlement change or durable customer-facing
 cancellation record. `PAYSTACK_UNIMPLEMENTED_REASONS` contains only
 `synchronizeSubscription`, not `cancelSubscription` or `findSubscription`.
 
-**Approved C-1 disposition: defer customer-facing in-app cancellation.** Keep
-the existing adapter capability, but add no cancellation route or button.
-Reconsider only after all of the following are addressed: (1) paid-through-
-period entitlement behavior; (2) durable cancellation status and truthful
-customer reporting; (3) provider uncertainty, retry/idempotency and
-reconciliation behavior; and (4) customer-support and terms implications.
-Do not imply that a provider-hosted cancellation portal exists. A local
-cancellation flag alone is not proof of provider cancellation; unsupported
-`subscription.disable` / `subscription.not_renew` event names cannot substitute
-for a documented payload or an authorized action record.
-
-The existing `GET /api/billing/portal` and `/settings` overview remain
-read-only. Adapter availability does not authorize exposing cancellation.
+**C-1 disposition (superseded).** The four preconditions are addressed by
+Batch B, which is why the deferral no longer applies: (1) the paid-through
+period is DERIVED from the server-verified `paid_at` plus the locked
+calendar-month interval, persisted once at activation, labelled derived
+everywhere and enforced at read time — access is preserved to its end;
+(2) durable cancellation status is recorded (`cancel_at_period_end` /
+`cancel_at` / `cancellation_reason`) by the cancellation service and by the
+verified synchronization path (will-not-renew pair written once per row);
+customer reporting is the read-only overview plus the explicit two-step
+confirm surface, never a fabricated instant; (3) provider uncertainty is
+handled fail-closed — scheduling is idempotent (`already_scheduled`
+replays call nothing), one provider disable per fresh scheduling, a refused
+provider call writes nothing locally, and a verified synchronization
+reconciles drift; and (4) support/terms implications are documented here and
+in the UI copy (non-immediate, paid access preserved, no refund implied).
+The route never carries provider detail in its answer.
+The `GET /api/billing/portal` and `/settings` overview remain read-only for
+everything except the one cancellation surface; adapter availability alone
+still does not authorize any other provider verb.
 
 ### 3. Decision R-1 — read-only Verified Payment Records (APPROVED; IMPLEMENTED)
 
@@ -1794,9 +1812,11 @@ The following scope restrictions are not relaxed by this reconciliation:
 - **No production credentials**, no production FX publication, no production
   provider-plan registration, no production activation, no `render.yaml` or
   Vercel change, and Render stays on the Free plan.
-- **No provider calls in this task.** No cancellation call, no plan mutation
-  (`PUT /plan` is never called), no refund call, no payment-method write. A
-  price change remains a NEW epoch plus a NEW provider plan, retired locally.
+- **No provider mutation beyond the documented disable.** Batch B adds exactly
+  one provider call (non-immediate `subscription/disable`, at most one per
+  fresh scheduling). No plan mutation (`PUT /plan` is never called), no refund
+  call, no payment-method write. A price change remains a NEW epoch plus a NEW
+  provider plan, retired locally.
 - **The webhook stays receipt-only** unless separately authorized: it records
   `billing_provider_events` rows and never touches `subscriptions`,
   entitlements or any execution gate.
@@ -1817,12 +1837,111 @@ The following scope restrictions are not relaxed by this reconciliation:
 9b is not a licence to build the rest of the billing stream. It is not refunds,
 proration or dunning execution (#11); it is not production credentials or
 go-live (#12); it is not Starter sellability (Step 10a decided that Starter is
-**not sold** in this build); and it does not authorize a provider-mutation
-surface. The approved future customer-facing scope is a read-only **Verified
-payment records** view from existing local evidence, not provider-issued
-invoices. In-app cancellation remains deferred under C-1; payment-method
-management, plan changes, refunds, proration, dunning and go-live remain out.
-Nothing in this documentation update implements or authorizes implementation.
+**not sold** in this build); and it does not authorize any provider verb
+beyond the documented non-immediate disable. The customer-facing scope it
+accounted for is delivered (Verified Payment Records and Batch B in-app
+cancellation); payment-method management, plan changes, refunds, proration,
+dunning, provider-issued invoices and go-live remain out.
+
+## Cancellation and the derived paid-through period (Batch B)
+
+**Status: DELIVERED.** This section records the owner-approved completion of
+the billing purchase → confirmation → paid-access → cancellation lifecycle.
+Batch A (#183, merged) landed the legal-consent and data-request groundwork.
+Batch B (this
+branch) delivers the remainder, sandbox-only, with no migration and no new
+credential.
+
+### 1. The derived paid-through period — what `current_period_end` now means
+
+- `current_period_end` is the **derived paid-through end**: the server-verified
+  Paystack `paid_at` plus the purchased calendar-month interval (`monthly` = 1
+  month, `annual` = 12 months), UTC, clamped to the target month's last day
+  (Jan 31 + 1 month → Feb 28/29). It is computed server-side
+  (`packages/core/src/billing/period.ts`) and never read from, or invented by,
+  the provider.
+- It is **derived, and labelled derived everywhere**. Nothing guesses a date:
+  an unknown interval or an unparseable `paid_at` refuses instead of
+  approximating; a missing stored end is shown as `null` and never inferred.
+- The derivation is **persisted exactly once**, at activation time: the
+  activation transaction (`BillingActivationService`) writes
+  `current_period_start = paid_at` and `current_period_end = derived end`
+  guarded by `current_period_end IS NULL` (write-once), in the same transaction
+  as the immutable activation fact and its audit event. Historical rows that
+  never carry a period end stay `NULL` — dates are never backfilled or invented.
+- Entitlement to the paid plan runs to that end. `getBillingState` derives the
+  lapse **at read time**: a paid lifecycle (`active` / `trialing` /
+  `past_due`) whose derived end is at-or-before now reads as `expired`
+  (fail-open on missing data — an unknown end is never treated as lapsed). A
+  best-effort guarded **write-back** persists the lapse idempotently
+  (bumps `state_version` so a stale synchronization is rejected by its own
+  concurrency guard, stamps `cancelled_at` once, keeps `cancellation_reason`
+  `'user'` when the schedule was user-requested, else `'expired'`). No worker
+  or scheduler exists; concurrent readers derive the same answer and at most
+  one write lands.
+
+### 2. Will-not-renew: what cancellation actually does
+
+- `POST /api/billing/cancel` (session-authenticated, **empty `{}` body** — the
+  subject is always the session user; no provider identity can be supplied;
+  rate-limited to 10/min; strict `BillingCancellationResultDto` answer) asks
+  the provider to **stop future renewals** — it never ends access early, and
+  there is **no immediate cancellation verb anywhere in this build**.
+- The service (`packages/core/src/billing/cancellation.ts`) locks the row
+  `FOR UPDATE` and refuses typed and fail-closed: no provider registered →
+  `provider_not_registered`; no provider-backed row → `subscription_not_found`;
+  terminal row (`canceled`/`expired`) → `not_cancellable`; missing commercial
+  identity or missing provider subscription identifier → `not_cancellable` /
+  `subscription_identity_missing` (synchronize first). A provider refusal
+  writes NOTHING locally.
+- On provider acknowledgement the **schedule pair** is recorded once, guarded
+  (`WHERE cancel_at_period_end IS NOT TRUE`), in the same transaction as the
+  audit event: `cancel_at_period_end = true`,
+  `cancel_at = COALESCE(cancel_at, current_period_end)` (stays `null` when
+  there is no stored end), `cancellation_reason = COALESCE(..., 'user')`,
+  `state_version` bumped. Status, plan, period bounds and `users.plan` are
+  NEVER written; `cancelled_at` stays `NULL` (access continues).
+- **Replay is a fixed point**: a second call observes the stored schedule and
+  answers `already_scheduled` **without calling the provider** and writes
+  nothing. A provider acknowledging but the local write failing reports
+  exactly that — the next verified synchronization reconciles from the
+  provider instead of this service guessing.
+- The webhook receiver stays **receipt-only**; webhook delivery never cancels,
+  reactivates or records a billing fact. Provider `cancelled` /
+  `unsubscribed` ("non-renewing") are **scheduling signals**: the verified
+  synchronization records the same will-not-renew pair once per row and
+  **never moves `status`**; replays pass no scheduling intent and write
+  nothing. Unscheduling (resume of renewals) is NOT implemented anywhere in
+  this build.
+- The **Settings surface** adds one card (`apps/web/components/billing-cancel.tsx`):
+  it renders only when the server states a cancellation posture for this
+  account, offers an explicit two-step "Stop renewals" confirm (no timer, no
+  polling), and states plainly that access runs to paid-through end and never
+  refunds unused time. The read-only overview remains read-only; the
+  cancellation card is the single self-service billing action.
+
+### 3. Payment receipt notification — after verified evidence, once
+
+- A `payment_receipt` notification is sent ONLY after server-side verification
+  records `billing_verified_transactions` (`POST /api/billing/verify`, fresh
+  evidence only — never on an idempotent replay).
+- The dedupe key is `payment_receipt:{evidence_hash}` — deterministic, so a
+  re-sent verify cannot double-notify, and the out-of-band activation CLI no
+  longer sends its own competing receipt (it kept the `subscription_activated`
+  notification only).
+- Notification failure NEVER reverses, delays or invalidates the verified
+  payment: evidence and its audit are committed first; the notification is
+  best-effort and out-of-band, and a failure is logged and dropped.
+
+### 4. What Batch B deliberately does not do
+
+No migration, no new environment variable, no live mode, no production
+credentials, no production scheduler or worker, no refund/proration/dunning,
+no plan-change or payment-method verb, no immediate cancellation, no
+unsubscribe-vs-cancel distinction, no invoice issuance, no execution or
+automation grant of any kind (`canAccessAutomation` / `grantsExecution` stay
+`false` on every plan), and no change to the activation authority: payment
+confirmation still requires the out-of-band operator action.
 
 ## Verification + synchronization (Later-billing-PR #7)
 

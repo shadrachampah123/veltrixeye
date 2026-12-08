@@ -27,6 +27,7 @@ import {
   type BacktestRoleWindow,
 } from './engine.js';
 import { resolveEntitlements } from '../billing/entitlement-resolution.js';
+import { lapseEffectiveStatus } from '../billing/period.js';
 import type { UserPlan } from '@veltrixeye/contracts';
 import { computeConfigHash, isValidConfigHash } from './canonical.js';
 
@@ -316,7 +317,11 @@ export class BacktestService {
         throw Errors.notFound('User not found');
       }
 
-      // M7.4 Atomic entitlement enforcement
+      // M7.4 Atomic entitlement enforcement (Batch B: the derived
+      // paid-through end is applied at the gate itself — a live lifecycle
+      // whose trusted `current_period_end` is at/before now is `expired`
+      // for entitlement purposes, whatever the stored status says; no
+      // prior read or best-effort write-back is relied on).
       // `provider` and the durable activation fact are read for the
       // fail-closed entitlement gate: a provider-backed row is an unconfirmed
       // checkout — never a purchase — until an operator has authorized an
@@ -324,8 +329,8 @@ export class BacktestService {
       // The non-commercial operator grant (migration 0036) is read alongside
       // them. The subscription `FOR UPDATE` still serializes with billing
       // writers when a row exists; it cannot stand alone for the free state.
-      const entitlementRes = await client.query<{ plan: string; status: string; provider: string | null; activated: boolean }>(`
-        SELECT plan, status, provider,
+      const entitlementRes = await client.query<{ plan: string; status: string; provider: string | null; activated: boolean; current_period_end: Date | null }>(`
+        SELECT plan, status, provider, current_period_end,
                EXISTS (SELECT 1 FROM billing_subscription_activations a
                         WHERE a.subscription_id = subscriptions.id) AS activated
           FROM subscriptions WHERE user_id = $1 FOR UPDATE
@@ -341,11 +346,11 @@ export class BacktestService {
         [args.userId],
       );
       
-      const subRow = entitlementRes.rows[0] || { plan: 'free', status: 'active', provider: null, activated: false };
+      const subRow = entitlementRes.rows[0] || { plan: 'free', status: 'active', provider: null, activated: false, current_period_end: null };
       const grantedPlan = (grantRes.rows[0]?.granted_plan ?? null) as UserPlan | null;
       const entitlements = resolveEntitlements(
         subRow.plan as UserPlan,
-        subRow.status,
+        lapseEffectiveStatus(subRow.status, subRow.current_period_end),
         subRow.provider,
         subRow.activated === true,
         grantedPlan,

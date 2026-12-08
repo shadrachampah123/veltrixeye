@@ -33,7 +33,9 @@ import {
   BILLING_PROVIDERS,
   BILLING_SYNC_OUTCOMES,
   COMMERCIAL_PLANS,
+  SUBSCRIPTION_SCHEDULING_PROVIDER_STATES,
   SUBSCRIPTION_STATUS_FOR_PROVIDER_STATE,
+  isSchedulingProviderState,
   USER_PLANS,
   billingCatalogueSchema,
   billingEventCategory,
@@ -503,6 +505,14 @@ describe('subscription state normalization', () => {
     }
   });
 
+  it('names the will-not-renew states exactly, and nothing else', () => {
+    assert.deepEqual([...SUBSCRIPTION_SCHEDULING_PROVIDER_STATES], ['cancelled', 'unsubscribed']);
+    for (const state of BILLING_LIFECYCLE_STATES) {
+      const scheduling = state === 'cancelled' || state === 'unsubscribed';
+      assert.equal(isSchedulingProviderState(state), scheduling, `${state}`);
+    }
+  });
+
   it('flags unapplicable provider state for review instead of guessing', () => {
     assert.equal(providerStateRequiresReview('unknown'), true);
     assert.equal(providerStateRequiresReview('pending'), true);
@@ -755,10 +765,25 @@ describe('synchronization results', () => {
     );
     assert.equal(created.success, true, issues(created));
 
-    const cancelled = subscriptionSyncResultSchema.safeParse(
+    // "Will not renew" is a scheduling signal: the authoritative status is
+    // left untouched and the paid period keeps its entitlement.
+    const scheduled = subscriptionSyncResultSchema.safeParse(
+      syncResult({ outcome: 'updated', fromStatus: 'active', toStatus: 'active', providerState: 'cancelled' }),
+    );
+    assert.equal(scheduled.success, true, issues(scheduled));
+    // A scheduling signal may NEVER move the status.
+    const moved = subscriptionSyncResultSchema.safeParse(
       syncResult({ outcome: 'updated', fromStatus: 'active', toStatus: 'canceled', providerState: 'cancelled' }),
     );
-    assert.equal(cancelled.success, true, issues(cancelled));
+    assert.equal(moved.success, false, 'a scheduling provider state cannot move the authoritative status');
+    const unsubscribedScheduled = subscriptionSyncResultSchema.safeParse(
+      syncResult({ outcome: 'updated', fromStatus: 'trialing', toStatus: 'trialing', providerState: 'unsubscribed' }),
+    );
+    assert.equal(unsubscribedScheduled.success, true, issues(unsubscribedScheduled));
+    const unsubscribedMoved = subscriptionSyncResultSchema.safeParse(
+      syncResult({ outcome: 'updated', fromStatus: 'trialing', toStatus: 'canceled', providerState: 'unsubscribed' }),
+    );
+    assert.equal(unsubscribedMoved.success, false, 'an unsubscribed signal keeps the prior status');
   });
 
   it('cannot claim a plan change, an entitlement change or an execution grant', () => {

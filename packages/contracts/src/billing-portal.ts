@@ -262,12 +262,14 @@ export interface BillingPortalFacts {
    */
   commercial: BillingPortalCommercialIdentity | null;
   /**
-   * Whether the row's authoritative lifecycle status still carries a paid
-   * period. This is a DISPLAY classification (a live `active` / `trialing` /
-   * `past_due` row), not an entitlement decision: the entitlement matrix stays
-   * the enforcement authority, and the status list behind this fact is pinned
-   * against `getEntitlements()` by the core test suite so the two cannot drift
-   * apart. Nothing here resolves, widens or grants an entitlement.
+   * Whether the row's authoritative lifecycle still carries a paid period: a
+   * live `active` / `trialing` / `past_due` row whose trusted PERSISTED
+   * `current_period_end` is NOT at/before the read instant (the shared
+   * derived-lapse rule). This is a DISPLAY classification, not an entitlement
+   * decision: the entitlement matrix stays the enforcement authority, and the
+   * status list behind this fact is pinned against `getEntitlements()` by the
+   * core test suite so the two cannot drift apart. Nothing here resolves,
+   * widens or grants an entitlement.
    */
   lifecycleLive: boolean;
   /**

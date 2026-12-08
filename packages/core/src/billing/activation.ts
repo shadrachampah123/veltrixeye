@@ -13,6 +13,7 @@ import {
   type CommercialPlanId,
 } from '@veltrixeye/contracts';
 import { recordAuditEvent } from '../audit.js';
+import { derivePaidThroughPeriodEnd } from './period.js';
 import { billingCheckoutReference } from './checkout.js';
 import { reconcileBillingPaymentEvidence } from './payment-reconciliation.js';
 import { verifyPricingSnapshot } from './pricing.js';
@@ -60,7 +61,10 @@ import {
  * 13. both commit together;
  * 14. any failure rolls everything back;
  * 15. an already-activated subscription returns an idempotent replay;
- * 16. the subscription's plan / status / provider state are never written;
+ * 16. the subscription's plan / status / provider state are never written —
+ *     the ONE row the activation touches is the derived paid-through period
+ *     (`current_period_start`/`current_period_end` from the server-verified
+ *     `paid_at` + the locked interval, written once, guarded by IS NULL);
  * 17. `users.plan` is never written;
  * 18. Paystack is never called — this service holds no provider at all.
  *
@@ -609,6 +613,35 @@ export class BillingActivationService {
       } catch (error) {
         if (isBillingActivationError(error)) throw error;
         throw mapDatabaseRefusal(error);
+      }
+
+      // 11a. The derived paid-through period, persisted ONCE on this row and
+      // only inside this transaction. `paid_at` is the server-verified instant
+      // that proved this purchase; the paid-through end is that instant plus
+      // the purchased calendar-month interval from the locked snapshot, UTC,
+      // clamped — it is never read from the provider and never invented.
+      // Historical rows that never carry a period stay NULL and are never
+      // backfilled by replay; the write is guarded so it can happen once.
+      try {
+        const derivedEnd = derivePaidThroughPeriodEnd(evidence.paidAt, snapshot.interval);
+        await client.query(
+          `UPDATE subscriptions
+              SET current_period_start = $2,
+                  current_period_end = $3,
+                  state_version = state_version + 1
+            WHERE id = $1
+              AND current_period_end IS NULL`,
+          [subscription.id, evidence.paidAt, derivedEnd.toISOString()],
+        );
+      } catch (error) {
+        // The period is derivable state, not an independent fact: a failure
+        // here rolls back with the activation instead of half-recording it.
+        throw new BillingActivationError(
+          'invalid_input',
+          'Activation refused: the derived paid-through period could not be persisted, so no activation fact was recorded.',
+          undefined,
+          { cause: error },
+        );
       }
 
       // 12. The transactional audit event, on the SAME client/transaction.

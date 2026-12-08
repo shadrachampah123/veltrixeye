@@ -11,7 +11,7 @@
  *     the server package; `test/public-site.test.ts` pins the two together);
  *  3. billing status and terms: `README.md` → "Billing" and `docs/billing.md`
  *     (sandbox-only today, USD price + exact GHS amount, operator activation,
- *     no self-service cancellation). `BILLING_STATUS.mode` is cross-checked
+ *     self-service non-immediate cancellation). `BILLING_STATUS.mode` is cross-checked
  *     against the README by the same test so the page cannot silently claim
  *     "sandbox" once live billing is authorised (or the reverse).
  *
@@ -223,7 +223,7 @@ export interface CheckoutModeSentence {
   domain: string | null;
   /** Text after the domain word, down to the shared tail. */
   after: string;
-  /** Facts that hold in every mode: read-only overview, operator activation, no self-serve changes. */
+  /** Facts that hold in every mode: read-only overview, operator activation, self-service non-immediate cancellation. */
   tail: string;
 }
 
@@ -236,7 +236,7 @@ export interface CheckoutModeSentence {
 export function checkoutModeSentence(mode: 'test' | 'live' | null): CheckoutModeSentence {
   const provider = BILLING_STATUS.provider;
   const tail =
-    'The Billing Overview card on this page is read-only. This page cannot activate a plan — activation is an out-of-band operator action — and there is still no saved payment method and no self-serve cancellation. “Priority execution” on Elite is a commercial descriptor only: automation, live execution and broker execution remain unavailable on every plan.';
+    'The Billing Overview card on this page is read-only. This page cannot activate a plan — activation is an out-of-band operator action — and there is still no saved payment method or plan change (non-immediate cancellation IS self-service). “Priority execution” on Elite is a commercial descriptor only: automation, live execution and broker execution remain unavailable on every plan.';
   if (mode === 'live') {
     return {
       lead: 'Live billing:',
@@ -285,8 +285,8 @@ export const BILLING_TERMS: readonly { title: string; body: string }[] = [
     body: 'Pro and Elite are offered per month or per year. The interval you choose is recorded on the subscription and shown in the Billing Overview; a renewal date is displayed when the provider states one.',
   },
   {
-    title: 'No self-service cancellation or plan change yet',
-    body: `There is no in-app cancellation, plan change, payment-method management or refund flow. If you need any of these, contact ${BILLING_STATUS.supportEmail} from the support page and the operator will handle it.`,
+    title: 'Cancellation and plan change',
+    body: `Cancelling stops future renewals only — the paid period you already have runs to its end and is never refunded for unused time. You can schedule it yourself in Settings; there is no plan change, payment-method management or refund flow, so for those contact ${BILLING_STATUS.supportEmail} from the support page and the operator will handle it.`,
   },
   {
     title: 'Upgrades and downgrades',
@@ -321,7 +321,7 @@ export const PRICING_FAQ: readonly { q: string; a: string }[] = [
   },
   {
     q: 'Can I cancel or change my plan myself?',
-    a: `Not yet. There is no cancellation or plan-change control in the app. Contact ${BILLING_STATUS.supportEmail} and the operator will process the change.`,
+    a: `Scheduling a cancellation, yes: Settings → Subscription & billing lets you stop future renewals yourself — access continues until the end of the period you paid for. Plan changes, payment-method management and refunds are still handled by support — contact ${BILLING_STATUS.supportEmail}.`,
   },
   {
     q: 'Do you store my card details?',

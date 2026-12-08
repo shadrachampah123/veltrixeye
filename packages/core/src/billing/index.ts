@@ -1,4 +1,5 @@
 export * from './catalogue.js';
+export * from './period.js';
 export * from './entitlements.js';
 export * from './entitlement-resolution.js';
 export * from './entitlement-grants.js';
@@ -22,5 +23,6 @@ export * from './payment-reconciliation.js';
 export * from './verified-transactions.js';
 export * from './confirmation.js';
 export * from './activation.js';
+export * from './cancellation.js';
 export * from './portal.js';
 export * from './payment-records.js';

@@ -217,8 +217,11 @@ async function makeProviderBacked(
       interval: 'monthly',
       providerState,
     });
-    const evidence = await seedPaymentEvidence(db.pool, userId, commercial);
-    await activateSeededSubscription(db.pool, userId, commercial, evidence);
+    // A "currently paid" fixture: seed the evidence NOW so the derived
+    // paid-through period (paidAt + interval) is in the future.
+    const paidAt = new Date();
+    const evidence = await seedPaymentEvidence(db.pool, userId, commercial, { paidAt });
+    await activateSeededSubscription(db.pool, userId, commercial, evidence, { paidAt });
     return;
   }
   await db.pool.query(

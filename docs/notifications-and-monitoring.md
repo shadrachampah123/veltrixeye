@@ -28,7 +28,7 @@ outbox/worker pattern of [notification-delivery.md](./notification-delivery.md)
                  ┌──────────── user plane (per account) ────────────┐
  register ──► welcome        password change ──► password_changed   │
  strategy alert ──► strategy_alert (WhatsApp copy; e-mail: outbox)  │
- billing activate (CLI) ──► subscription_activated / payment_receipt│
+ billing verify (route) ──► payment_receipt · CLI activate ──► subscription_activated│
  maintenance pass ──► subscription_expiring   operator ──► broadcast│
                  └──────────────┬───────────────────────────────────┘
                                 ▼
@@ -98,10 +98,11 @@ e-mail). The in-app switch off means *non-essential* items are stored with
 `read_at` set so they never inflate the unread badge; essential items still
 surface as unread.
 
-Billing events originate **only** from trusted server code: the operator CLI
-`scripts/billing/activate.ts` (`subscription_activated`, `payment_receipt`)
-and the maintenance pass (`subscription_expiring`). No HTTP route — user or
-internal — accepts a billing event type. Broadcasting is restricted to the
+Billing events originate **only** from trusted server code: `POST /api/billing/verify`
+on a fresh verified result (`payment_receipt`, dedupe `payment_receipt:{evidence_hash}`; a
+replayed verification never re-notifies), the operator CLI
+`scripts/billing/activate.ts` (`subscription_activated`) and the maintenance pass
+(`subscription_expiring`). No HTTP route accepts a billing event type as a payload. Broadcasting is restricted to the
 `platform` category. Notifications never grant or change entitlements; a
 `strategy_alert` copy is only created for a user who already received the alert
 through the strategy engine's own access-controlled path.
@@ -115,7 +116,8 @@ through the strategy engine's own access-controlled path.
 | `routes/alerts.ts` (strategy alert) | `strategy_alert` | **WhatsApp only** here — e-mail stays with the alert outbox, which already owns it |
 | `alerts/service.ts` (`AlertService.generateAlert`, M7.3 outbox) | *(not a 0041 event)* the **setup e-mail** | enqueued in the alert transaction, one job per (setup, trigger state, channel), only when a qualified setup passed the quality gate; honours M7.3 routing **and** the Notification Centre strategy/e-mail switches (§15) |
 | scanner completion | — | **no hook** — a finished scan is internal telemetry (`scanner_runs`, dashboard, `/api/scanner/*`), never a user notification (§15) |
-| `scripts/billing/activate.ts` | `subscription_activated`, `payment_receipt` | only when `outcome === 'activated'`; dedupe per activation id; a notification failure never unwinds the activation |
+| `routes/billing.ts` (verify) | `payment_receipt` | only when the verification is fresh (`verified && !replayed`); dedupe `payment_receipt:{evidence_hash}`; best-effort — never fails the verified payment |
+| `scripts/billing/activate.ts` | `subscription_activated` | only when `outcome === 'activated'`; dedupe per activation id; a notification failure never unwinds the activation |
 | message maintenance (ticker ≈ hourly, or `POST /api/internal/notifications/messages/maintenance`) | `subscription_expiring` | active paid subscriptions ending within 7 days; **at most three reminders per subscription period** (7, 3 and 1 day(s) before `current_period_end`), idempotent per tier — a skipped day still gets the next tier, a renewed period starts over |
 
 ## 5. Channels, preferences and the inbox

@@ -27,9 +27,10 @@
  *    (`billing-portal.test.ts`: no button, no link, no form, no API call);
  *  - the evidence fact stays UI-local display data, never an authority —
  *    `paymentConfirmed` is derived server-side from the activation fact;
- *  - the payment-records panel is also prop-driven/read-only; no activation,
- *    cancellation, invoice, payment-method or refund action is added. The API
- *    client exposes a separate GET for the existing verified-evidence ledger.
+ *  - the payment-records panel is also prop-driven/read-only; no activation
+ *    (non-immediate cancellation aside), invoice, payment-method or refund
+ *    action is added. The API client exposes a separate GET for the existing
+ *    verified-evidence ledger.
  */
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';

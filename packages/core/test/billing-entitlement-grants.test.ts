@@ -923,7 +923,8 @@ describe('static boundaries — the grant path is narrow, out of band and honest
     assert.deepEqual(writes, [
       ['post', '/api/billing/checkout'], ['post', '/api/billing/sync'],
       ['post', '/api/billing/customer'], ['post', '/api/billing/verify'],
-    ], 'a grant adds no HTTP surface to the billing routes');
+      ['post', '/api/billing/cancel'],
+    ], 'a grant adds no HTTP surface to the billing routes (Batch B cancel aside)');
   });
 
   it('the CLI is a thin wrapper: it parses, connects, calls the service and prints', () => {

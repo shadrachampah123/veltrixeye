@@ -114,15 +114,19 @@ async function seedSubscription(userId: string, args: {
   status: string;
   provider?: string | null;
   providerState?: string | null;
+  /** Batch B fixture: the trusted derived paid-through end. */
+  periodEnd?: Date | string | null;
 }): Promise<void> {
   const provider = args.provider ?? null;
+  const periodEnd = args.periodEnd === undefined ? null : args.periodEnd;
   await pool.query(
-    `INSERT INTO subscriptions (user_id, plan, status, provider, provider_state)
-     VALUES ($1, $2, $3, $4, $5)
+    `INSERT INTO subscriptions (user_id, plan, status, provider, provider_state, current_period_end)
+     VALUES ($1, $2, $3, $4, $5, $6)
      ON CONFLICT (user_id) DO UPDATE
        SET plan = EXCLUDED.plan, status = EXCLUDED.status,
-           provider = EXCLUDED.provider, provider_state = EXCLUDED.provider_state`,
-    [userId, args.plan, args.status, provider, provider === null ? null : (args.providerState ?? null)],
+           provider = EXCLUDED.provider, provider_state = EXCLUDED.provider_state,
+           current_period_end = EXCLUDED.current_period_end`,
+    [userId, args.plan, args.status, provider, provider === null ? null : (args.providerState ?? null), periodEnd],
   );
 }
 
@@ -413,9 +417,11 @@ describe('getBillingState — provider-backed subscriptions are fail-closed', ()
       assert.deepEqual(before.entitlements, FREE_ENTITLEMENTS);
       assert.equal(before.providerStatus.paymentConfirmed, false);
 
+      const paidAt = new Date();
       await activateSeededSubscription(
         pool, user.id, commercial,
-        await seedPaymentEvidence(pool, user.id, commercial),
+        await seedPaymentEvidence(pool, user.id, commercial, { paidAt }),
+        { paidAt },
       );
 
       const after = await getBillingState(pool, user.id);
@@ -580,6 +586,32 @@ describe('AutomationService.readState — the execution gate reads the same reso
       assert.deepEqual(state.entitlements, FREE_ENTITLEMENTS, `provider_state=${providerState ?? 'NULL'}`);
       assert.equal(state.entitlements.canAccessAutomation, false);
     }
+  });
+
+  it('a stored live status whose paid-through end has passed resolves to the free tier (Batch B B1)', async () => {
+    const userId = await seededUser({
+      plan: 'premium', status: 'active', provider: null,
+      periodEnd: new Date(Date.now() - 60_000),
+    });
+    const state = await automation().readState(userId);
+    assert.deepEqual(state.entitlements, FREE_ENTITLEMENTS);
+    assert.equal(state.entitlements.canAccessAutomation, false);
+  });
+
+  it('a live paid-through end keeps the paid tier; the boundary at now() is spent', async () => {
+    const live = await seededUser({
+      plan: 'premium', status: 'active', provider: null,
+      periodEnd: new Date(Date.now() + 3_600_000),
+    });
+    assert.deepEqual(
+      (await automation().readState(live)).entitlements,
+      getEntitlements('premium', 'active'),
+    );
+    const boundary = await seededUser({
+      plan: 'premium', status: 'active', provider: null,
+      periodEnd: new Date(),
+    });
+    assert.deepEqual((await automation().readState(boundary)).entitlements, FREE_ENTITLEMENTS);
   });
 
   it('is unchanged for a user with no subscription row at all', async () => {
@@ -812,10 +844,11 @@ describe('static boundaries — the plan matrix stays provider-agnostic', () => 
     // Later-billing-PR #7 added exactly ONE sanctioned write route: the
     // verification + synchronization trigger. Billing Step 6 added exactly one
     // more: customer provisioning. Billing Step 7 adds one more: payment-evidence
-    // verification (POST /api/billing/verify). Nothing else.
+    // verification (POST /api/billing/verify). Batch B adds one more: non-immediate
+    // cancellation (POST /api/billing/cancel) — stops future renewals only. Nothing else.
     assert.deepEqual(writes, [
-      ['post', '/api/billing/checkout'], ['post', '/api/billing/sync'], ['post', '/api/billing/customer'], ['post', '/api/billing/verify'],
-    ], 'no billing write route beyond checkout + the PR #7 sync trigger + Step 6 customer provisioning + Step 7 verify');
+      ['post', '/api/billing/checkout'], ['post', '/api/billing/sync'], ['post', '/api/billing/customer'], ['post', '/api/billing/verify'], ['post', '/api/billing/cancel'],
+    ], 'no billing write route beyond checkout + the PR #7 sync trigger + Step 6 customer provisioning + Step 7 verify + the Batch B non-immediate cancel');
 
     // Billing Step 6: customer provisioning is identity bookkeeping only. It
     // resolves no entitlement, never touches subscriptions or users, grants
@@ -887,7 +920,16 @@ describe('static boundaries — the plan matrix stays provider-agnostic', () => 
     assert.doesNotMatch(activation, /canAccessAutomation|grantsExecution:\s*true/);
     assert.doesNotMatch(activation, /verifySubscription|initializeCheckout|findCustomer|synchronizeSubscription/,
       'activation never calls a provider');
-    assert.doesNotMatch(activation, /UPDATE\s+subscriptions/i, 'activation moves no subscription column');
+    // The ONLY subscription write is the derived paid-through period, guarded
+    // IS NULL (write-once), inside the activation transaction. Nothing else —
+    // no status, plan, provider state or cancellation columns.
+    const updateStatements = activation.match(/UPDATE\s+subscriptions[^;]*?`/gs) ?? [];
+    assert.equal(updateStatements.length, 1, 'activation issues exactly one UPDATE subscriptions statement');
+    assert.match(updateStatements[0]!, /current_period_start/);
+    assert.match(updateStatements[0]!, /current_period_end/);
+    assert.doesNotMatch(updateStatements[0]!, /status|plan|provider_state|cancel_at|cancelled_at|state_version\s*=\s*state_version\s*\+\s*1\s*,\s*$/i);
+    assert.match(updateStatements[0]!, /current_period_end IS NULL/, 'the derived-period write is IS NULL guarded');
+    assert.doesNotMatch(activation, /INSERT\s+INTO\s+subscriptions|DELETE\s+FROM\s+subscriptions/i);
     assert.doesNotMatch(activation, /UPDATE\s+users|INSERT\s+INTO\s+users/i, 'users.plan is never written');
     assert.match(activation, /billing_subscription_activations/);
     assert.match(activation, /recordAuditEvent/);

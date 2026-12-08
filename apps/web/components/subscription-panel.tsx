@@ -268,8 +268,9 @@ function planLimitsForCatalogueEntry(plan: PlanCatalogueEntry): PlanLimitRow {
  * values. Display only: the UI cannot grant anything the API does not already
  * return. Since Billing Step 9 a SANDBOX checkout surface exists next to this
  * card (`billing-checkout.tsx`), and Billing Portal v1 added the read-only
- * overview card (`billing-portal.tsx`); there is still no self-serve
- * cancellation, no invoice or payment-method surface and no live payment.
+ * overview card (`billing-portal.tsx`); the one self-serve write is
+ * non-immediate cancellation (`billing-cancel.tsx`); there is still no
+ * invoice or payment-method surface and no live payment.
  *
  * `currentPlan` is the **internal** plan value (`free` / `pro` / `premium`);
  * the commercial counterpart comes from the documented compatibility mapping.

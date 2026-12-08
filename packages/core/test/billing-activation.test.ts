@@ -18,6 +18,7 @@
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
 import type { Pool } from 'pg';
+import { derivePaidThroughPeriodEnd } from '../src/billing/period.js';
 import {
   AutomationService,
   AuditService,
@@ -138,7 +139,8 @@ describe('Step 8 — a successful activation', () => {
   it('records exactly one immutable fact, one audit event, and moves nothing else', async () => {
     const user = await insertUser(pool, true);
     const commercial = await seedCommercialSubscription(pool, user.id, { cataloguePlan: 'pro' });
-    await seedPaymentEvidence(pool, user.id, commercial);
+    const paidAt = new Date();
+    await seedPaymentEvidence(pool, user.id, commercial, { paidAt });
 
     const subscriptionBefore = await pool.query('SELECT * FROM subscriptions WHERE id = $1', [commercial.subscriptionId]);
     const userBefore = await pool.query('SELECT * FROM users WHERE id = $1', [user.id]);
@@ -178,11 +180,22 @@ describe('Step 8 — a successful activation', () => {
 
     assert.equal(await activationCount(), 1, 'exactly one activation fact');
     assert.equal(await auditCount(), 1, 'exactly one audit event');
-    // The subscription row is untouched: no plan, status or provider state moved.
-    assert.deepEqual(
-      (await pool.query('SELECT * FROM subscriptions WHERE id = $1', [commercial.subscriptionId])).rows,
-      subscriptionBefore.rows,
-    );
+    // The subscription row: no plan, status or provider state moved — the ONLY
+    // columns the activation writes are the derived paid-through period, in the
+    // same transaction as the fact.
+    const subscriptionAfter = (
+      await pool.query('SELECT * FROM subscriptions WHERE id = $1', [commercial.subscriptionId])
+    ).rows[0]!;
+    const before = subscriptionBefore.rows[0]!;
+    const derivedEnd = derivePaidThroughPeriodEnd(paidAt, 'monthly');
+    assert.equal(subscriptionAfter.current_period_start?.toISOString(), paidAt.toISOString());
+    assert.equal(subscriptionAfter.current_period_end?.toISOString(), derivedEnd.toISOString());
+    assert.equal(subscriptionAfter.state_version, Number(before.state_version) + 1);
+    const { current_period_start: _s, current_period_end: _e, state_version: _v, updated_at: _u, ...restAfter } =
+      subscriptionAfter as Record<string, unknown>;
+    const { current_period_start: _s2, current_period_end: _e2, state_version: _v2, updated_at: _u2, ...restBefore } =
+      before as Record<string, unknown>;
+    assert.deepEqual(restAfter, restBefore);
     // users.plan is untouched.
     assert.deepEqual((await pool.query('SELECT * FROM users WHERE id = $1', [user.id])).rows, userBefore.rows);
   });
@@ -190,7 +203,7 @@ describe('Step 8 — a successful activation', () => {
   it('accepts a user addressed by uuid as well as by email', async () => {
     const user = await insertUser(pool, true);
     const commercial = await seedCommercialSubscription(pool, user.id, { cataloguePlan: 'elite' });
-    await seedPaymentEvidence(pool, user.id, commercial);
+    await seedPaymentEvidence(pool, user.id, commercial, { paidAt: new Date() });
     const result = await service().activate({ user: user.id, operatorId: OPERATOR, reason: REASON });
     assert.equal(result.activation.cataloguePlan, 'elite');
   });
@@ -198,7 +211,7 @@ describe('Step 8 — a successful activation', () => {
   it('honours an explicit --evidence pin', async () => {
     const user = await insertUser(pool, true);
     const commercial = await seedCommercialSubscription(pool, user.id);
-    const evidence = await seedPaymentEvidence(pool, user.id, commercial);
+    const evidence = await seedPaymentEvidence(pool, user.id, commercial, { paidAt: new Date() });
     const result = await service().activate({
       user: user.email, operatorId: OPERATOR, reason: REASON, evidenceId: evidence.evidenceId,
     });
@@ -233,7 +246,7 @@ describe('Step 8 — idempotent replay', () => {
   it('a second activation replays the existing fact and writes nothing', async () => {
     const user = await insertUser(pool, true);
     const commercial = await seedCommercialSubscription(pool, user.id);
-    await seedPaymentEvidence(pool, user.id, commercial);
+    await seedPaymentEvidence(pool, user.id, commercial, { paidAt: new Date() });
 
     const first = await service().activate({ user: user.email, operatorId: OPERATOR, reason: REASON });
     const second = await service().activate({ user: user.email, operatorId: OPERATOR, reason: REASON });
@@ -250,7 +263,7 @@ describe('Step 8 — idempotent replay', () => {
   it('a replay with a different operator or reason still returns the original fact', async () => {
     const user = await insertUser(pool, true);
     const commercial = await seedCommercialSubscription(pool, user.id);
-    await seedPaymentEvidence(pool, user.id, commercial);
+    await seedPaymentEvidence(pool, user.id, commercial, { paidAt: new Date() });
     await service().activate({ user: user.email, operatorId: OPERATOR, reason: REASON });
     const replay = await service().activate({
       user: user.email, operatorId: 'ops-99', reason: 'a different reason entirely',
@@ -263,7 +276,7 @@ describe('Step 8 — idempotent replay', () => {
   it('concurrent activations produce exactly one fact and one audit event', async () => {
     const user = await insertUser(pool, true);
     const commercial = await seedCommercialSubscription(pool, user.id);
-    await seedPaymentEvidence(pool, user.id, commercial);
+    await seedPaymentEvidence(pool, user.id, commercial, { paidAt: new Date() });
 
     const results = await Promise.all(
       [OPERATOR, 'ops-18'].map((operatorId) =>
@@ -441,7 +454,7 @@ describe('Step 8 — what can never be activated', () => {
   it('refuses a subscription row that disagrees with its own locked snapshot', async () => {
     const user = await insertUser(pool, true);
     const commercial = await seedCommercialSubscription(pool, user.id);
-    await seedPaymentEvidence(pool, user.id, commercial);
+    await seedPaymentEvidence(pool, user.id, commercial, { paidAt: new Date() });
     await pool.query(
       "UPDATE subscriptions SET provider_plan_id = 'PLN_something_else' WHERE id = $1",
       [commercial.subscriptionId],
@@ -556,7 +569,7 @@ describe('Step 8 — the fact and its audit event are one unit of work', () => {
   it('rolls everything back when the audit event cannot be written', async () => {
     const user = await insertUser(pool, true);
     const commercial = await seedCommercialSubscription(pool, user.id);
-    await seedPaymentEvidence(pool, user.id, commercial);
+    await seedPaymentEvidence(pool, user.id, commercial, { paidAt: new Date() });
 
     // Inject a real database failure on the audit INSERT only: the activation
     // fact must not survive its audit event.
@@ -575,7 +588,7 @@ describe('Step 8 — the fact and its audit event are one unit of work', () => {
   it('a coherence disagreement is refused before anything is written', async () => {
     const user = await insertUser(pool, true);
     const commercial = await seedCommercialSubscription(pool, user.id);
-    await seedPaymentEvidence(pool, user.id, commercial);
+    await seedPaymentEvidence(pool, user.id, commercial, { paidAt: new Date() });
     // Move the subscription's provider plan away from the snapshot it is locked
     // to: the service refuses, and the database trigger would refuse too.
     await pool.query(
@@ -624,7 +637,7 @@ describe('Step 8 — the activation is independent of provider lifecycle state',
   it('activates a subscription whose provider state is unknown, and leaves it unknown', async () => {
     const user = await insertUser(pool, true);
     const commercial = await seedCommercialSubscription(pool, user.id, { providerState: 'unknown' });
-    await seedPaymentEvidence(pool, user.id, commercial);
+    await seedPaymentEvidence(pool, user.id, commercial, { paidAt: new Date() });
 
     const before = await getBillingState(pool, user.id);
     assert.deepEqual(before.entitlements, FREE_ENTITLEMENTS, 'unknown state alone grants nothing');
@@ -648,7 +661,7 @@ describe('Step 8 — the activation is independent of provider lifecycle state',
     const user = await insertUser(pool, true);
     const commercial = await seedCommercialSubscription(pool, user.id);
     await pool.query("UPDATE subscriptions SET status = 'canceled' WHERE id = $1", [commercial.subscriptionId]);
-    await seedPaymentEvidence(pool, user.id, commercial);
+    await seedPaymentEvidence(pool, user.id, commercial, { paidAt: new Date() });
     await service().activate({ user: user.email, operatorId: OPERATOR, reason: REASON });
     const state = await getBillingState(pool, user.id);
     assert.deepEqual(state.entitlements, FREE_ENTITLEMENTS);
@@ -665,7 +678,7 @@ describe('Step 8 — only an activation fact reaches a paid entitlement', () => 
   it('evidence alone stays free', async () => {
     const user = await insertUser(pool, true);
     const commercial = await seedCommercialSubscription(pool, user.id);
-    await seedPaymentEvidence(pool, user.id, commercial);
+    await seedPaymentEvidence(pool, user.id, commercial, { paidAt: new Date() });
     const state = await getBillingState(pool, user.id);
     assert.deepEqual(state.entitlements, FREE_ENTITLEMENTS);
     assert.equal(state.providerStatus.paymentConfirmed, false);
@@ -696,7 +709,7 @@ describe('Step 8 — only an activation fact reaches a paid entitlement', () => 
   it('a provider-state move alone stays free', async () => {
     const user = await insertUser(pool, true);
     const commercial = await seedCommercialSubscription(pool, user.id);
-    await seedPaymentEvidence(pool, user.id, commercial);
+    await seedPaymentEvidence(pool, user.id, commercial, { paidAt: new Date() });
     // Exactly what a synchronization would be allowed to write: the canonical
     // lifecycle mapping. It is not an activation.
     await pool.query(
@@ -712,7 +725,7 @@ describe('Step 8 — only an activation fact reaches a paid entitlement', () => 
   it('a real synchronization still grants nothing', async () => {
     const user = await insertUser(pool, true);
     const commercial = await seedCommercialSubscription(pool, user.id);
-    await seedPaymentEvidence(pool, user.id, commercial);
+    await seedPaymentEvidence(pool, user.id, commercial, { paidAt: new Date() });
     const registry = createBillingProviderRegistry();
     registry.register({
       ...createUnimplementedBillingProvider(),
@@ -812,7 +825,7 @@ describe('Step 8 — the service holds no provider', () => {
   it('activates with no provider registry in existence', async () => {
     const user = await insertUser(pool, true);
     const commercial = await seedCommercialSubscription(pool, user.id);
-    await seedPaymentEvidence(pool, user.id, commercial);
+    await seedPaymentEvidence(pool, user.id, commercial, { paidAt: new Date() });
     const result = await service().activate({ user: user.email, operatorId: OPERATOR, reason: REASON });
     assert.equal(result.outcome, 'activated');
     // The service's only dependency is the database pool.

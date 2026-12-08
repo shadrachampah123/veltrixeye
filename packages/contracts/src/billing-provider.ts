@@ -257,6 +257,33 @@ export const SUBSCRIPTION_STATUS_FOR_PROVIDER_STATE: Readonly<
   unknown: null,
 });
 
+/**
+ * "Will not renew" provider states — a SCHEDULING signal, never a lapse. A
+ * provider-side cancel/disable (or the verified answer to our explicitly
+ * non-immediate cancellation) means: the paid period already purchased is
+ * kept, and no further renewal is attempted after it. It is NOT a payment
+ * reversal and NOT an immediate loss of access, so it must never move the
+ * authoritative `status` column by itself. The paid period keeps its
+ * entitlement until the derived paid-through end persisted at activation
+ * (`current_period_end`, derived from the server-verified `paid_at` plus the
+ * purchased interval), and the read-time derivation in `getBillingState`
+ * lapses the row then.
+ *
+ * These states therefore sit OUTSIDE the canonical status mapping below for
+ * synchronization purposes; applying one records the schedule
+ * (`cancel_at_period_end` / `cancel_at`) instead of a status change. The
+ * mapping table itself is left untouched (it remains the documented answer
+ * to "what would this state map to?" for non-scheduling consumers and for
+ * review tooling).
+ */
+export const SUBSCRIPTION_SCHEDULING_PROVIDER_STATES = ['cancelled', 'unsubscribed'] as const;
+export type SubscriptionSchedulingProviderState = (typeof SUBSCRIPTION_SCHEDULING_PROVIDER_STATES)[number];
+
+/** True when the provider state only schedules a period-end stop, never a status change. */
+export function isSchedulingProviderState(state: BillingLifecycleState): boolean {
+  return (SUBSCRIPTION_SCHEDULING_PROVIDER_STATES as readonly string[]).includes(state);
+}
+
 /** Authoritative status a provider state maps onto, or `null` when it maps to none. */
 export function subscriptionStatusForProviderState(state: BillingLifecycleState): SubscriptionStatus | null {
   return SUBSCRIPTION_STATUS_FOR_PROVIDER_STATE[state];
@@ -791,8 +818,19 @@ export const subscriptionSyncResultSchema = z
         message: 'a failed synchronization requires a reason',
       });
     }
-    // The canonical mapping is the only path from provider state to status.
-    if (result.providerState !== null && (result.outcome === 'updated' || result.outcome === 'created')) {
+    // "Will not renew" never moves the authoritative status: the paid period
+    // keeps its entitlement until the derived paid-through end.
+    if (result.providerState !== null && isSchedulingProviderState(result.providerState) && result.outcome === 'updated') {
+      if (result.toStatus !== result.fromStatus) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message:
+            `a scheduling provider state ("${result.providerState}") requires the ` +
+            `authoritative status to remain "${result.fromStatus}"`,
+        });
+      }
+    } else if (result.providerState !== null && (result.outcome === 'updated' || result.outcome === 'created')) {
+      // The canonical mapping is the only path from provider state to status.
       const expected = subscriptionStatusForProviderState(result.providerState);
       if (result.toStatus !== expected) {
         ctx.addIssue({

@@ -13,6 +13,7 @@ import {
   type BillingPortalFacts,
   type SubscriptionStatus,
 } from '@veltrixeye/contracts';
+import { isPaidLifecycleLapsed } from './period.js';
 
 /**
  * Billing Portal v1 — the READ-ONLY overview read.
@@ -206,7 +207,11 @@ export async function readBillingPortalFacts(db: Pool, userId: string): Promise<
     commercial: r.provider === null
       ? null
       : commercialIdentity(r.catalogue_plan, r.billing_interval, r.plan),
-    lifecycleLive: billingPortalLifecycleLive(r.status),
+    // Batch B: the trusted derived paid-through end is applied at the read,
+    // so a lapsed paid row is NEVER presented as live or renewing — no prior
+    // write-back is relied on. (A live stored status whose end has passed is
+    // not a paid period; the entitlement matrix agrees.)
+    lifecycleLive: billingPortalLifecycleLive(r.status) && !isPaidLifecycleLapsed(r.status, r.current_period_end),
     activated: r.activated,
     evidenceRecorded: r.evidence_recorded,
     requiresOperatorReview: r.sync_state === 'conflict' || r.sync_required,

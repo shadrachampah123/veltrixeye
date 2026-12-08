@@ -64,6 +64,7 @@ import type {
   BillingCustomerProvisioningResult,
   BillingPaymentVerificationResult,
   // Billing Portal v1 — the read-only billing overview
+  BillingCancellationResultDto,
   BillingPortalSummaryDto,
   // Billing Step 9b-R1 — the bounded verified-payment records view
   BillingVerifiedPaymentRecordsDto,
@@ -117,6 +118,7 @@ import {
   LEGAL_DOCUMENT_VERSIONS,
   billingCheckoutRequestDtoSchema,
   billingCheckoutSessionDtoSchema,
+  billingCancellationResultDtoSchema,
   billingPortalSummaryDtoSchema,
   billingVerifiedPaymentRecordsDtoSchema,
   MAX_ALERTS_LIMIT,
@@ -1029,6 +1031,22 @@ export const api = {
   getBillingPortalSummary: async (): Promise<BillingPortalSummaryDto> =>
     billingPortalSummaryDtoSchema.parse(
       await request<BillingPortalSummaryDto>('/billing/portal'),
+    ),
+
+  /**
+   * POST /api/billing/cancel — stop future renewals for the caller's OWN
+   * provider-backed subscription. Nothing to send: the subject is the session
+   * user. The answer is parsed through `billingCancellationResultDtoSchema`, so
+   * a response smuggling provider identity is a client-side failure, never
+   * something to render. Cancellation NEVER ends access to the period already
+   * paid for.
+   */
+  cancelBillingSubscription: async (): Promise<BillingCancellationResultDto> =>
+    billingCancellationResultDtoSchema.parse(
+      await request<BillingCancellationResultDto>('/billing/cancel', {
+        method: 'POST',
+        body: EMPTY_JSON_BODY,
+      }),
     ),
 
   /**

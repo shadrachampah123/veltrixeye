@@ -4,6 +4,7 @@ import { z } from 'zod';
 import {
   BILLING_PROVIDER,
   SUBSCRIPTION_STATUS_FOR_PROVIDER_STATE,
+  isSchedulingProviderState,
   providerSubscriptionStateSchema,
   subscriptionStatusSchema,
   subscriptionSyncResultSchema,
@@ -27,6 +28,8 @@ import {
   type ClaimedBillingProviderEvent,
   type SettledBillingProviderEventState,
 } from './webhook.js';
+import { recordAuditEvent } from '../audit.js';
+import { BILLING_CANCELLATION_AUDIT_ACTION } from './cancellation.js';
 
 /**
  * Later-billing-PR #7 — VERIFY + SYNCHRONIZE a provider-backed subscription.
@@ -42,18 +45,23 @@ import {
  *      verify OUR checkout reference (`verifySubscription`, one documented
  *      transaction read, whose lifecycle state remains unknown);
  *   4. in ONE transaction: claim the `received` ledger rows bound to the
- *      subscription, apply the verified state through
+ *      subscription, apply the verified state — "will not renew" scheduling
+ *      signals record the will-not-renew pair instead of moving status,
+ *      every other mapped state moves through
  *      `SUBSCRIPTION_STATUS_FOR_PROVIDER_STATE` (the ONLY path from provider
- *      state to `subscriptions.status`) guarded by `state_version` optimistic
- *      concurrency, write the synchronization bookkeeping, and settle the
- *      claimed ledger rows exactly once;
+ *      state to `subscriptions.status`) — guarded by `state_version`
+ *      optimistic concurrency, write the synchronization bookkeeping, and
+ *      settle the claimed ledger rows exactly once;
  *   5. return the canonical `SubscriptionSyncResult`.
  *
  * ---------------------------------------------------------------------------
  * WHAT IT NEVER DOES
  * ---------------------------------------------------------------------------
  *  - It never writes `plan` (the entitlement identity), `catalogue_plan`,
- *    `billing_interval`, the price lock, periods or cancellation fields. It may
+ *    `billing_interval`, the price lock or ANY period field. The one exception
+ *    to "no cancellation bookkeeping" is the will-not-renew pair
+ *    (`cancel_at_period_end` / `cancel_at`), recorded ONCE per row when the
+ *    provider first says "will not renew", and never again afterwards. It may
  *    bind a previously-null `provider_subscription_id` from an identity-checked
  *    subscription read; it also moves `status` (via the canonical mapping, and
  *    only when a mapping exists), `provider_state` (the canonical lifecycle
@@ -141,6 +149,8 @@ interface SyncSubscriptionRow {
   provider: string | null;
   provider_subscription_id: string | null;
   provider_subscription_code: string | null;
+  /** Persisted will-not-renew schedule: the fixed-point marker for scheduling observations. */
+  cancel_at_period_end: boolean;
   state_version: number;
   pricing_idempotency_key: string | null;
 }
@@ -161,6 +171,13 @@ interface SyncPlan {
   syncState: Exclude<BillingSyncState, 'never_synced'>;
   syncRequired: boolean;
   reason: string | null;
+  /**
+   * True only when this observation is the FIRST scheduling signal for the
+   * row: the apply path then records `cancel_at_period_end` (and `cancel_at`
+   * falling back to the persisted period end) exactly once. Replays resolve
+   * to outcome `unchanged` here and write no scheduling column at all.
+   */
+  cancellationScheduled?: boolean;
 }
 
 /** Deterministic idempotency key of one verification request (subscription, version). */
@@ -290,11 +307,14 @@ export class BillingSubscriptionSyncService {
 
       // Optimistic concurrency: the write lands only on the version that was
       // verified. `plan` and every commercial column are absent from SET.
-      const updated = await client.query<{ state_version: number }>(
+      const updated = await client.query<{ state_version: number; current_period_end: Date | null }>(
         `UPDATE subscriptions
             SET status = COALESCE($3, status),
                 provider_state = COALESCE($4, provider_state),
                 provider_subscription_id = COALESCE(provider_subscription_id, $10),
+                cancel_at_period_end = CASE WHEN $11::boolean THEN true ELSE cancel_at_period_end END,
+                cancel_at = CASE WHEN $11::boolean THEN COALESCE(cancel_at, current_period_end) ELSE cancel_at END,
+                cancellation_reason = CASE WHEN $11::boolean THEN COALESCE(cancellation_reason, 'provider') ELSE cancellation_reason END,
                 sync_state = $5,
                 sync_required = $6,
                 last_sync_source = 'verification',
@@ -303,7 +323,7 @@ export class BillingSubscriptionSyncService {
                 state_version = state_version + 1
           WHERE id = $1 AND state_version = $2 AND provider = $9
             AND ($10::text IS NULL OR provider_subscription_id IS NULL OR provider_subscription_id = $10)
-          RETURNING state_version`,
+          RETURNING state_version, current_period_end`,
         [
           row.id,
           row.state_version,
@@ -315,6 +335,7 @@ export class BillingSubscriptionSyncService {
           lastAppliedKey,
           BILLING_PROVIDER,
           appliedPlan.providerSubscriptionIdToBind,
+          appliedPlan.cancellationScheduled === true,
         ],
       );
       const written = updated.rows[0];
@@ -337,6 +358,33 @@ export class BillingSubscriptionSyncService {
       await settle(client, settlement.processed, 'processed', syncedAt, null);
       await settle(client, settlement.ignored, 'ignored', syncedAt, appliedPlan.reason);
       await settle(client, settlement.failed, 'failed', syncedAt, appliedPlan.reason);
+
+      // Batch B (M1): a provider-initiated will-not-renew observation is
+      // audited on the same transaction, exactly once per row (the
+      // `cancellationScheduled` fixed point makes re-observations `unchanged`
+      // and reach this point with $11 = false — no event then). Provenance is
+      // `provider`; `reason` is free of any user claim and nothing here
+      // touches entitlements, plans or periods.
+      if (appliedPlan.cancellationScheduled === true) {
+        await recordAuditEvent(client, {
+          userId: row.user_id,
+          action: BILLING_CANCELLATION_AUDIT_ACTION,
+          entityType: 'subscription',
+          entityId: row.id,
+          metadata: {
+            reason: 'provider',
+            source: 'synchronization',
+            grantsExecution: false,
+            planChanged: false,
+            entitlementsChanged: false,
+            immediate: false,
+            cancellationScheduled: true,
+            accessEndsAt: written.current_period_end === null || written.current_period_end === undefined
+              ? null
+              : new Date(written.current_period_end).toISOString(),
+          },
+        });
+      }
       await client.query('COMMIT');
 
       return subscriptionSyncResultSchema.parse({
@@ -395,7 +443,11 @@ export function planSync(
   observed: ProviderSubscriptionState,
   local: {
     reference: string;
-    row: { provider_subscription_id: string | null; provider_subscription_code: string | null };
+    row: {
+      provider_subscription_id: string | null;
+      provider_subscription_code: string | null;
+      cancel_at_period_end: boolean | null;
+    };
     customer: LocalCustomerRow | null;
   },
 ): SyncPlan {
@@ -423,6 +475,33 @@ export function planSync(
       syncState: 'conflict',
       syncRequired: true,
       reason: BILLING_SYNC_REASONS.identityConflict,
+    };
+  }
+
+  // "Will not renew" is NOT "lapsed". A provider-side cancel/disable is a
+  // SCHEDULING signal: the authoritative status is left untouched and the row
+  // records that no further renewal will be attempted (the paid period keeps
+  // paying until its DERIVED paid-through end recorded at activation, then
+  // the read-time derivation in `getBillingState` lapses it). This decouples
+  // provider lifecycle from entitlement timing in both directions — paid
+  // access is never cut early, and no provider event can widen an
+  // entitlement either.
+  //
+  // The FIXED POINT makes redelivery/replay a no-op: once the row already
+  // records the will-not-renew schedule, an identical observation is
+  // `unchanged` and records nothing — exactly one scheduling write per
+  // subscription, ever.
+  if (isSchedulingProviderState(observed.state)) {
+    const alreadyScheduled = local.row.cancel_at_period_end === true;
+    return {
+      outcome: alreadyScheduled ? 'unchanged' : 'updated',
+      toStatus: fromStatus,
+      providerState: observed.state,
+      providerSubscriptionIdToBind: null,
+      syncState: 'synced',
+      syncRequired: false,
+      reason: null,
+      cancellationScheduled: !alreadyScheduled,
     };
   }
 
@@ -511,7 +590,7 @@ function settlementFor(
 async function readSubscription(db: Pool, userId: string): Promise<SyncSubscriptionRow | undefined> {
   const { rows } = await db.query<SyncSubscriptionRow>(
     `SELECT s.id, s.user_id, s.status, s.provider, s.provider_subscription_id,
-            s.provider_subscription_code, s.state_version,
+            s.provider_subscription_code, s.cancel_at_period_end, s.state_version,
             p.idempotency_key AS pricing_idempotency_key
        FROM subscriptions s
        LEFT JOIN billing_pricing_snapshots p ON p.id = s.locked_pricing_snapshot_id

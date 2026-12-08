@@ -50,6 +50,7 @@ import type { SetupService } from '../setups/service.js';
 import type { ScoringService } from '../scoring/service.js';
 import type { AlertService } from '../alerts/service.js';
 import { resolveEntitlements } from '../billing/entitlement-resolution.js';
+import { lapseEffectiveStatus } from '../billing/period.js';
 import {
   acquireSessionAdvisoryLock,
   deriveAdvisoryLockTiming,
@@ -2509,6 +2510,7 @@ export class ScannerService {
       SELECT s.id as strategy_id, s.user_id, s.status as strategy_status,
              v.id as version_id, v.version_number,
              sub.plan, sub.status as sub_status, sub.provider as sub_provider,
+             sub.current_period_end as sub_current_period_end,
              EXISTS (SELECT 1 FROM billing_subscription_activations a
                       WHERE a.subscription_id = sub.id) AS sub_activated,
              (SELECT g.plan FROM billing_entitlement_grants g
@@ -2539,6 +2541,7 @@ export class ScannerService {
       plan: string | null;
       sub_status: string | null;
       sub_provider: string | null;
+      sub_current_period_end: Date | null;
       sub_activated: boolean;
       granted_plan: string | null;
       htf_bias: string | null;
@@ -2556,7 +2559,7 @@ export class ScannerService {
       // 0036) is a separate, account-level authority and is read alongside it.
       const entitlements = resolveEntitlements(
         (row.plan ?? 'free') as UserPlan,
-        row.sub_status ?? 'active',
+        lapseEffectiveStatus(row.sub_status ?? 'active', row.sub_current_period_end),
         row.sub_provider,
         row.sub_activated === true,
         row.granted_plan as UserPlan | null,
