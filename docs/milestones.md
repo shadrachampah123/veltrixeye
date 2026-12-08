@@ -1,5 +1,41 @@
 # Milestone Boundaries
 
+## Batch C — commercial-readiness baseline (2026-12-08)
+
+Batch A (#183), Batch B (#184) and the monitoring fix (#185) are merged.
+`main` tip: **`e38ce31`**; CI run `48077756874` **success** (2026-12-08).
+Supersedes nothing below; it records where the state actually moved.
+
+- **Backups:** the 2026-12-08 02:00 tick was delivered late — run `48063757078`,
+  2026-12-08T12:50:20Z, **success**, all steps green including the isolated-PG
+  recovery rehearsal. GitHub `schedule:` delivered 12-05/06/07 at 10:15/09:56/10:59;
+  nothing arrived before 12:50 on 12-08 and probes reported `backup_schedule=missed`
+  from 12:00 UTC (run `48007399487`, 07:03, unconfigured delivery → exit 1).
+  #185 (600-minute grace; failing checks never silently green; dedupe only on
+  confirmed delivery) contains the fix; it creates no backups. The 12-08 tick
+  self-resolved at 12:50. **Production Neon restore drill remains NEVER evidenced;
+  the 24 h RPO remains proposed and unratified.**
+- **Production:** still **BLOCKED / not revalidated** since the 2026-11-14 Neon
+  exhaustion alert. `/api/health`, `/api/health/ready` and schema status have not
+  been observed; Render live SHA unverified since `3881bed` (2026-11-15). No
+  production probes have been authorized or run in this period.
+- **Legal:** all customer-facing legal copy remains `DRAFT-2026-12-07.1`;
+  no counsel sign-off exists for Terms, Privacy or risk copy; legacy (pre-0043)
+  re-consent is not built; account export/deletion endpoints do not exist.
+- **Billing:** sandbox only; activation is the out-of-band operator CLI;
+  `PAYSTACK_MODE=live` is not set and live billing is **not authorized**.
+  Batch B (cancellation, expiry, verified receipts) is verified locally and in
+  CI, **unverified in production**.
+- **Monitoring/support:** Resend sender verification, support mailbox,
+  `MONITORING_REPORT_TOKEN` / `ADMIN_ALERT_*` delivery, and an independent
+  dead-man's switch for Monitoring are **all unevidenced/unconfigured** —
+  three red probes on 12-06/07/08 produced no delivered alert.
+  See [support-and-operations.md](./support-and-operations.md).
+- **Launch readiness:** not established. The evidence gate is
+  [launch-evidence.md](./launch-evidence.md); until every gate is evidenced the
+  only supportable verdict is *not commercially ready*. Nothing here or there
+  authorizes a production operation, a deploy, a merge or a launch.
+
 ## Engineering checkpoint (2026-12-02) — Days 5–7 release-readiness pass, PR #164 on `main` @ `f71fe97`
 
 Final completion phase. Full evidence, the definitive milestone checklist and

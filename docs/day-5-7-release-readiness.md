@@ -8,6 +8,15 @@ outside the repository by someone with access) · **deferred** (deliberately lat
 · **blocked** (needs an owner action, credential, legal decision or external
 system). Nothing here authorizes a production operation._
 
+> **Status note (2026-12-08):** this report is the 2026-12-02 checkpoint and
+> reflects `main` at `f71fe97` / PR #164's state. Since then **Batch A (#183),
+> Batch B (#184) and #185 (monitoring fix) have merged** — `main` is `e38ce31`,
+> CI run `48077756874` **success**. The quantitative claims below (3,980 tests,
+> 143/0 E2E, PR #164 open) are historical, not current. Production remains
+> BLOCKED/unverified per [deployment.md](./deployment.md). The live evidence gate
+> for launch is [launch-evidence.md](./launch-evidence.md). Nothing in this file
+> authorizes a production operation, a deploy or a merge.
+
 ## 1. Release candidate
 
 | | |
