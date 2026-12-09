@@ -239,7 +239,7 @@ for Meta's WhatsApp Business Platform (Cloud API):
 
 ### 8.1 The prober (GitHub Actions)
 
-`.github/workflows/monitoring.yml` runs every 10 minutes (`*/10 * * * *`,
+`.github/workflows/monitoring.yml` runs every 10 minutes (`3/10 * * * *`,
 `workflow_dispatch` for manual runs) on `ubuntu-latest` with Node 22:
 
 1. `scripts/monitoring/run-checks.mjs` probes the website
