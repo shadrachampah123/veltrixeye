@@ -8,14 +8,19 @@ outside the repository by someone with access) · **deferred** (deliberately lat
 · **blocked** (needs an owner action, credential, legal decision or external
 system). Nothing here authorizes a production operation._
 
-> **Status note (2026-12-08):** this report is the 2026-12-02 checkpoint and
+> **Status note (2026-12-09):** this report is the 2026-12-02 checkpoint and
 > reflects `main` at `f71fe97` / PR #164's state. Since then **Batch A (#183),
-> Batch B (#184) and #185 (monitoring fix) have merged** — `main` is `e38ce31`,
-> CI run `48077756874` **success**. The quantitative claims below (3,980 tests,
-> 143/0 E2E, PR #164 open) are historical, not current. Production remains
-> BLOCKED/unverified per [deployment.md](./deployment.md). The live evidence gate
-> for launch is [launch-evidence.md](./launch-evidence.md). Nothing in this file
-> authorizes a production operation, a deploy or a merge.
+> Batch B (#184), #185 (monitoring fix), #187 (monitoring payload contract),
+> #188 (admin-alert severity rendering) and #189 (monitoring schedule offset +
+> queue) have merged** — `main` is `21e1c7e`, CI run `48415354594` **success**
+> (`test` and `e2e` jobs). The quantitative claims below (3,980 tests,
+> 143/0 E2E, PR #164 open) are historical, not current; the current audited
+> tree at 2026-12-09 records 4,552 tests / 0 fail and the CI `e2e` job at
+> 127/0. Production remains BLOCKED/unverified per [deployment.md](./deployment.md).
+> The live evidence gate for launch is [launch-evidence.md](./launch-evidence.md).
+> Nothing in this file authorizes a production operation, a deploy or a merge.
+> See also [milestones.md](./milestones.md) "Production release reconciliation —
+> 2026-12-09".
 
 ## 1. Release candidate
 
@@ -166,7 +171,7 @@ See `docs/dependency-security-remediation.md` → "Follow-up (2026-12-02)". Mani
 | 5 | Medium (reliability) | Nov 10 Render handover timeout unexplained | needs sanitized Render logs on recurrence; **not** attributed to the pool fix |
 | 6 | Low | Web pages are client-gated (`RequireAuth` → `/login`); signed-out request answers 200 with an empty shell — no data exposure, but a server-side redirect would be tidier | hygiene; not a defect |
 | 7 | Low | Unreachable `1M` branch in the scanner's `normalizeTimeframe` | harmless; housekeeping |
-| 8 | Low | e2e journey is not yet a CI job (≈4–5 min, embedded PG + web build) | recommended follow-up; run manually per runbook row 0 |
+| 8 | Low | ~~e2e journey is not yet a CI job~~ — **stale (corrected 2026-12-09):** `.github/workflows/ci.yml` runs the real-process E2E journey as a dedicated `e2e` job (ubuntu-24.04, embedded PostgreSQL, real-process journey; `npm run -s e2e`) on every push to `main`/`ci/**`/`arena/**` and on PRs — CI runs `48177215715`, `48252502225` and `48415354594` all show it green | closed as an issue; remaining action is owner branch-protection: make the `e2e` check **required** (see [operations-scheduling.md](./operations-scheduling.md) §5) |
 | 9 | Info | `SessionService.revokeAllForUser` is no longer called by production code (kept; used by tests) | harmless |
 | 10 | Info | On synthetic data the paper simulator's risk gate refused (R:R < 2) | correct behaviour; fill mechanics covered by the paper-execution suite |
 
@@ -175,6 +180,24 @@ See `docs/dependency-security-remediation.md` → "Follow-up (2026-12-02)". Mani
 **Engineering: READY FOR HUMAN RELEASE APPROVAL — the software release candidate (PR #164) has no known release-blocking defect; every gate is green on its tree and the user journey, security controls and the trading boundary were verified on the real process.**
 
 **Launch: BLOCKED BY EXTERNAL REQUIREMENTS** — items 1–6 of §6 (Render/production verification, restore drill, uptime alerting, legal approval) and the owner-gated billing path cannot be closed from the repository. Merge authorization is the owner's; merging deploys to production via the platforms' normal path.
+
+## 8A. Reconciliation addendum — 2026-12-09
+
+| Item | State as of 2026-12-09 |
+| --- | --- |
+| `main` SHA | `21e1c7efede861aea03742c2f48236e1c0f0714e` (PR #189 merge) |
+| CI (run `48415354594`) | `test` success · `e2e` success · `report test failure` skipped (not needed) |
+| Vercel (web) | `success` on `6cf687c` / `a26a440` / `21e1c7e` — platform-reported |
+| Render (API) | **unverified** — no signal to GitHub; no dashboard access; owner gate |
+| Production probes | **not authorized / not run** (C2/C3/C7 OPEN) |
+| Controlled fire/restore (owner, 2026-12-09) | delivery evidenced on the API path (Resend HTTP 200; email received; rendered `[INFO][DOWN]` pre-#188); RESTORE re-posted a failing `website` check (`suppressed`, `resolved=[]`); `website` admin alert still `firing`, `consecutive_failures = 2`; recovery NOT yet observed |
+| Post-#188 API delivery | **not observed** (no authorized controlled fire since the fix; Render unverified) |
+| Post-#189 scheduled monitoring runs | **not observed** — reliability NOT proven; see [operations-scheduling.md](./operations-scheduling.md) |
+| Tests / typecheck / lint / build / audit / E2E at this tree | 4,552 tests / 0 fail (all 11 workspaces) · typecheck 0 · lint 0 · build 0 · `npm audit` 0 (full + `--omit=dev`) · E2E 127/0 |
+| Gates flipped EVIDENCED by the reconciliation | F1, F2a (API path), E3, H1 only — everything else OPEN, incl. legal, Paystack live-mode, Twelve Data licensing, restore drill, owner approvals |
+
+Full detail: [milestones.md](./milestones.md) "Production release
+reconciliation — 2026-12-09" and [launch-evidence.md](./launch-evidence.md).
 
 ## 9. Verification record for this branch
 

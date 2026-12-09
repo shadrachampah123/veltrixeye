@@ -5,11 +5,21 @@ inert until the owner completes the setup in
 [`infra/scheduler/README.md`](../infra/scheduler/README.md). Nothing here
 changes Render, production environment variables, secrets or billing.
 
+> **2026-12-09 reconciliation (PR #189 merged, `main` = `21e1c7e`):** the
+> *Monitoring workflow itself* now runs `3/10 * * * *` (not `*/10`) with
+> `concurrency: { group: monitoring, cancel-in-progress: false, queue: max }`
+> — up to 100 pending runs wait FIFO instead of being replaced. These changes
+> address minute-0 congestion exposure and pending-run replacement **only**.
+> GitHub `schedule:` delivery remains unproven (no post-#189 scheduled run had
+> been observed at the time of writing; latest on `main` was
+> `48367590954` at 2026-12-09T17:55Z, pre-#189). The analysis below is
+> unchanged and still applies.
+
 ## 1. The two problems
 
 | problem | evidence | consequence |
 |---|---|---|
-| GitHub Actions `schedule` events are delivered late or dropped | Monitoring workflow (`*/10 * * * *`) registered 2026-12-05 12:05 UTC: **0 scheduled runs** in 8 h; the only `schedule` run repo-wide (Neon backup, `0 2 * * *`) started at 10:15 UTC, 8 h 15 m late; GitHub documents delays at high load and that queued runs may be dropped, with no "missed" state in the UI | the external prober never runs on its own; a dropped backup tick is **silent** (no run, no log, no notification) |
+| GitHub Actions `schedule` events are delivered late or dropped | Monitoring workflow (`*/10 * * * *`) registered 2026-12-05 12:05 UTC: **0 scheduled runs** in 8 h; the only `schedule` run repo-wide (Neon backup, `0 2 * * *`) started at 10:15 UTC, 8 h 15 m late; GitHub documents delays at high load and that queued runs may be dropped, with no "missed" state in the UI. **2026-12-09:** the workflow now uses `3/10 * * * *` + `queue: max` (#189) — delivery reliability is still **unproven** | the external prober never runs on its own; a dropped backup tick is **silent** (no run, no log, no notification) |
 | Render free instances spin down after ~15 min without inbound traffic (`render.yaml` `plan: free`; `deployment.md` "Free instance caveats") | scanner and notification workers are **in-process tickers** (`apps/api/src/server.ts`, `scanner-worker.ts:204`, 60 s notification worker) | while the instance sleeps: no scans, no alert e-mails, no outbox delivery until something wakes it |
 
 Both are solved without paid infrastructure by one tiny external scheduler
@@ -191,7 +201,7 @@ integration"), so the owner verifies from the UI or with an admin token:
 `main` should have a rule (classic protection or a ruleset) with:
 * **Require a pull request before merging** → *Required approvals: ≥ 1*,
   *Dismiss stale approvals* on; this is what blocks direct pushes.
-* **Require status checks to pass before merging** → required: **`test (Node 22, ubuntu, embedded-postgres)`** and **`e2e (real-process journey, Node 22, ubuntu, embedded-postgres)`** (the latter is new in this batch; make it required once its first run is green), *Require branches to be up to date* on.
+* **Require status checks to pass before merging** → required: **`test (Node 22, ubuntu, embedded-postgres)`** and **`e2e (real-process journey, Node 22, ubuntu, embedded-postgres)`** (the E2E journey is an actual CI job as of 2026-12-09 — runs `48177215715`, `48252502225`, `48415354594` green on `main`; make it required, checking its check-run name in **Settings → Branches**), *Require branches to be up to date* on.
 * **Do not allow bypassing the above settings** (include administrators) — otherwise a token with admin rights can push to `main` directly.
 **Settings → Rules → Rulesets** does the same job; one mechanism is enough.
 
