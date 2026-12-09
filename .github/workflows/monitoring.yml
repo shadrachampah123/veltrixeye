@@ -32,6 +32,7 @@ permissions:
 concurrency:
   group: monitoring
   cancel-in-progress: false
+  queue: max
 
 jobs:
   probe:
