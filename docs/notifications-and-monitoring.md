@@ -239,8 +239,18 @@ for Meta's WhatsApp Business Platform (Cloud API):
 
 ### 8.1 The prober (GitHub Actions)
 
-`.github/workflows/monitoring.yml` runs every 10 minutes (`3/10 * * * *`,
-`workflow_dispatch` for manual runs) on `ubuntu-latest` with Node 22:
+`.github/workflows/monitoring.yml` runs every 10 minutes (`3/10 * * * *` —
+03, 13, 23 …; offset from the top of the hour since PR #189, merged
+2026-12-09) on `ubuntu-24.04` with Node 22. Its concurrency group is
+`monitoring` with `cancel-in-progress: false` and `queue: max` (PR #189): a
+new scheduled or manual run never cancels an in-progress probe, and up to
+**100** pending runs wait FIFO (ordered by the time each started waiting on
+the group, not by trigger time; runs beyond the cap are cancelled).
+`queue: max` is GitHub.com / Enterprise Cloud only. **Scheduled-run
+reliability is not yet proven** — no scheduled run had been observed on the
+post-#189 `main` (`21e1c7e`) at the time of the 2026-12-09 reconciliation; the
+2026-12-08 incidents (§19) are exactly the failure mode this does and does not
+fix (see [operations-scheduling.md](./operations-scheduling.md)):
 
 1. `scripts/monitoring/run-checks.mjs` probes the website
    (`WEBSITE_URL`, default `https://www.veltrixeye.com`) and the API readiness
@@ -809,3 +819,73 @@ What this means operationally:
    stop depending on GitHub's `schedule` delivery. Both are operational
    decisions with cost implications (Neon egress, R2 storage) and are listed
    here rather than taken.
+
+## 20. Checkpoint — 2026-12-09: admin-alert severity fix (#188) and the controlled fire
+
+### 20.1 Defect and fix
+
+**Symptom (owner-observed, 2026-12-09).** A controlled test FIRE was posted
+to the API with a failing `website` check and `severity: critical`. The API
+answered `deliveries=1`; the owner's delivery records show the job accepted
+by Resend (**HTTP 200**) and the alert e-mail **received** — but it rendered
+`[INFO][DOWN]`. The `admin_alert_states` row and the API response both
+carried `critical`.
+
+**Root cause.** `AdminAlertService.applyCheck()` computes the incident
+severity, persists it and returns it — but the `enqueue()` call spread only
+`{ ...state, consecutive_failures, incident_count }`, dropping `severity`.
+`enqueue()` then rendered `kind !== 'resolved' ? state.severity : 'info'`,
+i.e. the **pre-update row's** severity — `info` for rows seeded by the
+healthy (`ok`) probes introduced in #187. The `REPEATED` escalation path
+shared the same call site, so a `repeated → critical` escalation could also
+render an outdated severity.
+
+**Fix (PR #188, merged 2026-12-09T07:29:58Z, merge commit
+`a26a440335d0ff0e87d4fc9dd6b336650733c90a`).** The enqueued state now spreads
+the freshly computed `severity`. One line at the single call site covers
+both `fired` and `repeated`. RESOLVED notices remain `[INFO][RESOLVED]`
+by design. No state-machine, cooldown, threshold, DB or schema change; the
+`monitoringReportSchema` payload was not touched (that was #187). Regression
+test (embedded Postgres, real `AdminAlertService`): subject, e-mail body
+(`Severity: …`), `data.severity` and the WhatsApp template parameters agree
+on the computed severity for critical/warning/repeated/resolved scenarios.
+PR head `bb5e91b`; CI on the merge commit `48252502225` **success** (`test` +
+`e2e`); Vercel status **success**. Arena review recorded as APPROVE verdict
+(COMMENTED state — GitHub refuses self-approval).
+
+**Deployment honesty.** The API-side fix runs on Render; Render reports
+nothing to GitHub and no dashboard is accessible from the verification
+environment, so the Render deployment of `a26a440` is **unverified**. The fix
+has **not been observed delivering a post-fix alert** — no controlled fire
+has been authorized since the merge. A monitoring-probe `schedule` run on
+`a26a440` (`48367590954`, 2026-12-09T17:55Z) concluded `success`, which is
+consistent with the probe working on the merged tree; it says nothing about
+the API's deployment state.
+
+### 20.2 The controlled fire / restore sequence (owner-run, 2026-12-09)
+
+| Step | Owner action | API response | State afterwards |
+| --- | --- | --- | --- |
+| Seed | healthy probes (post-#187) for the monitored keys | `ok` ingested; rows seeded `severity=info` | `admin_alert_states` rows `ok`/`info` |
+| FIRE | controlled test report, failing `website`, `severity=critical` | `deliveries=1` | `website` → `firing`, `severity=critical`, `consecutive_failures=1` |
+| Delivery | — | — | Resend **HTTP 200**; **e-mail received**; subject rendered `[INFO][DOWN]` (the #188 defect); body/payload severity likewise `info` |
+| RESTORE | follow-up report intended as the healthy `website` check | `resolved=[]`, `suppressed=[website]` — the payload was **not** an `ok` `website` check; the deterministic suppression rule meant the failing check was re-posted as a new failing evaluation | `website` stays `firing`, `consecutive_failures=2` |
+| Recovery | **not performed** — requires a validated `ok` report for `website` via the normal monitoring path (or a brokered maintenance intervention); RESOLVED e-mail will then fire (no cooldown on the `ok` path) | — | still `firing` |
+
+Arena did not send, post or dispatch any of this; all production actions were
+owner-run. **Consequences:** the transport (enqueue → worker → Resend HTTPS →
+named inbox) is **evidenced end-to-end on the API path**; the *content* was
+wrong until #188; recovery is pending. Direct-fallback delivery (prober →
+provider direct sends when the API report path fails) has **never been
+exercised** — it is disabled-by-default and unproven; acknowledgment
+ownership is unnamed; both are open gates ([launch-evidence.md](./launch-evidence.md)
+F2b/F2c). WhatsApp remains unproven and unconfigured for admin alerts.
+
+### 20.3 What this does NOT close
+
+Not closed: not `website` recovery, not backup-freshness alerting end-to-end
+(D5 stays OPEN), not scheduled-run reliability (no post-#189 scheduled run
+observed; §8.1), not Render verification (C4), not Neon/R2/restores, not any
+legal, Paystack or licensing gate. It records the delivery evidence and the
+pending state; the actionable items remain with the owner.
+

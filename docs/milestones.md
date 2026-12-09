@@ -3,8 +3,11 @@
 ## Batch C — commercial-readiness baseline (2026-12-08)
 
 Batch A (#183), Batch B (#184) and the monitoring fix (#185) are merged.
-`main` tip: **`e38ce31`**; CI run `48077756874` **success** (2026-12-08).
-Supersedes nothing below; it records where the state actually moved.
+`main` tip at that checkpoint: **`e38ce31`**; CI run `48077756874`
+**success** (2026-12-08). Since then #187, #188 and #189 merged; see
+[Production release reconciliation — 2026-12-09](#production-release-reconciliation--2026-12-09)
+for the current `main` SHA and CI. Supersedes nothing below; it records
+where the state actually moved.
 
 - **Backups:** the 2026-12-08 02:00 tick was delivered late — run `48063757078`,
   2026-12-08T12:50:20Z, **success**, all steps green including the isolated-PG
@@ -1527,3 +1530,38 @@ canonical billing contracts and the Paystack provider seam — see
 - **SSL warning:** PostgreSQL connection-string parsing emitted a compatibility warning for SSL mode aliases in November 10 and November 14 logs. Current Render configuration uses `DATABASE_SSL_MODE=require`; no causal link to the timeout is established. Track for deliberate dependency/configuration review, without changing production settings in this workstream.
 - **Next work:** (1) preserve targeted Render deploy/build/start logs for any recurrence of the handover timeout; (2) decide whether migration execution should move to a controlled release step, considering Free-plan constraints; (3) review the PostgreSQL SSL warning against installed driver/parser versions and provider TLS guidance; and (4) avoid production probes while Neon Free resource headroom is constrained.
 - **Guardrails unchanged:** no billing work in this milestone; no production Neon query, health probe, migration, secret/config edit, or deployment was performed by this documentation reconciliation. Gold v8 remains paused, paper-only, and automation OFF.
+
+## Production release reconciliation — 2026-12-09
+
+_Recorded by Arena on the owner's instruction; evidence-based. Supersedes no prior section; the append-only record below stands. Live gate for launch remains [launch-evidence.md](./launch-evidence.md)._
+
+**Baseline after this date:** `main` = `21e1c7efede861aea03742c2f48236e1c0f0714e` (merge of PR #189). CI on `main` after #189 (run `48415354594`, node 22, ubuntu-24.04, embedded PostgreSQL): **`test` success**, **`e2e` success** (the real-process E2E journey runs as a CI job — see the corrected note in [day-5-7-release-readiness.md](./day-5-7-release-readiness.md) §7), `report test failure` skipped. Vercel status context `success` ("Deployment has completed") on `6cf687c` (#187), `a26a440` (#188) and `21e1c7e` (#189). **Render remains unverifiable from the repository** (it reports nothing to GitHub; no dashboard access) — the API deployment SHA is unverified and production probes are unauthorized.
+
+### Merged since the Batch C note (all into `main`, 2026-12-08 → 2026-12-09)
+
+| PR | Merge SHA | What it does | Evidence on the merge commit |
+| --- | --- | --- | --- |
+| #186 Batch C — commercial-readiness documentation reconciliation | `ef2dbd6` (2026-12-08 15:47Z) | docs only | CI run `48097824971` success (`test` + `e2e`); monitoring probes `48142253798` (schedule) / `48140197591` (dispatch) success; Vercel success |
+| #185 — monitoring #9 fix (`backup_schedule` false alarm) | `e38ce31` (2026-12-08 14:07Z) | grace 600 min; exit-code split; delivery-aware advisory | CI success (`48077756874`); see [notifications-and-monitoring.md §19](./notifications-and-monitoring.md#19-checkpoint--2026-12-08-monitoring-9-backup_schedule-false-alarm) |
+| #187 — monitoring prober emits contract-legal report payloads (`latencyMs`, `evidence`) | `6cf687c` (2026-12-08 22:31Z) | `scripts/monitoring/lib.mjs` + `run-checks.mjs` payload now matches the `monitoringReportSchema` contract (unblocked API `422`s) | CI `48177215715` success (`test` + `e2e`); monitoring probes `48188791669` (dispatch) / `48226741683` (schedule) green on `main`; Vercel success |
+| #188 — admin-alert severity rendering fix | `a26a440` (2026-12-09 07:29Z) | `AdminAlertService.enqueue()` now carries the freshly computed incident severity into the queued `message_deliveries.payload` (subject, body text, `data.severity`, WhatsApp parameters). Fired **and** repeated-escalation paths fixed at the single call site; RESOLVED stays `[INFO][RESOLVED]`; no state-machine/cooldown/DB changes | CI `48252502225` success (`test` + `e2e`); monitoring probe `48367590954` (schedule, 17:55Z) success on `main`; Vercel success. **Render deployment of this commit is unverified**; the API-side fix has **not yet been observed live** because no controlled fire has been authorized since the merge |
+| #189 — monitoring schedule offset + queue | `21e1c7e` (2026-12-09 21:59Z) | cron `*/10 * * * *` → `3/10 * * * *` (off minute-0 congestion); concurrency `cancel-in-progress: true` → `false` + `queue: max` (up to 100 pending runs, FIFO by wait-start time) | CI `48415354594` success (`test` + `e2e`); Vercel success |
+
+### Controlled monitoring fire / restore test (owner-run, 2026-12-09)
+
+Owner-reported evidence (Arena did **not** send these, production remains read-only to Arena):
+
+1. A controlled test FIRE was posted to the API with a failing `website` check and `severity: critical`. The API answered `deliveries=1`; the owner's records show the delivery job was accepted (**Resend HTTP 200**) and the **alert email was received** by the named admin mailbox.
+2. The received email rendered **`[INFO][DOWN]`** while the check carried `severity: critical` — the exact pre-#188 stale-severity defect (`enqueue()` consumed the pre-update `admin_alert_states` row). Root cause, repro and fix are recorded in [notifications-and-monitoring.md §20](./notifications-and-monitoring.md).
+3. The owner then posted a RESTORE intended as a healthy `ok` report. The API answered `resolved=[]` with `suppressed=[website]` — the payload was **not** a validated healthy check for `website`, so it deterministically suppressed the failing re-post instead of resolving the incident. The `website` admin alert remains `firing` with `consecutive_failures = 2`.
+4. Recovery therefore requires a validated `ok` report for `website` (through the normal monitoring pipeline); the RESOLVED email then fires (no cooldown applies on the ok path). **Recovery has not occurred and is not authorized to be forced.**
+
+**Consequences recorded:** alert **API-path** delivery is evidenced (above); the alert transport never delivered the correct severity until #188, and correct post-fix delivery has not been observed. Direct-fallback delivery and acknowledgment ownership remain OPEN ([launch-evidence.md](./launch-evidence.md) F2b/F2c). The `backup_*` end-to-end path remains unproven (D5 stays OPEN).
+
+### Monitoring reliability status (not proven)
+
+PR #189 (offset cron + `queue: max`) reduces GitHub schedule congestion exposure and stops pending-run replacement, but **no post-#189 scheduled run had been observed at the time of writing** (latest Monitoring run on `main`: `48367590954` at 2026-12-09T17:55Z, on `a26a440`, i.e. before the #189 merge). Scheduled monitoring reliability therefore remains **unproven**; the incident and the external-scheduler proposal are in [operations-scheduling.md](./operations-scheduling.md). Do not claim it until repeated post-merge scheduled runs are observed.
+
+### What this reconciliation did not do
+
+No production probe, no monitoring report, no test alert/email, no DB write, no secret/config change, no scheduler activation, no deploy, no merge of this reconciliation PR. All gates A–H in [launch-evidence.md](./launch-evidence.md) except the rows explicitly flipped to EVIDENCED (F1, F2a, E3, H1) remain OPEN; legal, Paystack live-mode, Twelve Data licensing, production restore-drill and owner-approval gates were not closed by this work.
