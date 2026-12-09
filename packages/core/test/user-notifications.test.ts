@@ -709,6 +709,66 @@ describe('0041 — database-backed behaviour', () => {
     assert.equal((await quiet.states()).find((s) => s.key === 'api_ready')?.status, 'firing');
   });
 
+  test('admin alerts: queued email severity reflects the freshly computed severity, not the stale pre-update row (regression: stale [INFO] on a critical fire)', async () => {
+    let now = new Date('2026-12-04T12:00:00Z');
+    const alerts = new AdminAlertService(pool, {
+      notifications,
+      recipients: { email: 'operator@example.test', whatsapp: null },
+      availability: { email: true, whatsapp: false },
+      policy: { reminderMs: 6 * 3_600_000, escalationThreshold: 3 },
+      now: () => now,
+    });
+    const lastEmailSubject = async () => {
+      const { rows } = await pool.query<{ subject: string }>(
+        `SELECT payload->>'subject' AS subject FROM message_deliveries WHERE scope = 'admin' AND channel = 'email' ORDER BY created_at DESC LIMIT 1`,
+      );
+      return rows[0]?.subject ?? '';
+    };
+    const rowSeverity = async (key: string) => {
+      const { rows } = await pool.query<{ severity: string }>(`SELECT severity FROM admin_alert_states WHERE key = $1`, [key]);
+      return rows[0]?.severity ?? null;
+    };
+    // Untouched keys: earlier admin-alert tests in this file already advanced
+    // the 'website'/'api_ready' rows (incident_count ≥ 3 ⇒ immediate REPEATED).
+    const critKey = 'backup_schedule';
+    const warnKey = 'backup_workflow';
+
+    // Seed each row with a healthy probe, exactly like the post-#187 probes that
+    // inserted severity 'info' for ok checks in production.
+    await alerts.applyCheck(check({ key: critKey, status: 'ok', severity: 'info', service: 'GitHub Actions: neon-r2-backup.yml', title: 'Backup schedule is pending', detail: '' }));
+    await alerts.applyCheck(check({ key: warnKey, status: 'ok', severity: 'info', service: 'GitHub Actions: neon-r2-backup.yml', title: 'Backup workflow is idle', detail: '' }));
+    assert.equal(await rowSeverity(critKey), 'info');
+    assert.equal(await rowSeverity(warnKey), 'info');
+
+    // 1) New CRITICAL failure on an info-seeded row → [CRITICAL][DOWN] (was [INFO][DOWN])
+    const fired = await alerts.applyCheck(check({ key: critKey, status: 'fail', severity: 'critical', service: 'GitHub Actions: neon-r2-backup.yml', title: 'Backup schedule missed', detail: 'no run started' }));
+    assert.equal(fired.action, 'fired');
+    assert.equal(fired.severity, 'critical');
+    assert.equal(await rowSeverity(critKey), 'critical', 'the state row already carried the fresh severity');
+    assert.match(await lastEmailSubject(), /\[CRITICAL\]\[DOWN\]/);
+
+    // Recovery, then 2) a WARNING failure → [WARNING][DOWN]
+    await alerts.applyCheck(check({ key: critKey, status: 'ok', severity: 'info', service: 'GitHub Actions: neon-r2-backup.yml', title: 'Backup schedule is pending', detail: '' }));
+    const warn = await alerts.applyCheck(check({ key: warnKey, status: 'fail', severity: 'warning', service: 'GitHub Actions: neon-r2-backup.yml', title: 'Backup run failed', detail: 'run ended with conclusion failure' }));
+    assert.equal(warn.action, 'fired');
+    assert.match(await lastEmailSubject(), /\[WARNING\]\[DOWN\]/);
+
+    // 3) Third consecutive failure past the cooldown → REPEATED, and the email
+    //    carries the escalated severity, not the stale pre-update row severity.
+    await alerts.applyCheck(check({ key: warnKey, status: 'fail', severity: 'warning', service: 'GitHub Actions: neon-r2-backup.yml', title: 'Backup run failed', detail: 'run ended with conclusion failure' }));
+    now = new Date(now.getTime() + 7 * 3_600_000);
+    const repeated = await alerts.applyCheck(check({ key: warnKey, status: 'fail', severity: 'warning', service: 'GitHub Actions: neon-r2-backup.yml', title: 'Backup run failed', detail: 'run ended with conclusion failure' }));
+    assert.equal(repeated.action, 'fired');
+    assert.equal(repeated.severity, 'critical', 'repeated escalation upgrades the incident to critical');
+    assert.equal(await rowSeverity(warnKey), 'critical');
+    assert.match(await lastEmailSubject(), /\[CRITICAL\]\[REPEATED INTERRUPTION\]/);
+
+    // 4) Recovery notifications remain [INFO][RESOLVED] whatever the incident severity was
+    const resolved = await alerts.applyCheck(check({ key: warnKey, status: 'ok', severity: 'info', service: 'GitHub Actions: neon-r2-backup.yml', title: 'Backup run succeeded', detail: '', link: null }));
+    assert.equal(resolved.action, 'resolved');
+    assert.match(await lastEmailSubject(), /\[INFO\]\[RESOLVED\]/);
+  });
+
   test('subscription expiry reminders: tiers 7/3/1 days, idempotent per tier and period, only for active paid plans inside the window', async () => {
     // subscriptions.user_id is unique → one account per scenario row.
     const user = await makeUser('Expiring');
