@@ -185,7 +185,10 @@ export class AdminAlertService {
         [check.key, severity, check.title, check.detail.slice(0, 1000), check.link, now, consecutive, shouldNotify, isNew, incidents],
       );
       const deliveries = shouldNotify
-        ? await this.enqueue(check, { ...state, consecutive_failures: consecutive, incident_count: incidents }, repeated ? 'repeated' : 'fired', now, sourceUrl, client)
+        // Carry the freshly computed severity into the enqueue so the email and
+        // payload render the CURRENT incident severity — not the pre-update row's
+        // stale one (the row may predate this fire with an `info` from an ok probe).
+        ? await this.enqueue(check, { ...state, severity, consecutive_failures: consecutive, incident_count: incidents }, repeated ? 'repeated' : 'fired', now, sourceUrl, client)
         : 0;
       await client.query('COMMIT');
 
