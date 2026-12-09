@@ -713,16 +713,40 @@ describe('0041 — database-backed behaviour', () => {
     let now = new Date('2026-12-04T12:00:00Z');
     const alerts = new AdminAlertService(pool, {
       notifications,
-      recipients: { email: 'operator@example.test', whatsapp: null },
-      availability: { email: true, whatsapp: false },
+      recipients: { email: 'operator@example.test', whatsapp: '+15555550123' },
+      availability: { email: true, whatsapp: true },
       policy: { reminderMs: 6 * 3_600_000, escalationThreshold: 3 },
       now: () => now,
     });
-    const lastEmailSubject = async () => {
-      const { rows } = await pool.query<{ subject: string }>(
-        `SELECT payload->>'subject' AS subject FROM message_deliveries WHERE scope = 'admin' AND channel = 'email' ORDER BY created_at DESC LIMIT 1`,
+    interface QueuedAdminPayload {
+      subject: string;
+      text: string;
+      data: { key: string; kind: string; severity: string; service: string };
+      whatsapp?: { kind: string; parameters?: string[] };
+    }
+    const lastAdminPayload = async (channel: 'email' | 'whatsapp'): Promise<QueuedAdminPayload | null> => {
+      const { rows } = await pool.query<{ payload: QueuedAdminPayload }>(
+        `SELECT payload FROM message_deliveries WHERE scope = 'admin' AND channel = $1 ORDER BY created_at DESC LIMIT 1`,
+        [channel],
       );
-      return rows[0]?.subject ?? '';
+      return rows[0]?.payload ?? null;
+    };
+    // Every severity-bearing surface of the queued job must agree with the
+    // incident's computed severity: subject, email body text, payload.data and
+    // the WhatsApp template parameters (title + body).
+    const expectPayloadSeverity = (payload: QueuedAdminPayload | null, severity: string, statusFragment: string) => {
+      assert.ok(payload, 'a delivery payload was queued');
+      assert.match(payload!.subject, new RegExp(`\\[${severity.toUpperCase()}\\]\\[${statusFragment}\\]`));
+      assert.ok(payload!.text.includes(`Severity: ${severity}`), `text reports ${severity}`);
+      assert.equal(payload!.data?.severity, severity, 'payload data carries the same severity');
+      const params = payload!.whatsapp?.parameters;
+      assert.ok(Array.isArray(params) && params.length >= 2, 'whatsapp template parameters are queued');
+      assert.ok(params![0]!.includes(severity.toUpperCase()), 'whatsapp title parameter carries the same severity');
+      assert.ok(params![1]!.includes(`Severity: ${severity}`), 'whatsapp body parameter carries the same severity');
+    };
+    const expectBothChannels = async (severity: string, statusFragment: string) => {
+      expectPayloadSeverity(await lastAdminPayload('email'), severity, statusFragment);
+      expectPayloadSeverity(await lastAdminPayload('whatsapp'), severity, statusFragment);
     };
     const rowSeverity = async (key: string) => {
       const { rows } = await pool.query<{ severity: string }>(`SELECT severity FROM admin_alert_states WHERE key = $1`, [key]);
@@ -744,29 +768,30 @@ describe('0041 — database-backed behaviour', () => {
     const fired = await alerts.applyCheck(check({ key: critKey, status: 'fail', severity: 'critical', service: 'GitHub Actions: neon-r2-backup.yml', title: 'Backup schedule missed', detail: 'no run started' }));
     assert.equal(fired.action, 'fired');
     assert.equal(fired.severity, 'critical');
+    assert.equal(fired.deliveries, 2, 'email + WhatsApp copies are queued');
     assert.equal(await rowSeverity(critKey), 'critical', 'the state row already carried the fresh severity');
-    assert.match(await lastEmailSubject(), /\[CRITICAL\]\[DOWN\]/);
+    await expectBothChannels('critical', 'DOWN');
 
-    // Recovery, then 2) a WARNING failure → [WARNING][DOWN]
+    // Recovery, then 2) a WARNING failure → warning throughout
     await alerts.applyCheck(check({ key: critKey, status: 'ok', severity: 'info', service: 'GitHub Actions: neon-r2-backup.yml', title: 'Backup schedule is pending', detail: '' }));
     const warn = await alerts.applyCheck(check({ key: warnKey, status: 'fail', severity: 'warning', service: 'GitHub Actions: neon-r2-backup.yml', title: 'Backup run failed', detail: 'run ended with conclusion failure' }));
     assert.equal(warn.action, 'fired');
-    assert.match(await lastEmailSubject(), /\[WARNING\]\[DOWN\]/);
+    await expectBothChannels('warning', 'DOWN');
 
-    // 3) Third consecutive failure past the cooldown → REPEATED, and the email
-    //    carries the escalated severity, not the stale pre-update row severity.
+    // 3) Third consecutive failure past the cooldown → REPEATED, escalated to
+    //    critical everywhere — not the stale pre-update row severity.
     await alerts.applyCheck(check({ key: warnKey, status: 'fail', severity: 'warning', service: 'GitHub Actions: neon-r2-backup.yml', title: 'Backup run failed', detail: 'run ended with conclusion failure' }));
     now = new Date(now.getTime() + 7 * 3_600_000);
     const repeated = await alerts.applyCheck(check({ key: warnKey, status: 'fail', severity: 'warning', service: 'GitHub Actions: neon-r2-backup.yml', title: 'Backup run failed', detail: 'run ended with conclusion failure' }));
     assert.equal(repeated.action, 'fired');
     assert.equal(repeated.severity, 'critical', 'repeated escalation upgrades the incident to critical');
     assert.equal(await rowSeverity(warnKey), 'critical');
-    assert.match(await lastEmailSubject(), /\[CRITICAL\]\[REPEATED INTERRUPTION\]/);
+    await expectBothChannels('critical', 'REPEATED INTERRUPTION');
 
-    // 4) Recovery notifications remain [INFO][RESOLVED] whatever the incident severity was
+    // 4) Recovery stays [INFO][RESOLVED] with info everywhere, whatever the incident severity was
     const resolved = await alerts.applyCheck(check({ key: warnKey, status: 'ok', severity: 'info', service: 'GitHub Actions: neon-r2-backup.yml', title: 'Backup run succeeded', detail: '', link: null }));
     assert.equal(resolved.action, 'resolved');
-    assert.match(await lastEmailSubject(), /\[INFO\]\[RESOLVED\]/);
+    await expectBothChannels('info', 'RESOLVED');
   });
 
   test('subscription expiry reminders: tiers 7/3/1 days, idempotent per tier and period, only for active paid plans inside the window', async () => {
