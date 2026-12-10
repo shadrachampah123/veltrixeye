@@ -224,6 +224,43 @@ describe('health', () => {
     }
   });
 
+  test('GET /api/health → reports the platform-deployed commit SHA without a token, and nothing secret', async () => {
+    const before = process.env.RENDER_GIT_COMMIT_SHA;
+    // Every scenario mutates the environment inside this one try; the finally
+    // restores the ORIGINAL value no matter where an assertion throws, so no
+    // mutation can leak into any other test (absent ⇒ deleted again).
+    try {
+      // Well-formed platform SHA — normalized to lowercase, reported verbatim otherwise.
+      process.env.RENDER_GIT_COMMIT_SHA = 'ABCDEF1234567890abcdef1234567890abcdef12';
+      const formed = await app.inject({ method: 'GET', url: '/api/health' });
+      assert.equal(formed.statusCode, 200);
+      assert.equal(formed.json().release, 'abcdef1234567890abcdef1234567890abcdef12');
+      // Only a hex SHA — never a path, URL, connection string or other config text.
+      assert.equal(/^[0-9a-f]{7,40}$/.test(formed.json().release), true);
+
+      // Malformed platform value — reported as null, never echoed.
+      process.env.RENDER_GIT_COMMIT_SHA = 'not a sha; DROP TABLE users;';
+      const malformed = await app.inject({ method: 'GET', url: '/api/health' });
+      assert.equal(malformed.statusCode, 200);
+      assert.equal(malformed.json().release, null, 'malformed platform SHA is reported as null, never echoed');
+
+      // Absent variable — renders null, never fabricated.
+      delete process.env.RENDER_GIT_COMMIT_SHA;
+      const absent = await app.inject({ method: 'GET', url: '/api/health' });
+      assert.equal(absent.statusCode, 200);
+      assert.equal(absent.json().release, null, 'absent platform SHA renders null, never fabricated');
+      for (const forbidden of ['postgres://', 'password', 'RENDER_GIT_COMMIT_SHA']) {
+        assert.equal(absent.body.includes(forbidden), false);
+      }
+    } finally {
+      if (before === undefined) delete process.env.RENDER_GIT_COMMIT_SHA;
+      else process.env.RENDER_GIT_COMMIT_SHA = before;
+    }
+    // The restore really happened — pin it so a future edit to this test
+    // cannot silently reintroduce the leak.
+    assert.equal(process.env.RENDER_GIT_COMMIT_SHA, before, 'environment must be restored to its original value');
+  });
+
   test('GET /api/health/ready → 200 ready (db up)', async () => {
     const res = await app.inject({ method: 'GET', url: '/api/health/ready' });
     assert.equal(res.statusCode, 200);

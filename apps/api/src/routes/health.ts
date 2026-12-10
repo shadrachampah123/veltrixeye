@@ -12,6 +12,10 @@ import { retentionLivenessSnapshot } from '../retention-liveness.js';
  *  - `GET /api/health`        liveness — the process answers HTTP. Never
  *                             touches the database, so a database blip does
  *                             not restart a healthy process. It also reports
+ *                             the `release` build (the platform-provided
+ *                             commit SHA, e.g. Render's `RENDER_GIT_COMMIT_SHA`
+ *                             when present, else `null`) so an operator can
+ *                             record which commit is actually serving, and
  *                             the in-memory worker liveness registry (last
  *                             success/failure per scheduled worker, counts and
  *                             a machine code only), which is the ONLY way to
@@ -34,10 +38,26 @@ import { retentionLivenessSnapshot } from '../retention-liveness.js';
  * never queries the database, so `GET /api/health` keeps its "never touches the
  * database" contract.
  */
+/**
+ * The commit SHA the platform deployed, when the platform says so
+ * (Render injects `RENDER_GIT_COMMIT_SHA` into Git-connected services).
+ * Never synthesized and never fabricated: absent or malformed ⇒ `null`.
+ * A 7–40 character hexadecimal string is the only accepted shape, so the
+ * field can never carry a connection string or other secret text.
+ */
+function deployedReleaseSha(): string | null {
+  const raw = process.env.RENDER_GIT_COMMIT_SHA;
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  return /^[0-9a-f]{7,40}$/i.test(trimmed) ? trimmed.toLowerCase() : null;
+}
+
 export async function healthRoutes(app: FastifyInstance, ctx: AppContext): Promise<void> {
   app.get('/api/health', async () => ({
     status: 'ok',
     uptime: process.uptime(),
+    /** Platform-reported deployed commit SHA, or `null` when the platform does not provide one. */
+    release: deployedReleaseSha(),
     // Timestamps, counters and a short machine code per scheduled worker — no
     // tenant identifier, no queue contents, no provider text, no secret.
     workers: workerLivenessSnapshot(),
