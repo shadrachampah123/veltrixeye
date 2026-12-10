@@ -66,14 +66,14 @@ describe('resolveConfig', () => {
 describe('wrangler.toml consistency', () => {
   const toml = readFileSync(new URL('./wrangler.toml', import.meta.url), 'utf8');
   test('configured crons exactly match the three handled expressions', () => {
-    const block = /crons\\s*=\\s*\\[([^\\]]*)\\]/.exec(toml)?.[1];
+    const block = /crons\s*=\s*\[([^\]]*)\]/.exec(toml)?.[1];
     assert.ok(block);
     const crons = [...block.matchAll(/"([^"]+)"/g)].map((match) => match[1]).sort();
     assert.deepEqual(crons, [CRON_EVERY_15, CRON_BACKUP, CRON_BACKUP_CHECK].sort());
   });
   test('required secrets are documented but never stored in wrangler.toml', () => {
     assert.match(toml, /SCANNER_WORKER_TOKEN/);
-    assert.doesNotMatch(toml, /^\\s*(GITHUB_TOKEN|SCANNER_WORKER_TOKEN|DEAD_MANS_SWITCH_FAIL_URL)\\s*=/m);
+    assert.doesNotMatch(toml, /^\s*(GITHUB_TOKEN|SCANNER_WORKER_TOKEN|DEAD_MANS_SWITCH_FAIL_URL)\s*=/m);
     assert.doesNotMatch(toml, /gh[pousr]_[A-Za-z0-9]{10,}/);
   });
 });
