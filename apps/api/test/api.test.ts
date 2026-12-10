@@ -224,41 +224,66 @@ describe('health', () => {
     }
   });
 
-  test('GET /api/health → reports the platform-deployed commit SHA without a token, and nothing secret', async () => {
-    const before = process.env.RENDER_GIT_COMMIT_SHA;
-    // Every scenario mutates the environment inside this one try; the finally
-    // restores the ORIGINAL value no matter where an assertion throws, so no
-    // mutation can leak into any other test (absent ⇒ deleted again).
+  // Restore discipline: every scenario mutates RENDER_GIT_COMMIT inside one
+  // try whose finally restores the ORIGINAL value (absent ⇒ deleted again),
+  // and a pin afterwards asserts the restore happened — no mutation can leak
+  // into any other test, even when an assertion throws mid-scenario.
+  const withRenderGitCommit = async (value: string | undefined, fn: () => Promise<void>) => {
+    const before = process.env.RENDER_GIT_COMMIT;
     try {
-      // Well-formed platform SHA — normalized to lowercase, reported verbatim otherwise.
-      process.env.RENDER_GIT_COMMIT_SHA = 'ABCDEF1234567890abcdef1234567890abcdef12';
-      const formed = await app.inject({ method: 'GET', url: '/api/health' });
-      assert.equal(formed.statusCode, 200);
-      assert.equal(formed.json().release, 'abcdef1234567890abcdef1234567890abcdef12');
-      // Only a hex SHA — never a path, URL, connection string or other config text.
-      assert.equal(/^[0-9a-f]{7,40}$/.test(formed.json().release), true);
-
-      // Malformed platform value — reported as null, never echoed.
-      process.env.RENDER_GIT_COMMIT_SHA = 'not a sha; DROP TABLE users;';
-      const malformed = await app.inject({ method: 'GET', url: '/api/health' });
-      assert.equal(malformed.statusCode, 200);
-      assert.equal(malformed.json().release, null, 'malformed platform SHA is reported as null, never echoed');
-
-      // Absent variable — renders null, never fabricated.
-      delete process.env.RENDER_GIT_COMMIT_SHA;
-      const absent = await app.inject({ method: 'GET', url: '/api/health' });
-      assert.equal(absent.statusCode, 200);
-      assert.equal(absent.json().release, null, 'absent platform SHA renders null, never fabricated');
-      for (const forbidden of ['postgres://', 'password', 'RENDER_GIT_COMMIT_SHA']) {
-        assert.equal(absent.body.includes(forbidden), false);
-      }
+      if (value === undefined) delete process.env.RENDER_GIT_COMMIT;
+      else process.env.RENDER_GIT_COMMIT = value;
+      await fn();
     } finally {
-      if (before === undefined) delete process.env.RENDER_GIT_COMMIT_SHA;
-      else process.env.RENDER_GIT_COMMIT_SHA = before;
+      if (before === undefined) delete process.env.RENDER_GIT_COMMIT;
+      else process.env.RENDER_GIT_COMMIT = before;
     }
-    // The restore really happened — pin it so a future edit to this test
-    // cannot silently reintroduce the leak.
-    assert.equal(process.env.RENDER_GIT_COMMIT_SHA, before, 'environment must be restored to its original value');
+    assert.equal(process.env.RENDER_GIT_COMMIT, before, 'environment must be restored to its original value');
+  };
+
+  test('GET /api/health → reports the platform-deployed commit SHA (40-char and 7-char, normalized)', async () => {
+    await withRenderGitCommit('ABCDEF1234567890ABCDEF1234567890ABCDEF12', async () => {
+      const res = await app.inject({ method: 'GET', url: '/api/health' });
+      assert.equal(res.statusCode, 200);
+      assert.equal(res.json().release, 'abcdef1234567890abcdef1234567890abcdef12', 'uppercase 40-char SHA is normalized to lowercase');
+      assert.equal(/^[0-9a-f]{40}$/.test(res.json().release), true);
+    });
+
+    await withRenderGitCommit('  ABCDEF1  ', async () => {
+      const res = await app.inject({ method: 'GET', url: '/api/health' });
+      assert.equal(res.statusCode, 200);
+      assert.equal(res.json().release, 'abcdef1', 'whitespace-padded uppercase 7-char SHA is trimmed and lowercased');
+      assert.equal(/^[0-9a-f]{7}$/.test(res.json().release), true);
+    });
+  });
+
+  test('GET /api/health → malformed RENDER_GIT_COMMIT values render null, never echoed', async () => {
+    for (const bad of [
+      'not a sha; DROP TABLE users;',
+      'ABCDEF',                      // too short (< 7)
+      'a'.repeat(41),                // too long (> 40)
+      'g'.repeat(40),                // non-hex characters
+      'abcdef12; rm -rf /',          // hex plus shell punctuation
+      'https://example.com/leak',    // URL, must never be echoed
+    ]) {
+      await withRenderGitCommit(bad, async () => {
+        const res = await app.inject({ method: 'GET', url: '/api/health' });
+        assert.equal(res.statusCode, 200);
+        assert.equal(res.json().release, null, `malformed value ${JSON.stringify(bad.slice(0, 24))} renders null`);
+        assert.equal(res.body.includes(bad), false, 'response never echoes the raw environment value');
+      });
+    }
+  });
+
+  test('GET /api/health → absent RENDER_GIT_COMMIT renders null, and no environment text leaks', async () => {
+    await withRenderGitCommit(undefined, async () => {
+      const res = await app.inject({ method: 'GET', url: '/api/health' });
+      assert.equal(res.statusCode, 200);
+      assert.equal(res.json().release, null, 'absent platform SHA renders null, never fabricated');
+      for (const forbidden of ['postgres://', 'password', 'RENDER_GIT_COMMIT']) {
+        assert.equal(res.body.includes(forbidden), false);
+      }
+    });
   });
 
   test('GET /api/health/ready → 200 ready (db up)', async () => {
