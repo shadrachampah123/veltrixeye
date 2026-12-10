@@ -13,7 +13,7 @@ import { retentionLivenessSnapshot } from '../retention-liveness.js';
  *                             touches the database, so a database blip does
  *                             not restart a healthy process. It also reports
  *                             the `release` build (the platform-provided
- *                             commit SHA, e.g. Render's `RENDER_GIT_COMMIT_SHA`
+ *                             commit SHA, e.g. Render's `RENDER_GIT_COMMIT`
  *                             when present, else `null`) so an operator can
  *                             record which commit is actually serving, and
  *                             the in-memory worker liveness registry (last
@@ -40,13 +40,15 @@ import { retentionLivenessSnapshot } from '../retention-liveness.js';
  */
 /**
  * The commit SHA the platform deployed, when the platform says so
- * (Render injects `RENDER_GIT_COMMIT_SHA` into Git-connected services).
+ * (Render injects `RENDER_GIT_COMMIT` into Git-connected services at
+ * runtime; it is documented by Render as "the commit SHA for a service or
+ * deploy".)
  * Never synthesized and never fabricated: absent or malformed ⇒ `null`.
  * A 7–40 character hexadecimal string is the only accepted shape, so the
  * field can never carry a connection string or other secret text.
  */
 function deployedReleaseSha(): string | null {
-  const raw = process.env.RENDER_GIT_COMMIT_SHA;
+  const raw = process.env.RENDER_GIT_COMMIT;
   if (!raw) return null;
   const trimmed = raw.trim();
   return /^[0-9a-f]{7,40}$/i.test(trimmed) ? trimmed.toLowerCase() : null;
