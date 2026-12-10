@@ -224,6 +224,39 @@ describe('health', () => {
     }
   });
 
+  test('GET /api/health → reports the platform-deployed commit SHA without a token, and nothing secret', async () => {
+    const before = process.env.RENDER_GIT_COMMIT_SHA;
+    try {
+      process.env.RENDER_GIT_COMMIT_SHA = 'ABCDEF1234567890abcdef1234567890abcdef12';
+      const res = await app.inject({ method: 'GET', url: '/api/health' });
+      assert.equal(res.statusCode, 200);
+      assert.equal(res.json().release, 'abcdef1234567890abcdef1234567890abcdef12');
+      // Only a hex SHA — never a path, URL, connection string or other config text.
+      assert.equal(/^[0-9a-f]{7,40}$/.test(res.json().release), true);
+    } finally {
+      if (before === undefined) delete process.env.RENDER_GIT_COMMIT_SHA;
+      else process.env.RENDER_GIT_COMMIT_SHA = before;
+    }
+
+    process.env.RENDER_GIT_COMMIT_SHA = 'not a sha; DROP TABLE users;';
+    try {
+      const res = await app.inject({ method: 'GET', url: '/api/health' });
+      assert.equal(res.statusCode, 200);
+      assert.equal(res.json().release, null, 'malformed platform SHA is reported as null, never echoed');
+    } finally {
+      if (before === undefined) delete process.env.RENDER_GIT_COMMIT_SHA;
+      else process.env.RENDER_GIT_COMMIT_SHA = before;
+    }
+
+    delete process.env.RENDER_GIT_COMMIT_SHA;
+    const res = await app.inject({ method: 'GET', url: '/api/health' });
+    assert.equal(res.statusCode, 200);
+    assert.equal(res.json().release, null, 'absent platform SHA renders null, never fabricated');
+    for (const forbidden of ['postgres://', 'password', 'RENDER_GIT_COMMIT_SHA']) {
+      assert.equal(res.body.includes(forbidden), false);
+    }
+  });
+
   test('GET /api/health/ready → 200 ready (db up)', async () => {
     const res = await app.inject({ method: 'GET', url: '/api/health/ready' });
     assert.equal(res.statusCode, 200);
