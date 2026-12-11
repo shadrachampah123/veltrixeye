@@ -88,7 +88,10 @@ class CredentialProvisioningWindowsApiTests(unittest.TestCase):
             # and client-token checks from the installed-service identity gate.
             server._thread = threading.Thread(target=server._serve, name="test-real-windows-pipe", daemon=True)
             server._thread.start()
-            self.assertTrue(server._ready.wait(5.0), "real Windows pipe server did not become ready")
+            if not server._ready.wait(5.0):
+                failure = server._serve_failure
+                server.stop(timeout_seconds=1.5)
+                self.fail(f"real Windows pipe server did not become ready (safe diagnostic={failure})")
             self.assertTrue(server._thread.is_alive())
 
             token = win32security.OpenProcessToken(win32api.GetCurrentProcess(), win32con.TOKEN_QUERY)

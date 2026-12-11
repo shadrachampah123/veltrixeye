@@ -234,6 +234,7 @@ class CredentialProvisioningServer:
         self._thread: threading.Thread | None = None
         self._pipe_lock = threading.Lock()
         self._pipe = None
+        self._serve_failure: tuple[str, int | None] | None = None
 
     def start(self) -> None:
         if self._thread is not None:
@@ -315,8 +316,11 @@ class CredentialProvisioningServer:
                     except Exception:
                         pass
                     pipe.Close()
-        except Exception:
-            # Keep the endpoint fail-closed; never put exception text or payloads in logs.
+        except Exception as exc:
+            # Keep the endpoint fail-closed; retain only non-sensitive type/code
+            # diagnostics so native Windows startup failures can be distinguished.
+            code = getattr(exc, "winerror", None)
+            self._serve_failure = (type(exc).__name__, code if isinstance(code, int) else None)
             return
         finally:
             try:
