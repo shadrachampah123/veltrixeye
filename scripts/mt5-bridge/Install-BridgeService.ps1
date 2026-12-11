@@ -76,8 +76,8 @@ try {
     for ($j = $i + 1; $j -lt $deploymentRoots.Count; $j++) {
       $left = $deploymentRoots[$i].TrimEnd('\') + '\'
       $right = $deploymentRoots[$j].TrimEnd('\') + '\'
-      if ($deploymentRoots[$i] -ieq $deploymentRoots[$j] -or $left.StartsWith($right, [StringComparison]::OrdinalIgnoreCase)
-          -or $right.StartsWith($left, [StringComparison]::OrdinalIgnoreCase)) {
+      if ($deploymentRoots[$i] -ieq $deploymentRoots[$j] -or $left.StartsWith($right, [StringComparison]::OrdinalIgnoreCase) -or
+          $right.StartsWith($left, [StringComparison]::OrdinalIgnoreCase)) {
         throw 'Bridge, journal, certificate and virtual-environment paths must be separate dedicated deployment roots.'
       }
     }

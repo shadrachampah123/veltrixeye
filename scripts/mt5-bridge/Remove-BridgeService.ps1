@@ -20,8 +20,8 @@ if ($service) {
   $service = Get-Service -Name $name -ErrorAction SilentlyContinue
   if ($service -and $service.Status -eq 'Stopped') {
     $removedByPython = $false
-    if ($PythonExecutable -and $BridgeDirectory -and (Test-Path -LiteralPath $PythonExecutable -PathType Leaf)
-        -and (Test-Path -LiteralPath (Join-Path $BridgeDirectory 'windows_service.py') -PathType Leaf)) {
+    if ($PythonExecutable -and $BridgeDirectory -and (Test-Path -LiteralPath $PythonExecutable -PathType Leaf) -and
+        (Test-Path -LiteralPath (Join-Path $BridgeDirectory 'windows_service.py') -PathType Leaf)) {
       try {
         Push-Location $BridgeDirectory
         try {

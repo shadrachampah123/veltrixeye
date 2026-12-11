@@ -92,8 +92,8 @@ function Assert-BridgeConfig($Config) {
   }
   $login = $Config.MT5_LOGIN
   [long]$loginNumber = 0
-  if ($login -notmatch '^[1-9][0-9]{0,18}$' -or -not [long]::TryParse($login, [ref]$loginNumber)
-      -or $Config.BRIDGE_ACCOUNT_REF -cne $login) {
+  if ($login -notmatch '^[1-9][0-9]{0,18}$' -or -not [long]::TryParse($login, [ref]$loginNumber) -or
+      $Config.BRIDGE_ACCOUNT_REF -cne $login) {
     throw 'MT5_LOGIN must be a positive signed 64-bit login matching BRIDGE_ACCOUNT_REF.'
   }
   if (-not (Test-BridgeApprovedDemoBinding $Config.BRIDGE_BROKER $Config.BRIDGE_SERVER)) {
@@ -104,13 +104,13 @@ function Assert-BridgeConfig($Config) {
     throw 'Install configuration must keep BRIDGE_MUTATIONS_ENABLED=false.'
   }
   $port = 0
-  if ($Config.BRIDGE_PORT -notmatch '^[0-9]{1,5}$'
-      -or -not [int]::TryParse($Config.BRIDGE_PORT, [ref]$port) -or $port -lt 1 -or $port -gt 65535) {
+  if ($Config.BRIDGE_PORT -notmatch '^[0-9]{1,5}$' -or
+      -not [int]::TryParse($Config.BRIDGE_PORT, [ref]$port) -or $port -lt 1 -or $port -gt 65535) {
     throw 'BRIDGE_PORT must be a string containing a TCP port in 1..65535.'
   }
   $privateSetting = $Config.PSObject.Properties['BRIDGE_ALLOW_PRIVATE_BIND']
-  if ($null -ne $privateSetting -and ($privateSetting.Value -isnot [string]
-      -or $privateSetting.Value -cnotin @('true', 'false'))) {
+  if ($null -ne $privateSetting -and ($privateSetting.Value -isnot [string] -or
+      $privateSetting.Value -cnotin @('true', 'false'))) {
     throw 'BRIDGE_ALLOW_PRIVATE_BIND must be the string true or false.'
   }
   $allowPrivate = $null -ne $privateSetting -and $privateSetting.Value -ceq 'true'
