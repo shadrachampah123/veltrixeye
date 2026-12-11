@@ -364,6 +364,9 @@ function createFakeMT5Provider(args: {
   describeEnvironment?: string;
   describeAccountRef?: string | null;
   describeServer?: string | null;
+  actualAccountRef?: string;
+  actualBroker?: string;
+  actualServer?: string;
 }): { provider: ExecutionProvider; state: { callCount: number; lastRequest: ExecutionSubmitOrderRequest | null } } {
   const state: { callCount: number; lastRequest: ExecutionSubmitOrderRequest | null } = { callCount: 0, lastRequest: null };
   const provider = {
@@ -402,7 +405,10 @@ function createFakeMT5Provider(args: {
         checkedAt: new Date(NOW).toISOString(),
       };
     },
-    async getAccountInfo() { return null; },
+    async getTrustedAccountBinding() { return { accountRef: args.actualAccountRef ?? 'masked-account',
+      broker: args.actualBroker ?? MT5_CONFIG.broker!, server: args.actualServer ?? 'Example-Demo', environment: 'demo' as const }; },
+    async getAccountInfo() { return { accountRef: 'masked-account', broker: MT5_CONFIG.broker!, server: 'Example-Demo',
+      environment: 'demo', currency: 'USD', balance: 10000, equity: 10000, marginFree: 9000 }; },
     async getInstrument() { return null; },
     async listInstruments() { return []; },
     async cancelOrder() { /* no-op test tool */ },
@@ -796,12 +802,10 @@ describe('B2 — single canonical provider-submit boundary', () => {
     assert.equal(transport.submitted.length, 0);
   });
 
-  test('E. the canonical path with DisabledMT5Transport fails closed and durably records uncertainty', async () => {
-    // The MT5 production transport is DisabledMT5Transport today (no
-    // broker, no SDK, no network). Even with a properly consumed barrier
-    // presented through the handoff, the provider's readiness gate refuses
-    // (the documented M8.4 fail-closed surface) and the ledger durably
-    // records the unknown outcome as `uncertain` — never `accepted`.
+  test('E. the canonical path refuses an unavailable actual MT5 identity before Gate 9 persistence', async () => {
+    // The disabled transport cannot attest actual broker/server identity. A
+    // configured-looking descriptor is not substituted for terminal evidence,
+    // so the canonical boundary refuses before creating an intent or mutation.
     const transport = new DisabledMT5Transport();
     const handoff = createSubmitBarrierHandoff();
     const provider = createMT5ExecutionProvider(transport, MT5_CONFIG, { gate9: handoff.gate9 });
@@ -836,29 +840,22 @@ describe('B2 — single canonical provider-submit boundary', () => {
       handoff,
     });
 
-    // F3: uncertainty is an explicit error — it is never an acceptance.
     assert.equal(result.status, 'error');
-    if (result.status !== 'error') throw new Error('expected the disabled-transport flow to fail closed');
-    assert.equal(result.kind, 'provider_uncertain');
-    assert.ok(!('providerOutcome' in result), 'an uncertain outcome carries no projected acceptance');
-    assert.equal(result.result.outcome, 'uncertain');
-    assert.equal(result.result.intentState, 'uncertain');
-    assert.equal(result.result.requiresReconciliation, true);
-    assert.ok(result.result.providerCalled, 'the provider call happened; its outcome is durably unknown');
+    if (result.status !== 'error') throw new Error('expected the unavailable identity to fail closed');
+    assert.equal(result.kind, 'provider_binding_mismatch');
+    assert.match(result.message, /terminalIdentity/);
+    assert.ok(!('result' in result), 'no Gate 9 intent is created from configuration-only identity');
 
-    // Durable state: the intent and reservation are `uncertain`.
     const { rows: intents } = await pool.query<{ status: string }>(
       `SELECT status FROM execution_provider_intents WHERE client_order_id = $1`,
       [request.clientOrderId],
     );
-    assert.equal(intents.length, 1);
-    assert.equal(intents[0]!.status, 'uncertain');
+    assert.equal(intents.length, 0);
     const { rows: reservations } = await pool.query<{ state: string }>(
       `SELECT state FROM execution_provider_mutation_reservations WHERE client_order_id = $1`,
       [request.clientOrderId],
     );
-    assert.equal(reservations.length, 1);
-    assert.equal(reservations[0]!.state, 'uncertain');
+    assert.equal(reservations.length, 0);
 
     // The disabled transport's health surface is unchanged.
     const health = await provider.health();
@@ -1054,11 +1051,13 @@ describe('B2 — single canonical provider-submit boundary', () => {
     assert.ok(Object.isFrozen(state.lastRequest!), 'the request handed to the provider is frozen');
 
     // The durable authorization covers the ORIGINAL request.
-    const { rows } = await pool.query<{ request_hash: string }>(
-      `SELECT request_hash FROM execution_provider_intents WHERE client_order_id = $1`,
+    const { rows } = await pool.query<{ request_hash: string; broker_identity: string | null; broker_server_ref: string | null }>(
+      `SELECT request_hash, broker_identity, broker_server_ref FROM execution_provider_intents WHERE client_order_id = $1`,
       [request.clientOrderId],
     );
     const durableHash = rows[0]!.request_hash;
+    assert.equal(rows[0]!.broker_identity, MT5_CONFIG.broker, 'Gate 9 durably binds the validated provider broker identity');
+    assert.equal(rows[0]!.broker_server_ref, MT5_CONFIG.server, 'Gate 9 durably binds the validated provider server identity');
     const hashOfOriginal = canonicalMutationRequestHash({
       clientOrderId: original.clientOrderId,
       idempotencyKey: original.idempotencyKey,
@@ -1248,6 +1247,25 @@ describe('B2 — single canonical provider-submit boundary', () => {
   /* ------------------------------------------------------------------------ */
   /* F3 — uncertainty is never an acceptance                                   */
   /* ------------------------------------------------------------------------ */
+
+  test('F2e. configuration identity cannot substitute for an actual terminal broker/server mismatch', async () => {
+    const { userId, profileId } = await makeAccount();
+    const { provider, state } = createFakeMT5Provider({ actualServer: 'Terminal-OtherServer' });
+    const request = { ...makeRequest(), clientOrderId: newClientOrderId(), idempotencyKey: newIdempotencyKey() };
+    const result = await submitOrderThroughGate9({
+      ledger, provider, userId, executionProfileId: profileId,
+      providerSlug: 'mt5', environment: 'demo', accountRef: 'masked-account',
+      brokerServerRef: 'Example-Demo', credentialRef: CRED_REF,
+      credentialFingerprint: CRED_FINGERPRINT(), request,
+    });
+    assert.equal(result.status, 'error');
+    if (result.status !== 'error') throw new Error('expected actual terminal identity refusal');
+    assert.equal(result.kind, 'provider_binding_mismatch');
+    assert.match(result.message, /terminalIdentity/);
+    assert.equal(state.callCount, 0);
+    const { rows } = await pool.query(`SELECT id FROM execution_provider_intents WHERE client_order_id=$1`, [request.clientOrderId]);
+    assert.equal(rows.length, 0, 'configuration-only broker/server identity is never persisted as Gate 9 evidence');
+  });
 
   test('F3a. a provider call with an unknown outcome is never reported as accepted (F3)', async () => {
     const { userId, profileId } = await makeAccount();

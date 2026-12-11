@@ -119,6 +119,7 @@ export interface MT5SymbolSnapshot {
 }
 export interface MT5OrderRequest {
   clientOrderId: string;
+  idempotencyKey: string;
   symbol: string;
   side: 'buy' | 'sell';
   orderType: OrderType;
@@ -141,6 +142,8 @@ export interface MT5OrderSnapshot {
 }
 export interface MT5PositionSnapshot {
   ticket: string;
+  /** Optional bridge comment/client identity used only for safe lookup matching. */
+  clientOrderId?: string;
   symbol: string;
   side: 'buy' | 'sell';
   volume: number;
@@ -165,13 +168,28 @@ export interface MT5TransportError extends Error {
  * The sole network/vendor boundary. Core code never assumes HTTP, sockets,
  * terminal APIs, hosting topology, or a particular broker (Exness included).
  */
+export interface MT5SubmitCapabilityContext {
+  /** Gate 9 intent ID from the barrier consumed by the canonical dispatcher. */
+  readonly gate9IntentId: string;
+  /** Exact canonical request hash committed in the durable Gate 9 intent. */
+  readonly gate9RequestHash: string;
+  /** B1 authorization ID, supplied only after its one-shot consumption succeeds. */
+  readonly authorizationId: string;
+}
+
+export interface MT5ExpectedMutationIdentity {
+  readonly gate9IntentId: string;
+  readonly gate9RequestHash: string;
+  readonly idempotencyKey: string;
+}
+
 export interface MT5Transport {
   readonly configured: boolean;
   health(): Promise<MT5TransportHealth>;
   account(): Promise<MT5AccountSnapshot>;
   symbol(symbol: string): Promise<MT5SymbolSnapshot | null>;
-  submitOrder(order: MT5OrderRequest): Promise<MT5OrderSnapshot>;
-  findOrderByClientId(clientOrderId: string): Promise<MT5OrderSnapshot | null>;
+  submitOrder(order: MT5OrderRequest, capabilityContext?: MT5SubmitCapabilityContext): Promise<MT5OrderSnapshot>;
+  findOrderByClientId(clientOrderId: string, expectedIdentity?: MT5ExpectedMutationIdentity): Promise<MT5OrderSnapshot | null>;
   cancelOrder(ticket: string): Promise<void>;
   modifyOrder(ticket: string, changes: { stopLoss?: number | null; takeProfit?: number | null }): Promise<void>;
   order(ticket: string): Promise<MT5OrderSnapshot | null>;
@@ -206,6 +224,8 @@ export class DisabledMT5Transport implements MT5Transport {
 export interface MT5ProviderConfig {
   /** Must remain false in the deployed M8.4 composition. */
   enabled: boolean;
+  /** Separate submit pin; false preserves read-only health/account checks. */
+  mutationEnabled?: boolean;
   environment: 'demo' | 'live';
   broker: string | null;
   server: string | null;
@@ -462,11 +482,17 @@ export function createMT5ExecutionProvider(transport: MT5Transport, config: MT5P
         return { configured: transport.configured, authenticated: false, connected: false, available: false, healthy: false, state: 'unavailable', reason: err.category, checkedAt };
       }
     },
+    async getTrustedAccountBinding() {
+      if (!config.accountRef || !config.server || !config.broker) throw new ExecutionProviderError('unavailable', 'MT5 account identity is not configured');
+      try {
+        const actual = await transport.account();
+        return { accountRef: config.accountRef, broker: actual.broker, server: actual.server, environment: 'demo' as const };
+      } catch (e) { throw normalizeMT5Error(e, 'trusted account binding lookup'); }
+    },
     async getAccountInfo(): Promise<ExecutionAccountInfo | null> {
       await requireAvailable();
-      // Only operator-configured identifiers are exposed. The broker login and
-      // the transport's broker/server strings are provider-controlled and are
-      // never used as an account reference, not even as a fallback.
+      // Public account projections retain only operator-configured broker/server
+      // identifiers; raw provider-controlled names never escape this surface.
       if (!config.accountRef || !config.server) throw new ExecutionProviderError('unavailable', 'MT5 account reference is not configured');
       try {
         const a = await transport.account();
@@ -498,6 +524,8 @@ export function createMT5ExecutionProvider(transport: MT5Transport, config: MT5P
       return rows;
     },
     async submitOrder(request: ExecutionSubmitOrderRequest): Promise<ExecutionSubmitOrderOutcome> {
+      let consumedGate9Barrier: SubmitBarrier | null = null;
+      let b1AuthorizationConsumed = false;
       // 0. B2 — Gate 9 barrier precondition. When the production composition
       //    has supplied a `gate9.consumeAuthorization` predicate, the legacy
       //    direct boundary refuses every request that has not produced a
@@ -577,6 +605,7 @@ export function createMT5ExecutionProvider(transport: MT5Transport, config: MT5P
           );
         }
         presentedBarriers.add(presentationKey);
+        consumedGate9Barrier = barrier;
       }
       // 1. §11 (B2): the durable client order identity is the FIRST check,
       //    ahead of the health call, the symbol lookup and the idempotency
@@ -597,7 +626,10 @@ export function createMT5ExecutionProvider(transport: MT5Transport, config: MT5P
           if (e instanceof ExecutionProviderError) throw e;
           throw new ExecutionProviderError('validation', 'MT5 execution authorization verification failed');
         }
+        b1AuthorizationConsumed = true;
       }
+      // A deployment-level mutation pin is independent from bridge read access.
+      if (config.mutationEnabled === false) throw new ExecutionProviderError('unavailable', 'MT5 bridge submissions are disabled');
       // 2. §7/§26 (B5): explicit readiness, resolved by the shared resolver.
       await requireAvailable();
       const brokerSymbol = config.symbols.get(request.symbol);
@@ -620,7 +652,12 @@ export function createMT5ExecutionProvider(transport: MT5Transport, config: MT5P
         const quoteRefusal = bridgeQuoteError({ quote, nowMs: now(), policy });
         if (quoteRefusal) throw quoteRefusal;
       }
-      const existing = await transport.findOrderByClientId(request.clientOrderId).catch((e) => { throw normalizeMT5Error(e, 'idempotency lookup'); });
+      const expectedIdentity: MT5ExpectedMutationIdentity | undefined = consumedGate9Barrier
+        ? { gate9IntentId: consumedGate9Barrier.intentId, gate9RequestHash: consumedGate9Barrier.requestHash,
+          idempotencyKey: request.idempotencyKey }
+        : undefined;
+      const existing = await transport.findOrderByClientId(request.clientOrderId, expectedIdentity)
+        .catch((e) => { throw normalizeMT5Error(e, 'idempotency lookup'); });
       if (existing) {
         const prior = normalizeProviderOrderStatus(existing?.status);
         if (prior.statusUncertain) throw new ExecutionProviderError('uncertain', 'Existing broker order has an unknown state; reconciliation is required', { uncertain: true });
@@ -628,9 +665,19 @@ export function createMT5ExecutionProvider(transport: MT5Transport, config: MT5P
         return { providerOrderId: normalized.providerOrderId, status: normalized.status === 'rejected' ? 'rejected' : 'accepted', filledQuantity: normalized.filledQuantity, averagePrice: normalized.averagePrice, receipt: normalized.raw };
       }
       try {
-        const submitted = await transport.submitOrder({ clientOrderId: request.clientOrderId, symbol: brokerSymbol, side: request.side, orderType: request.orderType, volume: request.quantity, price: request.requestedPrice, stopLoss: request.stopLossPrice, takeProfit: request.takeProfitPrice });
+        const capabilityContext = consumedGate9Barrier && b1AuthorizationConsumed
+          ? { gate9IntentId: consumedGate9Barrier.intentId, gate9RequestHash: consumedGate9Barrier.requestHash, authorizationId: request.authorizationId }
+          : undefined;
+        const submitted = await transport.submitOrder({ clientOrderId: request.clientOrderId, idempotencyKey: request.idempotencyKey, symbol: brokerSymbol, side: request.side, orderType: request.orderType, volume: request.quantity, price: request.requestedPrice, stopLoss: request.stopLossPrice, takeProfit: request.takeProfitPrice }, capabilityContext);
         const outcome = normalizeProviderOrderStatus(submitted?.status);
         if (outcome.statusUncertain) throw new ExecutionProviderError('uncertain', 'Broker returned an unknown order state; reconciliation is required', { uncertain: true });
+        if (outcome.status === 'rejected') {
+          const providerOrderId = typeof submitted?.ticket === 'string' && PROVIDER_TICKET_PATTERN.test(submitted.ticket)
+            ? submitted.ticket : null;
+          return { providerOrderId, status: 'rejected', filledQuantity: submitted?.filledVolume ?? 0,
+            averagePrice: submitted?.averagePrice ?? null,
+            receipt: { retcode: boundedInteger(submitted?.retcode, 0, MAX_RETCODE), timestampMs: boundedInteger(submitted?.timestampMs, 0, MAX_EPOCH_MS) } };
+        }
         const normalized = normalizeMT5Order(submitted);
         return { providerOrderId: normalized.providerOrderId, status: normalized.status === 'rejected' ? 'rejected' : 'accepted', filledQuantity: normalized.filledQuantity, averagePrice: normalized.averagePrice, receipt: normalized.raw };
       } catch (e) { throw normalizeMT5Error(e, 'order submission'); }

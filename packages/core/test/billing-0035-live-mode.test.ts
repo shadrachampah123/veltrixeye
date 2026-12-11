@@ -142,11 +142,11 @@ describe('0035 — fresh database: files, constraints and the coherence trigger'
     const status = await migrationStatus(pool, MIGRATIONS_DIR);
     // 0036 (non-commercial operator grants), 0037 (scheduled ingestion trigger),
     // 0038 (read-only FX source observations), 0039 (isolated SMTP diagnostic),
-    // 0040 (FX source approvals) and 0041 (central notifications and monitoring)
-    // are later migrations than this step's 0035; the fresh database carries
-    // them too.
-    assert.equal(status.expectedCount, 43, 'the whole shipped file set exists');
-    assert.equal(status.appliedCount, 43, 'the fresh database is fully migrated');
+    // 0040 (FX source approvals), 0041 (central notifications and monitoring),
+    // and 0042–0047 (account/operator foundations) follow this step; the fresh
+    // database carries them too.
+    assert.equal(status.expectedCount, 47, 'the whole shipped file set exists');
+    assert.equal(status.appliedCount, 47, 'the fresh database is fully migrated');
     assert.equal(status.pending.length, 0);
 
     const constraintDef = async (name: string): Promise<string> => {
@@ -232,7 +232,7 @@ describe('0035 — fresh database: files, constraints and the coherence trigger'
         assert.equal(status.expectedCount, 34, 'the base file set is exactly 0001-0034');
         assert.equal(status.pending.length, 0, 'the base set is fully applied');
         assert.equal(full.appliedCount, 35, 'the upgrade path ends at 0035, this step’s tip');
-        // Only 0036–0041 — later migrations this step knows nothing about — are
+        // 0036 onward — later migrations this step knows nothing about — are
         // still pending, and they are exactly those files.
         assert.deepEqual(full.pending, [
           '0036_billing_entitlement_grants.sql',
@@ -243,6 +243,10 @@ describe('0035 — fresh database: files, constraints and the coherence trigger'
           '0041_user_notifications.sql',
           '0042_account_email_verification.sql',
           '0043_legal_consents_and_data_requests.sql',
+          '0044_operator_authorization.sql',
+          '0045_operator_mt5_reconciliation.sql',
+          '0046_mt5_receipt_identity_binding.sql',
+          '0047_operator_reconciliation_receipt_binding.sql',
         ]);
         assert.equal(full.latestApplied, '0035_billing_live_mode.sql', '0035 is the newest applied migration');
       } finally {

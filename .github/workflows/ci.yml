@@ -46,6 +46,26 @@ jobs:
           ls -lh node_modules/@embedded-postgres/linux-x64/native/bin/ || true
           node_modules/@embedded-postgres/linux-x64/native/bin/initdb --version || true
 
+      - name: Make bundled embedded-PostgreSQL runtime libraries discoverable
+        run: |
+          set -eux
+          native="$PWD/node_modules/@embedded-postgres/linux-x64/native"
+          # The npm tarball ships these versioned libraries without all SONAME
+          # links expected by initdb/postgres. Add links only inside node_modules.
+          for pair in \
+            "libpq.so.5:libpq.so.5.18" \
+            "libicuuc.so.60:libicuuc.so.60.2" \
+            "libicudata.so.60:libicudata.so.60.2" \
+            "libicui18n.so.60:libicui18n.so.60.2"; do
+            soname="${pair%%:*}"
+            target="${pair#*:}"
+            if [ ! -e "$native/lib/$soname" ] && [ -e "$native/lib/$target" ]; then
+              ln -s "$target" "$native/lib/$soname"
+            fi
+          done
+          echo "LD_LIBRARY_PATH=$native/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
+          "$native/bin/initdb" --version
+
       - name: Verify dev dependencies (tsx, typescript)
         run: |
           set -eux
@@ -53,6 +73,9 @@ jobs:
           npx tsc --version
           node --version
           npm --version
+
+      - name: Test standalone MT5 bridge against mock terminal (no broker/network)
+        run: python3 -m unittest discover -s services/mt5-bridge -p 'test_*.py' -v
 
       - name: Typecheck (all workspaces)
         run: |
@@ -162,6 +185,24 @@ jobs:
           npm ci
           npx tsx --version
 
+      - name: Make bundled embedded-PostgreSQL runtime libraries discoverable
+        run: |
+          set -eux
+          native="$PWD/node_modules/@embedded-postgres/linux-x64/native"
+          for pair in \
+            "libpq.so.5:libpq.so.5.18" \
+            "libicuuc.so.60:libicuuc.so.60.2" \
+            "libicudata.so.60:libicudata.so.60.2" \
+            "libicui18n.so.60:libicui18n.so.60.2"; do
+            soname="${pair%%:*}"
+            target="${pair#*:}"
+            if [ ! -e "$native/lib/$soname" ] && [ -e "$native/lib/$target" ]; then
+              ln -s "$target" "$native/lib/$soname"
+            fi
+          done
+          echo "LD_LIBRARY_PATH=$native/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
+          "$native/bin/initdb" --version
+
       - name: Run the real-process e2e journey (isolated embedded PostgreSQL + synthetic market data)
         run: |
           set -euxo pipefail
@@ -194,6 +235,26 @@ jobs:
             .test/e2e-journey/stub.log
             .test/e2e-journey/results.json
           retention-days: 7
+
+  mt5-bridge-windows:
+    name: MT5 bridge Windows dependency/mock validation
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7.0.1
+
+      - name: Setup Python 3.11 x64
+        uses: actions/setup-python@v6.0.0
+        with:
+          python-version: '3.11'
+          architecture: x64
+
+      - name: Install pinned Windows terminal and Credential Manager packages
+        run: python -m pip install -r services/mt5-bridge/requirements.txt
+
+      - name: Run bridge mock and Windows dependency checks (no broker connection)
+        run: python -m unittest discover -s services/mt5-bridge -p 'test_*.py' -v
 
   report-test-failure:
     name: report test failure
