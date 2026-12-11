@@ -86,6 +86,35 @@ class CredentialProvisioningProtocolTests(unittest.TestCase):
         self.assertEqual(cred.row["TargetName"], "Fixture/Password")
         decode_response(io.response)
 
+    def test_unelevated_pipe_client_gets_fixed_refusal_without_credential_write(self):
+        request = encode_request("Fixture/Password", "text", "fixture-only-secret")
+
+        class FakePipeIo:
+            def __init__(self):
+                self.remaining = request
+                self.response = None
+            def ReadFile(self, _pipe, count):
+                chunk, self.remaining = self.remaining[:count], self.remaining[count:]
+                return 0, chunk
+            def WriteFile(self, _pipe, response):
+                self.response = response
+
+        class FakeCred:
+            CRED_TYPE_GENERIC = 1
+            CRED_PERSIST_LOCAL_MACHINE = 2
+            def __init__(self): self.row = None
+            def CredWrite(self, row, _flags): self.row = dict(row)
+            def CredRead(self, _target, _kind): return self.row
+
+        io, cred = FakePipeIo(), FakeCred()
+        security = type("FakeSecurity", (), {"RevertToSelf": staticmethod(lambda: None)})()
+        server = CredentialProvisioningServer({"Fixture/Password": "text"}, r"NT SERVICE\\VeltrixEyeMT5Bridge")
+        with patch("credential_provisioning._authenticate_administrator", side_effect=PermissionError("not elevated")):
+            server._handle_client(object(), object(), object(), io, object(), security, cred)
+        self.assertIsNone(cred.row)
+        with self.assertRaisesRegex(RuntimeError, "refused"):
+            decode_response(io.response)
+
     def test_service_identity_requires_matching_scm_account_token_sid_and_service_sid(self):
         import sys
         from types import SimpleNamespace
@@ -137,6 +166,12 @@ class CredentialProvisioningProtocolTests(unittest.TestCase):
         calls.clear()
         with self.assertRaisesRegex(PermissionError, "elevated administrator"):
             _authenticate_administrator(object(), api, con, pipe, security((0,)))
+        self.assertEqual(calls, ["impersonate", "revert"])
+        calls.clear()
+        non_admin = security(1)
+        non_admin.CheckTokenMembership = lambda _token, sid: sid != "admins"
+        with self.assertRaisesRegex(PermissionError, "administrator client"):
+            _authenticate_administrator(object(), api, con, pipe, non_admin)
         self.assertEqual(calls, ["impersonate", "revert"])
 
     def test_client_accepts_only_fixed_success_response(self):

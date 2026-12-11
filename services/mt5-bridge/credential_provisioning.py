@@ -325,7 +325,6 @@ class CredentialProvisioningServer:
                 pass
 
     def _handle_client(self, pipe, win32api, win32con, win32file, win32pipe, win32security, win32cred) -> None:
-        authenticated = False
         try:
             # The client must write first so Windows associates its token with this
             # pipe instance; authentication happens before parsing or storing the secret.
@@ -335,7 +334,6 @@ class CredentialProvisioningServer:
                 raise ValueError("request length is outside the supported limit")
             body = _read_exact(pipe, length, self._stop, win32file, win32pipe)
             _authenticate_administrator(pipe, win32api, win32con, win32pipe, win32security)
-            authenticated = True
             target, blob = decode_request(header + body, self.allowed_targets)
             win32cred.CredWrite({
                 "Type": win32cred.CRED_TYPE_GENERIC,
@@ -363,7 +361,11 @@ class CredentialProvisioningServer:
                 win32security.RevertToSelf()
             except Exception:
                 pass
-        if authenticated and not self._stop.is_set():
+        # Send the same fixed refusal response after an authentication failure;
+        # callers learn only that provisioning was denied, never why or any secret.
+        # This also lets the operator client fail promptly instead of waiting for
+        # its bounded read timeout on a valid but unelevated local connection.
+        if "response" in locals() and not self._stop.is_set():
             try:
                 win32file.WriteFile(pipe, response)
             except Exception:
