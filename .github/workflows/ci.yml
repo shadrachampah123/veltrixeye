@@ -266,7 +266,9 @@ jobs:
           $exitCode = $LASTEXITCODE
           $output | ForEach-Object { Write-Output $_ }
           if ($exitCode -ne 0) {
-            $details = ($output | Select-Object -Last 140) -join "`n"
+            $details = ($output | ForEach-Object { "$($_)" } | Where-Object {
+              $_ -match '^(ERROR:|FAIL:|Traceback \(most recent call last\)|\s+File |[A-Za-z_]+Error:|Ran [0-9]+ tests|FAILED \()'
+            }) -join "`n"
             $details = $details.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
             Write-Output "::error title=Windows bridge unit-test output::$details"
             exit $exitCode
