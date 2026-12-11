@@ -312,6 +312,7 @@ class CredentialProvisioningServer:
                     self._pipe = pipe
                 self._ready.set()
                 try:
+                    self._serve_stage = "connect-named-pipe"
                     connected = False
                     while not connected and not self._stop.is_set():
                         try:
@@ -325,6 +326,7 @@ class CredentialProvisioningServer:
                             else:
                                 raise
                     if connected and not self._stop.is_set():
+                        self._serve_stage = "handle-client"
                         self._handle_client(pipe, win32api, win32con, win32file, win32pipe, win32security, win32cred)
                 finally:
                     with self._pipe_lock:

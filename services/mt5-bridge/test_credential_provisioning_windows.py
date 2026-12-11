@@ -115,7 +115,9 @@ class CredentialProvisioningWindowsApiTests(unittest.TestCase):
                 provisioning.provision_from_operator("Fixture/WindowsPipe", "text", "windows-fixture-secret")
             except Exception as exc:
                 if member and elevated:
-                    self.fail(f"elevated admin pipe request failed ({type(exc).__name__}, server={server._client_failure})")
+                    diagnostics = (server._client_failure, server._serve_failure, server._serve_stage)
+                    server.stop(timeout_seconds=1.5)
+                    self.fail(f"elevated admin pipe request failed ({type(exc).__name__}, safe diagnostics={diagnostics})")
                 self.assertIsInstance(exc, RuntimeError)
                 self.assertIn("provisioning was refused", str(exc))
                 self.assertEqual(memory_store.rows, {}, "an unelevated/non-administrator token must not write credentials")
