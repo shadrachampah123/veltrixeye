@@ -20,7 +20,7 @@ function ConvertTo-StrictIPv4Address([string]$Value) {
 function Test-BridgeServiceAccount([string]$Account) {
   if ($Account -ceq 'NT SERVICE\VeltrixEyeMT5Bridge') { return $true }
   # The regex engine uses two source backslashes for one literal domain separator.
-  return $Account -cmatch '^[A-Za-z0-9][A-Za-z0-9._-]*\[A-Za-z0-9][A-Za-z0-9._-]*\$$'
+  return $Account -cmatch '^[A-Za-z0-9][A-Za-z0-9._-]*\\[A-Za-z0-9][A-Za-z0-9._-]*\$$'
 }
 
 function Test-BridgeApprovedDemoBinding([string]$Broker, [string]$Server) {
