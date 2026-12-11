@@ -24,7 +24,11 @@ class WindowsDependencyReadinessTests(unittest.TestCase):
     def test_credential_lookup_uses_named_generic_target_and_returns_bytes(self):
         import win32cred
 
-        with patch.object(win32cred, "CredRead", return_value={"CredentialBlob": b"test-only-not-a-broker-secret"}) as read:
+        with patch.object(win32cred, "CredRead", return_value={
+                "Type": win32cred.CRED_TYPE_GENERIC,
+                "TargetName": "VeltrixEye-Test-Credential",
+                "CredentialBlob": b"test-only-not-a-broker-secret",
+        }) as read:
             self.assertEqual(read_windows_credential("VeltrixEye-Test-Credential"), b"test-only-not-a-broker-secret")
         read.assert_called_once_with("VeltrixEye-Test-Credential", win32cred.CRED_TYPE_GENERIC)
 
