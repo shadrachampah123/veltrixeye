@@ -100,7 +100,8 @@ class CredentialProvisioningWindowsApiTests(unittest.TestCase):
                 # None asks Windows to check the effective token (the current
                 # process token here), avoiding passing a primary token handle.
                 member = bool(win32security.CheckTokenMembership(None, admin_sid))
-                elevation = win32security.GetTokenInformation(token, win32security.TokenElevation)
+                elevation_class = getattr(win32security, "TokenElevation", 20)
+                elevation = win32security.GetTokenInformation(token, elevation_class)
                 if isinstance(elevation, dict):
                     elevated = elevation.get("TokenIsElevated") == 1
                 elif isinstance(elevation, (tuple, list)):

@@ -185,7 +185,10 @@ def _authenticate_administrator(pipe, win32api, win32con, win32pipe, win32securi
         admin_sid = win32security.CreateWellKnownSid(win32security.WinBuiltinAdministratorsSid)
         if not win32security.CheckTokenMembership(token, admin_sid):
             raise PermissionError("credential provisioning requires an administrator client")
-        elevation = win32security.GetTokenInformation(token, win32security.TokenElevation)
+        # TOKEN_INFORMATION_CLASS.TokenElevation is 20 in the Windows SDK;
+        # some pywin32 builds omit the symbolic attribute.
+        elevation_class = getattr(win32security, "TokenElevation", 20)
+        elevation = win32security.GetTokenInformation(token, elevation_class)
         if isinstance(elevation, dict):
             elevated = elevation.get("TokenIsElevated") == 1
         elif isinstance(elevation, (tuple, list)):
@@ -246,7 +249,7 @@ class CredentialProvisioningServer:
         self._pipe = None
         self._serve_failure: tuple[str, int | None, str, str | None] | None = None
         self._serve_stage = "not-started"
-        self._client_failure: tuple[str, int | None, str] | None = None
+        self._client_failure: tuple[str, int | None, str, str | None] | None = None
 
     def start(self) -> None:
         if self._thread is not None:
@@ -381,10 +384,14 @@ class CredentialProvisioningServer:
                 raise RuntimeError("Credential Manager write verification failed")
             response = encode_response(True, "stored")
         except PermissionError as exc:
-            self._client_failure = (type(exc).__name__, getattr(exc, "winerror", None), stage)
+            attribute = getattr(exc, "name", None)
+            self._client_failure = (type(exc).__name__, getattr(exc, "winerror", None), stage,
+                                    attribute if isinstance(attribute, str) else None)
             response = encode_response(False, "administrator_required")
         except Exception as exc:
-            self._client_failure = (type(exc).__name__, getattr(exc, "winerror", None), stage)
+            attribute = getattr(exc, "name", None)
+            self._client_failure = (type(exc).__name__, getattr(exc, "winerror", None), stage,
+                                    attribute if isinstance(attribute, str) else None)
             response = encode_response(False, "provisioning_refused")
         finally:
             # Drop mutable-frame references and never leave a client token active.
@@ -408,7 +415,9 @@ class CredentialProvisioningServer:
                 if ack != RESPONSE_ACK:
                     raise ValueError("credential client response acknowledgement is invalid")
             except Exception as exc:
-                self._client_failure = (type(exc).__name__, getattr(exc, "winerror", None), stage)
+                attribute = getattr(exc, "name", None)
+                self._client_failure = (type(exc).__name__, getattr(exc, "winerror", None), stage,
+                                        attribute if isinstance(attribute, str) else None)
 
 
 def provision_from_operator(target: str, kind: str, secret: str) -> None:
