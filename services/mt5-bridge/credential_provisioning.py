@@ -234,7 +234,7 @@ class CredentialProvisioningServer:
         self._thread: threading.Thread | None = None
         self._pipe_lock = threading.Lock()
         self._pipe = None
-        self._serve_failure: tuple[str, int | None, str] | None = None
+        self._serve_failure: tuple[str, int | None, str, str | None] | None = None
         self._serve_stage = "not-started"
 
     def start(self) -> None:
@@ -290,12 +290,12 @@ class CredentialProvisioningServer:
             pipe_mode = (win32pipe.PIPE_TYPE_BYTE | win32pipe.PIPE_READMODE_BYTE
                          | win32pipe.PIPE_NOWAIT | win32pipe.PIPE_REJECT_REMOTE_CLIENTS)
             while not self._stop.is_set():
+                self._serve_stage = "configure-pipe-access"
+                pipe_access = win32pipe.PIPE_ACCESS_DUPLEX | win32con.FILE_FLAG_FIRST_PIPE_INSTANCE
                 self._serve_stage = "create-named-pipe"
                 pipe = win32pipe.CreateNamedPipe(
-                    PIPE_NAME,
-                    win32pipe.PIPE_ACCESS_DUPLEX | win32con.FILE_FLAG_FIRST_PIPE_INSTANCE,
-                    pipe_mode, 1, MAX_FRAME_BYTES + 4, MAX_FRAME_BYTES + 4, 0,
-                    security_attributes,
+                    PIPE_NAME, pipe_access, pipe_mode, 1,
+                    MAX_FRAME_BYTES + 4, MAX_FRAME_BYTES + 4, 0, security_attributes,
                 )
                 with self._pipe_lock:
                     self._pipe = pipe
@@ -327,7 +327,9 @@ class CredentialProvisioningServer:
             # Keep the endpoint fail-closed; retain only non-sensitive type/code
             # diagnostics so native Windows startup failures can be distinguished.
             code = getattr(exc, "winerror", None)
-            self._serve_failure = (type(exc).__name__, code if isinstance(code, int) else None, self._serve_stage)
+            attribute = getattr(exc, "name", None)
+            self._serve_failure = (type(exc).__name__, code if isinstance(code, int) else None,
+                                   self._serve_stage, attribute if isinstance(attribute, str) else None)
             return
         finally:
             try:
