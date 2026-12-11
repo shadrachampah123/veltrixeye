@@ -284,7 +284,7 @@ class CredentialProvisioningServer:
 
     def _serve(self) -> None:
         self._serve_stage = "load-win32-modules"
-        pywintypes, _win32api, win32con, win32file, win32pipe, win32security, win32cred = _win32_modules()
+        pywintypes, win32api, win32con, win32file, win32pipe, win32security, win32cred = _win32_modules()
         try:
             self._serve_stage = "resolve-service-sid"
             service_sid = _sid_for_account(win32security, "NT SERVICE\\" + self.service_name)
