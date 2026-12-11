@@ -98,7 +98,7 @@ export class MT5BridgeCapabilitySigner {
     this.nowSeconds = config.nowSeconds ?? (() => Math.floor(Date.now() / 1000));
     this.randomId = config.randomId ?? randomUUID;
     if (this.key.length < 32 || !TOKEN_ID.test(config.accountRef)
-      || !config.broker || config.broker.length > 128 || !/exness/i.test(config.broker)
+      || !config.broker || config.broker.length > 128
       || !config.server || config.server.length > 128
       || !Number.isInteger(this.ttlSeconds) || this.ttlSeconds < 1 || this.ttlSeconds > 30
       || !Number.isInteger(this.maxAuthorizations) || this.maxAuthorizations < 1) {

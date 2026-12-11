@@ -71,6 +71,7 @@ before(async () => {
   });
   verifiedLookup = {
     accountRef: 'demo-123', broker: 'Exness', server: 'Exness-MT5Trial',
+    idempotencyKey,
     gate9IntentId: intentId, gate9RequestHash: prepared.barrier.requestHash,
     authorizationId, capabilityJti, bridgeRequestHash, identityBinding: 'b'.repeat(64),
     receipt: {

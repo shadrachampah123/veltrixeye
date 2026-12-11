@@ -158,6 +158,7 @@ function signedLookup(seed: Awaited<ReturnType<typeof seedIntent>>, outcome: 'ac
     .update('veltrixeye.mt5-bridge:receipt-identity:v1:', 'utf8')
     .update(canonicalBridgeJson(identity), 'utf8').digest('hex');
   return { accountRef: 'demo-123', broker: 'Exness', server: 'Exness-MT5Trial',
+    idempotencyKey: seed.idempotencyKey,
     gate9IntentId: seed.intentId, authorizationId: seed.authorizationId, capabilityJti: seed.capabilityJti,
     gate9RequestHash: seed.gate9RequestHash, bridgeRequestHash: seed.bridgeRequestHash,
     identityBinding, receipt };

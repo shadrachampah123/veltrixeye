@@ -53,6 +53,7 @@ function signedLookup(overrides: Record<string, unknown> = {}): Record<string, u
     .update(canonicalBridgeJson({ ...testIdentity, receiptHash: createHash('sha256').update(canonicalBridgeJson(receipt), 'utf8').digest('hex') }), 'utf8').digest('hex');
   return {
     accountRef: testIdentity.accountRef, broker: testIdentity.broker, server: testIdentity.server,
+    idempotencyKey: testIdentity.idempotencyKey,
     gate9IntentId: testIdentity.gate9IntentId, gate9RequestHash: testIdentity.gate9RequestHash,
     authorizationId: testIdentity.authorizationId, capabilityJti: testIdentity.capabilityJti,
     bridgeRequestHash: testIdentity.bridgeRequestHash, identityBinding,
@@ -224,6 +225,7 @@ test('receipt lookup rejects wrong broker, wrong server, missing identity, and a
     ['missing broker', (() => { const row = signedLookup(); delete row.broker; return row; })()],
     ['missing server', (() => { const row = signedLookup(); delete row.server; return row; })()],
     ['altered journal proof', signedLookup({ identityBinding: '0'.repeat(64) })],
+    ['inconsistent idempotency identity', signedLookup({ idempotencyKey: 'c'.repeat(64) })],
   ];
   for (const [name, payload] of cases) {
     await t.test(name, async () => {

@@ -9,6 +9,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import ipaddress
 import json
 import logging
 import math
@@ -16,6 +17,7 @@ import os
 import re
 import sqlite3
 import ssl
+import signal
 import threading
 import time
 from contextlib import contextmanager
@@ -27,6 +29,14 @@ from urllib.parse import unquote, urlsplit
 
 PROTOCOL_ID = "veltrixeye.mt5-bridge"
 PROTOCOL_VERSION = "1.0.0"
+# Empty until an operator verifies and approves the precise demo account company/server pair.
+# Never derive a binding from a substring or configuration-supplied allowlist.
+APPROVED_EXNESS_DEMO_BINDINGS: frozenset[tuple[str, str]] = frozenset()
+
+
+def is_approved_demo_binding(broker: str, server: str) -> bool:
+    return isinstance(broker, str) and isinstance(server, str) and (broker, server) in APPROVED_EXNESS_DEMO_BINDINGS
+MT5_MAGIC_NUMBER = 730012
 LOG = logging.getLogger("veltrixeye.mt5bridge")
 
 
@@ -118,9 +128,12 @@ class Terminal(Protocol):
     def orders(self) -> list[dict[str, Any]]: ...
     def positions(self) -> list[dict[str, Any]]: ...
     def submit_market(self, order: dict[str, Any]) -> dict[str, Any] | None: ...
-    def modify_position(self, ticket: str, symbol: str, stop_loss: float | None, take_profit: float | None) -> bool | None: ...
-    def close_position(self, ticket: str) -> bool | None: ...
-    def cancel_order(self, ticket: str) -> bool | None: ...
+    def modify_position(self, ticket: str, symbol: str, stop_loss: float | None, take_profit: float | None,
+                        client_order_id: str, account_identity: dict[str, str]) -> bool | None: ...
+    def close_position(self, ticket: str, client_order_id: str, account_identity: dict[str, str]) -> bool | None: ...
+    def cancel_order(self, ticket: str, client_order_id: str, account_identity: dict[str, str]) -> bool | None: ...
+    def position(self, ticket: str) -> dict[str, Any] | None: ...
+    def pending_order(self, ticket: str) -> dict[str, Any] | None: ...
 
 
 @dataclass(frozen=True)
@@ -132,6 +145,7 @@ class BridgeConfig:
     mutation_enabled: bool = False
     permit_hmac_key: bytes = b""
     permit_max_age_seconds: int = 30
+    magic_number: int = MT5_MAGIC_NUMBER
 
 
 class MutationJournal:
@@ -158,7 +172,7 @@ class MutationJournal:
             )""")
             columns = {row["name"] for row in db.execute("PRAGMA table_info(mutations)")}
             for name in ("capability_jti", "gate9_intent_id", "gate9_request_hash", "authorization_id", "symbol", "volume",
-                         "account_ref", "broker_identity", "server_identity", "identity_binding"):
+                         "account_ref", "broker_identity", "server_identity", "identity_binding", "provider_ticket"):
                 if name not in columns:
                     db.execute(f"ALTER TABLE mutations ADD COLUMN {name} {'REAL' if name == 'volume' else 'TEXT'}")
             db.execute("CREATE UNIQUE INDEX IF NOT EXISTS mutations_capability_jti_uniq ON mutations(capability_jti) WHERE capability_jti IS NOT NULL")
@@ -186,19 +200,23 @@ class MutationJournal:
                 capability_jti: str, gate9_intent_id: str, gate9_request_hash: str, authorization_id: str,
                 symbol: str | None = None, volume: float | None = None,
                 account_ref: str | None = None, broker_identity: str | None = None,
-                server_identity: str | None = None, identity_binding: str | None = None) -> tuple[str, dict[str, Any] | None]:
+                server_identity: str | None = None, identity_binding: str | None = None,
+                provider_ticket: str | None = None) -> tuple[str, dict[str, Any] | None]:
         with self.lock, self._transaction() as db:
-            row = db.execute("""SELECT request_hash,state,response_json,gate9_intent_id,gate9_request_hash,authorization_id,client_order_id,
-                                      account_ref,broker_identity,server_identity,identity_binding
+            row = db.execute("""SELECT request_hash,operation,state,response_json,gate9_intent_id,gate9_request_hash,authorization_id,client_order_id,
+                                      account_ref,broker_identity,server_identity,identity_binding,provider_ticket
                               FROM mutations WHERE idempotency_key=?""", (key,)).fetchone()
             if row:
                 if (row["request_hash"] != request_hash
+                        or row["operation"] != operation
                         or row["gate9_intent_id"] != gate9_intent_id
                         or row["gate9_request_hash"] != gate9_request_hash
                         or row["authorization_id"] != authorization_id
                         or row["client_order_id"] != client_order_id
-                        or (operation == "submit" and (row["account_ref"] != account_ref
-                            or row["broker_identity"] != broker_identity or row["server_identity"] != server_identity))):
+                        or row["account_ref"] != account_ref
+                        or row["broker_identity"] != broker_identity
+                        or row["server_identity"] != server_identity
+                        or row["provider_ticket"] != provider_ticket):
                     return "conflict", {"error": "idempotency_conflict"}
                 if row["state"] == "reserved":
                     return "replay", {"outcome": "uncertain", "outcomeUnknown": True, "code": "mutation_outcome_unresolved"}
@@ -213,11 +231,11 @@ class MutationJournal:
             now = utc_now()
             db.execute("""INSERT INTO mutations(idempotency_key,request_hash,operation,client_order_id,state,response_json,
                            created_at,updated_at,capability_jti,gate9_intent_id,gate9_request_hash,authorization_id,
-                           symbol,volume,account_ref,broker_identity,server_identity,identity_binding)
-                           VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                           symbol,volume,account_ref,broker_identity,server_identity,identity_binding,provider_ticket)
+                           VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                        (key, request_hash, operation, client_order_id, "reserved", None, now, now,
                         capability_jti, gate9_intent_id, gate9_request_hash, authorization_id, symbol, volume,
-                        account_ref, broker_identity, server_identity, identity_binding))
+                        account_ref, broker_identity, server_identity, identity_binding, provider_ticket))
             return "new", None
 
     def lookup_submit(self, client_order_id: str, hmac_key: bytes) -> dict[str, Any] | None:
@@ -258,11 +276,65 @@ class MutationJournal:
                 else:
                     db.execute("UPDATE mutations SET state='uncertain',response_json=?,identity_binding=?,updated_at=? WHERE idempotency_key=? AND state='reserved'",
                                (json.dumps(response, sort_keys=True, separators=(",", ":")), expected_binding, utc_now(), row["idempotency_key"]))
+                    # Return the binding committed by this transaction, not the
+                    # pre-reservation MAC from the row snapshot.
+                    committed_binding = expected_binding
+                if row["response_json"]:
+                    committed_binding = row["identity_binding"]
                 return {"accountRef": row["account_ref"], "broker": row["broker_identity"], "server": row["server_identity"],
-                        "gate9IntentId": row["gate9_intent_id"], "gate9RequestHash": row["gate9_request_hash"],
+                        "idempotencyKey": row["idempotency_key"], "gate9IntentId": row["gate9_intent_id"], "gate9RequestHash": row["gate9_request_hash"],
                         "authorizationId": row["authorization_id"], "capabilityJti": row["capability_jti"],
-                        "bridgeRequestHash": row["request_hash"], "identityBinding": row["identity_binding"],
+                        "bridgeRequestHash": row["request_hash"], "identityBinding": committed_binding,
                         "receipt": response}
+
+
+    def lookup_mutation(self, key: str, hmac_key: bytes,
+                        expected: dict[str, str] | None = None) -> dict[str, Any] | None:
+        """Authenticate a mutation replay receipt and turn crash reservations uncertain."""
+        with self.lock, self._transaction() as db:
+            row = db.execute("""SELECT idempotency_key,request_hash,operation,client_order_id,state,response_json,
+                    capability_jti,gate9_intent_id,gate9_request_hash,authorization_id,account_ref,
+                    broker_identity,server_identity,identity_binding,provider_ticket
+                    FROM mutations WHERE idempotency_key=?""", (key,)).fetchone()
+            if row is None:
+                return None
+            actual_fields = {"requestHash": row["request_hash"], "operation": row["operation"],
+                "clientOrderId": row["client_order_id"], "capabilityJti": row["capability_jti"],
+                "gate9IntentId": row["gate9_intent_id"], "gate9RequestHash": row["gate9_request_hash"],
+                "authorizationId": row["authorization_id"], "accountRef": row["account_ref"],
+                "broker": row["broker_identity"], "server": row["server_identity"],
+                "providerTicket": row["provider_ticket"]}
+            if expected is not None and any(actual_fields.get(name) != value for name, value in expected.items()):
+                raise BridgeError(409, "idempotency_conflict")
+            response = parse_json(row["response_json"].encode()) if row["response_json"] else None
+            if not isinstance(response, dict):
+                response = {"mutation": row["operation"], "outcome": "uncertain", "outcomeUnknown": True,
+                            "evidence": None, "condition": None, "clientOrderId": row["client_order_id"],
+                            "idempotencyKey": row["idempotency_key"], "providerTicket": None}
+            if (response.get("mutation") != row["operation"]
+                    or response.get("clientOrderId") != row["client_order_id"]
+                    or response.get("idempotencyKey") != row["idempotency_key"]
+                    or response.get("outcome") not in ("accepted", "rejected", "uncertain")
+                    or not isinstance(response.get("outcomeUnknown"), bool)):
+                raise BridgeError(409, "mutation_receipt_unverifiable")
+            if response["outcome"] == "accepted" and response.get("providerTicket") != row["provider_ticket"]:
+                raise BridgeError(409, "mutation_receipt_unverifiable")
+            receipt_hash = hashlib.sha256(canonical_receipt_json(response)).hexdigest()
+            identity = {"accountRef": row["account_ref"], "broker": row["broker_identity"],
+                "server": row["server_identity"], "gate9IntentId": row["gate9_intent_id"],
+                "gate9RequestHash": row["gate9_request_hash"], "clientOrderId": row["client_order_id"],
+                "idempotencyKey": row["idempotency_key"], "authorizationId": row["authorization_id"],
+                "capabilityJti": row["capability_jti"], "bridgeRequestHash": row["request_hash"],
+                "operation": row["operation"], "providerTicket": row["provider_ticket"],
+                "receiptHash": receipt_hash}
+            expected_binding = receipt_identity_mac(hmac_key, identity)
+            if row["response_json"]:
+                if not isinstance(row["identity_binding"], str) or not safe_equal(row["identity_binding"], expected_binding):
+                    raise BridgeError(409, "mutation_receipt_unverifiable")
+            else:
+                db.execute("UPDATE mutations SET state='uncertain',response_json=?,identity_binding=?,updated_at=? WHERE idempotency_key=? AND state='reserved'",
+                           (json.dumps(response, sort_keys=True, separators=(",", ":")), expected_binding, utc_now(), row["idempotency_key"]))
+            return response
 
     def finish(self, key: str, state: str, response: dict[str, Any], identity_binding: str | None = None) -> None:
         if state not in ("accepted", "rejected", "uncertain"):
@@ -272,6 +344,22 @@ class MutationJournal:
                                 (state, json.dumps(response, sort_keys=True, separators=(",", ":")), utc_now(), identity_binding, key))
             if cursor.rowcount != 1:
                 raise RuntimeError("mutation journal state transition failed")
+
+    def owns_submission(self, client_order_id: str, provider_ticket: str, symbol: str,
+                        account_ref: str, broker: str, server: str, hmac_key: bytes) -> bool:
+        """Require a verified accepted Gate 9 submit receipt to establish MT5 ticket ownership."""
+        try:
+            row = self.lookup_submit(client_order_id, hmac_key)
+        except (BridgeError, ValueError, TypeError, sqlite3.Error):
+            return False
+        if row is None or (row.get("accountRef"), row.get("broker"), row.get("server")) != (account_ref, broker, server):
+            return False
+        receipt = row.get("receipt")
+        return (isinstance(receipt, dict) and receipt.get("outcome") == "accepted"
+                and receipt.get("outcomeUnknown") is False
+                and receipt.get("clientOrderId") == client_order_id
+                and receipt.get("providerTicket") == provider_ticket
+                and receipt.get("symbol") == symbol)
 
 
 class PermitVerifier:
@@ -340,10 +428,15 @@ class BridgeService:
         self._heartbeat_thread = threading.Thread(target=run, name="mt5-bridge-heartbeat", daemon=True)
         self._heartbeat_thread.start()
 
-    def stop_heartbeat(self) -> None:
+    def stop_heartbeat(self, timeout_seconds: float = 30.0) -> None:
         self._heartbeat_stop.set()
         if self._heartbeat_thread:
-            self._heartbeat_thread.join(timeout=2)
+            # Never race terminal.shutdown() with a hung MT5 heartbeat call.
+            # The SCM host treats a timeout as fatal and lets process exit stop
+            # the native call; its durable reservation remains authoritative.
+            self._heartbeat_thread.join(timeout_seconds)
+            if self._heartbeat_thread.is_alive():
+                raise RuntimeError("terminal heartbeat did not stop within the shutdown deadline")
             self._heartbeat_thread = None
 
     def _connect(self) -> None:
@@ -494,7 +587,7 @@ class BridgeService:
         return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) is not None
 
     def _require_permit(self, body: dict[str, Any], operation: str, token: str | None,
-                        client_order_id: str | None, raw_body: bytes | None) -> tuple[str, dict[str, Any]]:
+                        client_order_id: str | None, raw_body: bytes | None) -> tuple[str, dict[str, Any], dict[str, Any]]:
         if not self.config.mutation_enabled:
             raise BridgeError(503, "mutations_disabled")
         self._binding(body)
@@ -503,9 +596,84 @@ class BridgeService:
             raise BridgeError(400, "invalid_idempotency_key")
         request_hash = hashlib.sha256(raw_body if raw_body is not None else canonical_json(body)).hexdigest()
         claims = self.permits.verify(token, operation, self.config.account_ref, key, client_order_id, request_hash)
-        if claims is None:
+        if claims is None or claims.get("operation") != operation:
             raise BridgeError(403, "execution_permit_required")
-        return request_hash, claims
+        # Bind every capability to the actual connected terminal identity, not
+        # merely the caller-supplied accountBinding. _account() independently
+        # enforces demo mode and configured login/broker/server.
+        account = self._account()
+        actual = (str(account.get("login", "")), account.get("broker"), account.get("server"))
+        claimed = (claims.get("accountRef"), claims.get("broker"), claims.get("server"))
+        binding = body.get("accountBinding", {})
+        supplied = (binding.get("accountRef"), binding.get("broker"), binding.get("server")) if isinstance(binding, dict) else ()
+        if not actual[0] or actual != claimed or actual != supplied:
+            raise BridgeError(403, "terminal_identity_capability_mismatch")
+        return request_hash, claims, account
+
+    def _assert_terminal_identity(self, expected: dict[str, Any]) -> dict[str, Any]:
+        current = self._account()
+        identity = (str(current.get("login", "")), current.get("broker"), current.get("server"))
+        expected_identity = (str(expected.get("login", "")), expected.get("broker"), expected.get("server"))
+        if not identity[0] or identity != expected_identity:
+            raise BridgeError(403, "terminal_identity_changed")
+        return current
+
+    def _owned_terminal_record(self, kind: str, ticket: str, symbol: str | None,
+                               account: dict[str, Any]) -> dict[str, Any]:
+        getter_name = "position" if kind == "position" else "pending_order"
+        getter = getattr(self.terminal, getter_name, None)
+        if not callable(getter):
+            raise BridgeError(409, "mutation_target_ownership_unverifiable")
+        try:
+            record = getter(ticket)
+        except Exception:
+            raise BridgeError(503, "terminal_unavailable") from None
+        if not isinstance(record, dict):
+            raise BridgeError(409, "mutation_target_not_found")
+        record_ticket = str(record.get("ticket", ""))
+        record_symbol = record.get("symbol")
+        client_order_id = record.get("clientOrderId", record.get("comment"))
+        magic = record.get("magic")
+        actual_account = str(account.get("login", ""))
+        if (record_ticket != ticket or not isinstance(record_symbol, str) or (symbol is not None and record_symbol != symbol)
+                or not isinstance(magic, int) or isinstance(magic, bool) or magic != self.config.magic_number
+                or not self._valid_order_identity(client_order_id)
+                or (record.get("accountRef") is not None and str(record.get("accountRef")) != actual_account)
+                or not self.journal.owns_submission(client_order_id, ticket, record_symbol, actual_account,
+                    str(account.get("broker", "")), str(account.get("server", "")), self.config.permit_hmac_key)):
+            raise BridgeError(403, "mutation_target_not_owned")
+        return record
+
+    @staticmethod
+    def _existing_protection(record: dict[str, Any], field: str) -> float | None:
+        value = record.get(field)
+        if value is None or value == 0:
+            return None
+        if (not isinstance(value, (int, float)) or isinstance(value, bool)
+                or not math.isfinite(value) or value < 0):
+            raise BridgeError(409, "existing_protection_unverifiable")
+        return float(value)
+
+    def _lookup_mutation_replay(self, row: dict[str, Any], claims: dict[str, Any], account: dict[str, Any],
+                                request_hash: str, operation: str) -> dict[str, Any] | None:
+        expected = {"requestHash": request_hash, "operation": operation,
+            "clientOrderId": str(row["clientOrderId"]), "capabilityJti": str(claims["jti"]),
+            "gate9IntentId": str(claims["gate9IntentId"]), "gate9RequestHash": str(claims["gate9RequestHash"]),
+            "authorizationId": str(claims["authorizationId"]), "accountRef": str(account["login"]),
+            "broker": str(account["broker"]), "server": str(account["server"]),
+            "providerTicket": str(row["providerTicket"])}
+        return self.journal.lookup_mutation(row["idempotencyKey"], self.config.permit_hmac_key, expected)
+
+    def _mutation_identity(self, claims: dict[str, Any], account: dict[str, Any], row: dict[str, Any],
+                           request_hash: str, operation: str) -> dict[str, str]:
+        return {"accountRef": str(account["login"]), "broker": str(account["broker"]),
+                "server": str(account["server"]), "gate9IntentId": str(claims["gate9IntentId"]),
+                "gate9RequestHash": str(claims["gate9RequestHash"]),
+                "clientOrderId": str(row["clientOrderId"]), "idempotencyKey": str(row["idempotencyKey"]),
+                "authorizationId": str(claims["authorizationId"]), "capabilityJti": str(claims["jti"]),
+                "bridgeRequestHash": request_hash, "operation": operation,
+                "providerTicket": str(row["providerTicket"]),
+                "receiptHash": hashlib.sha256(canonical_json({})).hexdigest()}
 
     def handle(self, method: str, path: str, body: Any = None, permit: str | None = None,
                raw_body: bytes | None = None) -> tuple[int, dict[str, Any]]:
@@ -577,8 +745,7 @@ class BridgeService:
                     if (not isinstance(row[field], (int, float)) or isinstance(row[field], bool)
                             or not math.isfinite(row[field]) or not 0 < row[field] <= 1_000_000_000_000):
                         raise BridgeError(400, "invalid_order_parameters")
-                request_hash, capability = self._require_permit(row, "submit", permit, row["clientOrderId"], raw_body)
-                terminal_account = self._account()
+                request_hash, capability, terminal_account = self._require_permit(row, "submit", permit, row["clientOrderId"], raw_body)
                 # The bridge independently reads account_info() immediately before
                 # reserving the mutation. API-supplied claims/body values must
                 # agree with that actual terminal context and are never copied
@@ -595,6 +762,8 @@ class BridgeService:
                         or row["accountBinding"].get("broker") != actual_broker
                         or row["accountBinding"].get("server") != actual_server):
                     raise BridgeError(403, "terminal_identity_capability_mismatch")
+                with self.lock:
+                    terminal_account = self._assert_terminal_identity(terminal_account)
                 identity = {"accountRef": actual_account_ref, "broker": actual_broker, "server": actual_server,
                     "gate9IntentId": capability["gate9IntentId"], "gate9RequestHash": capability["gate9RequestHash"],
                     "clientOrderId": row["clientOrderId"], "idempotencyKey": row["idempotencyKey"],
@@ -607,9 +776,15 @@ class BridgeService:
                     actual_account_ref, actual_broker, actual_server, identity_binding)
                 if disposition == "conflict": raise BridgeError(409, (old or {}).get("error", "idempotency_conflict"))
                 if disposition == "replay":
-                    return 200, old or {"outcome": "uncertain", "outcomeUnknown": True}
+                    replay = self.journal.lookup_submit(row["clientOrderId"], self.config.permit_hmac_key)
+                    if (replay is None or replay.get("idempotencyKey") != row["idempotencyKey"]
+                            or replay.get("bridgeRequestHash") != request_hash):
+                        raise BridgeError(409, "receipt_identity_unverifiable")
+                    receipt = replay["receipt"]
+                    return (202 if receipt.get("outcomeUnknown") else 200), receipt
                 try:
                     with self.lock:
+                        self._assert_terminal_identity(terminal_account)
                         response = self.terminal.submit_market(row)
                 except Exception:
                     response = None
@@ -651,8 +826,14 @@ class BridgeService:
                 self.journal.finish(row["idempotencyKey"], "accepted" if accepted else "rejected", outcome, self._receipt_binding(identity, outcome))
                 return 200, outcome
             if method == "PATCH" and path.startswith("/v1/positions/") and path.endswith("/protection"):
-                row = self._strict_body(body, {"protocolId", "protocolVersion", "accountBinding", "idempotencyKey",
-                                                "clientOrderId", "providerTicket", "symbol", "stopLoss", "takeProfit"})
+                required = {"protocolId", "protocolVersion", "accountBinding", "idempotencyKey",
+                            "clientOrderId", "providerTicket", "symbol"}
+                allowed = required | {"stopLoss", "takeProfit"}
+                if not isinstance(body, dict) or not required.issubset(body) or set(body) - allowed:
+                    raise BridgeError(400, "request_malformed")
+                row = body
+                if not ({"stopLoss", "takeProfit"} & set(row)):
+                    raise BridgeError(400, "invalid_protection")
                 if row["protocolId"] != PROTOCOL_ID or not self._version_supported(row["protocolVersion"]) or not self._valid_key(row["idempotencyKey"]):
                     raise BridgeError(400, "request_malformed")
                 if not self._valid_order_identity(row["clientOrderId"]):
@@ -660,26 +841,46 @@ class BridgeService:
                 path_ticket = unquote(path.removeprefix("/v1/positions/").removesuffix("/protection"))
                 if (not isinstance(row["providerTicket"], str) or row["providerTicket"] != path_ticket
                         or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", row["providerTicket"])
-                        or not isinstance(row["symbol"], str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,31}", row["symbol"])
-                        or (row["stopLoss"] is None and row["takeProfit"] is None)):
+                        or not isinstance(row["symbol"], str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,31}", row["symbol"])):
                     raise BridgeError(400, "invalid_protection")
                 for field in ("stopLoss", "takeProfit"):
-                    value = row[field]
-                    if value is not None and (not isinstance(value, (int, float)) or isinstance(value, bool)
-                                               or not math.isfinite(value) or not 0 < value <= 1_000_000_000_000):
+                    if field in row and row[field] is not None and (not isinstance(row[field], (int, float))
+                            or isinstance(row[field], bool) or not math.isfinite(row[field])
+                            or not 0 < row[field] <= 1_000_000_000_000):
                         raise BridgeError(400, "invalid_protection")
-                request_hash, capability = self._require_permit(row, "modify", permit, row["clientOrderId"], raw_body)
-                self._account()
-                status, old = self.journal.reserve(row["idempotencyKey"], request_hash, "modify", row["clientOrderId"], capability["jti"], capability["gate9IntentId"], capability["gate9RequestHash"], capability["authorizationId"])
-                if status == "conflict": raise BridgeError(409, "idempotency_conflict")
-                if status == "replay": return 200, old or {"outcome": "uncertain", "outcomeUnknown": True}
-                try:
-                    with self.lock:
-                        result = self.terminal.modify_position(str(row["providerTicket"]), row["symbol"], row["stopLoss"], row["takeProfit"])
-                except Exception:
-                    result = None
-                outcome, state = self._boolean_outcome(result, row, "modify")
-                self.journal.finish(row["idempotencyKey"], state, outcome)
+                request_hash, capability, account = self._require_permit(row, "modify", permit, row["clientOrderId"], raw_body)
+                with self.lock:
+                    account = self._assert_terminal_identity(account)
+                    replay = self._lookup_mutation_replay(row, capability, account, request_hash, "modify")
+                    if replay is not None:
+                        return (202 if replay.get("outcomeUnknown") else 200), replay
+                    current = self._owned_terminal_record("position", row["providerTicket"], row["symbol"], account)
+                    current_sl = self._existing_protection(current, "stopLoss")
+                    current_tp = self._existing_protection(current, "takeProfit")
+                    new_sl = row["stopLoss"] if "stopLoss" in row else current_sl
+                    new_tp = row["takeProfit"] if "takeProfit" in row else current_tp
+                    if new_sl is None and new_tp is None and not ("stopLoss" in row and "takeProfit" in row):
+                        raise BridgeError(400, "both_protections_must_be_explicitly_removed")
+                    identity = self._mutation_identity(capability, account, row, request_hash, "modify")
+                    binding = self._receipt_binding(identity, {})
+                    status, old = self.journal.reserve(row["idempotencyKey"], request_hash, "modify", row["clientOrderId"],
+                        capability["jti"], capability["gate9IntentId"], capability["gate9RequestHash"],
+                        capability["authorizationId"], row["symbol"], None, str(account["login"]),
+                        str(account["broker"]), str(account["server"]), binding, row["providerTicket"])
+                    if status == "conflict": raise BridgeError(409, (old or {}).get("error", "idempotency_conflict"))
+                    if status == "replay":
+                        replay = self._lookup_mutation_replay(row, capability, account, request_hash, "modify")
+                        if replay is None: raise BridgeError(409, "mutation_receipt_unverifiable")
+                        return (202 if replay.get("outcomeUnknown") else 200), replay
+                    try:
+                        self._assert_terminal_identity(account)
+                        result = self.terminal.modify_position(row["providerTicket"], row["symbol"], new_sl, new_tp,
+                                                              row["clientOrderId"], {"login": account["login"],
+                                                              "broker": account["broker"], "server": account["server"]})
+                    except Exception:
+                        result = None
+                    outcome, state = self._boolean_outcome(result, row, "modify")
+                    self.journal.finish(row["idempotencyKey"], state, outcome, self._receipt_binding(identity, outcome))
                 return (202 if state == "uncertain" else 200), outcome
             if method == "DELETE" and path.startswith("/v1/positions/"):
                 row = self._strict_body(body, {"protocolId", "protocolVersion", "accountBinding", "idempotencyKey", "clientOrderId", "providerTicket"})
@@ -689,16 +890,32 @@ class BridgeService:
                         or not isinstance(row["providerTicket"], str) or row["providerTicket"] != path_ticket
                         or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", row["providerTicket"])):
                     raise BridgeError(400, "request_malformed")
-                request_hash, capability = self._require_permit(row, "close", permit, row["clientOrderId"], raw_body)
-                self._account()
-                status, old = self.journal.reserve(row["idempotencyKey"], request_hash, "close", row["clientOrderId"], capability["jti"], capability["gate9IntentId"], capability["gate9RequestHash"], capability["authorizationId"])
-                if status == "conflict": raise BridgeError(409, "idempotency_conflict")
-                if status == "replay": return 200, old or {"outcome": "uncertain", "outcomeUnknown": True}
-                try:
-                    with self.lock: result = self.terminal.close_position(str(row["providerTicket"]))
-                except Exception: result = None
-                outcome, state = self._boolean_outcome(result, row, "close")
-                self.journal.finish(row["idempotencyKey"], state, outcome)
+                request_hash, capability, account = self._require_permit(row, "close", permit, row["clientOrderId"], raw_body)
+                with self.lock:
+                    account = self._assert_terminal_identity(account)
+                    replay = self._lookup_mutation_replay(row, capability, account, request_hash, "close")
+                    if replay is not None:
+                        return (202 if replay.get("outcomeUnknown") else 200), replay
+                    self._owned_terminal_record("position", row["providerTicket"], None, account)
+                    identity = self._mutation_identity(capability, account, row, request_hash, "close")
+                    status, old = self.journal.reserve(row["idempotencyKey"], request_hash, "close", row["clientOrderId"],
+                        capability["jti"], capability["gate9IntentId"], capability["gate9RequestHash"],
+                        capability["authorizationId"], None, None, str(account["login"]),
+                        str(account["broker"]), str(account["server"]), self._receipt_binding(identity, {}), row["providerTicket"])
+                    if status == "conflict": raise BridgeError(409, (old or {}).get("error", "idempotency_conflict"))
+                    if status == "replay":
+                        replay = self._lookup_mutation_replay(row, capability, account, request_hash, "close")
+                        if replay is None: raise BridgeError(409, "mutation_receipt_unverifiable")
+                        return (202 if replay.get("outcomeUnknown") else 200), replay
+                    try:
+                        self._assert_terminal_identity(account)
+                        result = self.terminal.close_position(row["providerTicket"], row["clientOrderId"],
+                                                             {"login": account["login"], "broker": account["broker"],
+                                                              "server": account["server"]})
+                    except Exception:
+                        result = None
+                    outcome, state = self._boolean_outcome(result, row, "close")
+                    self.journal.finish(row["idempotencyKey"], state, outcome, self._receipt_binding(identity, outcome))
                 return (202 if state == "uncertain" else 200), outcome
             if method == "DELETE" and path.startswith("/v1/orders/"):
                 row = self._strict_body(body, {"protocolId", "protocolVersion", "accountBinding", "idempotencyKey", "clientOrderId", "providerTicket"})
@@ -708,16 +925,32 @@ class BridgeService:
                         or not isinstance(row["providerTicket"], str) or row["providerTicket"] != path_ticket
                         or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", row["providerTicket"])):
                     raise BridgeError(400, "request_malformed")
-                request_hash, capability = self._require_permit(row, "cancel", permit, row["clientOrderId"], raw_body)
-                self._account()
-                status, old = self.journal.reserve(row["idempotencyKey"], request_hash, "cancel", row["clientOrderId"], capability["jti"], capability["gate9IntentId"], capability["gate9RequestHash"], capability["authorizationId"])
-                if status == "conflict": raise BridgeError(409, "idempotency_conflict")
-                if status == "replay": return 200, old or {"outcome": "uncertain", "outcomeUnknown": True}
-                try:
-                    with self.lock: result = self.terminal.cancel_order(str(row["providerTicket"]))
-                except Exception: result = None
-                outcome, state = self._boolean_outcome(result, row, "cancel")
-                self.journal.finish(row["idempotencyKey"], state, outcome)
+                request_hash, capability, account = self._require_permit(row, "cancel", permit, row["clientOrderId"], raw_body)
+                with self.lock:
+                    account = self._assert_terminal_identity(account)
+                    replay = self._lookup_mutation_replay(row, capability, account, request_hash, "cancel")
+                    if replay is not None:
+                        return (202 if replay.get("outcomeUnknown") else 200), replay
+                    target = self._owned_terminal_record("order", row["providerTicket"], None, account)
+                    identity = self._mutation_identity(capability, account, {**row, "symbol": target["symbol"]}, request_hash, "cancel")
+                    status, old = self.journal.reserve(row["idempotencyKey"], request_hash, "cancel", row["clientOrderId"],
+                        capability["jti"], capability["gate9IntentId"], capability["gate9RequestHash"],
+                        capability["authorizationId"], target["symbol"], None, str(account["login"]),
+                        str(account["broker"]), str(account["server"]), self._receipt_binding(identity, {}), row["providerTicket"])
+                    if status == "conflict": raise BridgeError(409, (old or {}).get("error", "idempotency_conflict"))
+                    if status == "replay":
+                        replay = self._lookup_mutation_replay(row, capability, account, request_hash, "cancel")
+                        if replay is None: raise BridgeError(409, "mutation_receipt_unverifiable")
+                        return (202 if replay.get("outcomeUnknown") else 200), replay
+                    try:
+                        self._assert_terminal_identity(account)
+                        result = self.terminal.cancel_order(row["providerTicket"], row["clientOrderId"],
+                                                             {"login": account["login"], "broker": account["broker"],
+                                                              "server": account["server"]})
+                    except Exception:
+                        result = None
+                    outcome, state = self._boolean_outcome(result, row, "cancel")
+                    self.journal.finish(row["idempotencyKey"], state, outcome, self._receipt_binding(identity, outcome))
                 return (202 if state == "uncertain" else 200), outcome
             raise BridgeError(404, "not_found")
         except BridgeError as exc:
@@ -746,12 +979,17 @@ class BridgeService:
 def read_windows_credential(target: str) -> bytes:
     if os.name != "nt":
         raise RuntimeError("Windows Credential Manager is available only on Windows")
-    import win32cred  # type: ignore[import-not-found]
-    row = win32cred.CredRead(target, win32cred.CRED_TYPE_GENERIC)
-    value = row.get("CredentialBlob")
-    if not isinstance(value, bytes) or not value:
-        raise RuntimeError("credential unavailable")
-    return value
+    try:
+        import win32cred  # type: ignore[import-not-found]
+        row = win32cred.CredRead(target, win32cred.CRED_TYPE_GENERIC)
+        value = row.get("CredentialBlob")
+        if (row.get("Type") != win32cred.CRED_TYPE_GENERIC
+                or not isinstance(value, bytes) or not value):
+            raise RuntimeError("credential unavailable")
+        return value
+    except Exception:
+        # Do not expose target names, Windows error text, or credential metadata.
+        raise RuntimeError("credential unavailable") from None
 
 
 class MetaTrader5Terminal:
@@ -822,25 +1060,88 @@ class MetaTrader5Terminal:
                        getattr(mt5, "ORDER_STATE_FILLED", -3): "filled", getattr(mt5, "ORDER_STATE_CANCELED", -4): "cancelled",
                        getattr(mt5, "ORDER_STATE_REJECTED", -5): "rejected", getattr(mt5, "ORDER_STATE_EXPIRED", -6): "expired"}
         return [{"ticket": str(x.ticket), "clientOrderId": str(x.comment) if re.fullmatch(r"ve-(?:[0-9a-f]{24}|[0-9a-f]{20}-r[1-9][0-9]{0,8})", str(x.comment)) else None,
-                 "symbol": str(x.symbol), "status": state_names.get(int(x.state), "unknown"),
+                 "symbol": str(x.symbol), "magic": int(x.magic), "status": state_names.get(int(x.state), "unknown"),
                  "volume": float(x.volume_initial), "filledVolume": max(0.0, float(x.volume_initial) - float(x.volume_current)),
                  "averagePrice": None, "timeMs": int(x.time_setup_msc)} for x in rows]
 
+    @staticmethod
+    def _valid_mt5_ticket(ticket: str) -> int:
+        if not isinstance(ticket, str) or not re.fullmatch(r"[1-9][0-9]{0,18}", ticket):
+            raise RuntimeError("MT5 ticket is invalid")
+        numeric_ticket = int(ticket)
+        if numeric_ticket > 9_223_372_036_854_775_807:
+            raise RuntimeError("MT5 ticket is invalid")
+        return numeric_ticket
+
+    @staticmethod
+    def _ownership_matches(record: Any, ticket: str, symbol: str, client_order_id: str) -> bool:
+        magic = getattr(record, "magic", None) if record is not None else None
+        return (record is not None and str(getattr(record, "ticket", "")) == ticket
+                and str(getattr(record, "symbol", "")) == symbol
+                and isinstance(magic, int) and not isinstance(magic, bool) and magic == MT5_MAGIC_NUMBER
+                and getattr(record, "comment", None) == client_order_id
+                and re.fullmatch(r"ve-(?:[0-9a-f]{24}|[0-9a-f]{20}-r[1-9][0-9]{0,8})", client_order_id) is not None)
+
+    def _assert_account_identity(self, expected: dict[str, str]) -> None:
+        if not isinstance(expected, dict):
+            raise RuntimeError("MT5 account identity is unavailable")
+        actual = self.account()
+        login = expected.get("login", expected.get("accountRef"))
+        if (actual.get("tradeMode") != "demo" or not login
+                or (actual.get("login"), actual.get("broker"), actual.get("server"))
+                != (str(login), expected.get("broker"), expected.get("server"))):
+            raise RuntimeError("MT5 account identity changed")
+
+    def position(self, ticket: str) -> dict[str, Any] | None:
+        mt5 = self._load()
+        numeric_ticket = self._valid_mt5_ticket(ticket)
+        rows = mt5.positions_get(ticket=numeric_ticket)
+        if not rows:
+            return None
+        item = next((row for row in rows if str(row.ticket) == ticket), None)
+        if item is None:
+            return None
+        comment = str(getattr(item, "comment", ""))
+        return {"ticket": str(item.ticket), "symbol": str(item.symbol), "magic": int(item.magic),
+                "comment": comment, "clientOrderId": comment,
+                "stopLoss": None if float(item.sl) == 0 else float(item.sl),
+                "takeProfit": None if float(item.tp) == 0 else float(item.tp)}
+
+    def pending_order(self, ticket: str) -> dict[str, Any] | None:
+        mt5 = self._load()
+        numeric_ticket = self._valid_mt5_ticket(ticket)
+        rows = mt5.orders_get(ticket=numeric_ticket)
+        if not rows:
+            return None
+        item = next((row for row in rows if str(row.ticket) == ticket), None)
+        if item is None or int(item.state) not in (getattr(mt5, "ORDER_STATE_PLACED", -1),
+                                                   getattr(mt5, "ORDER_STATE_PARTIAL", -2)):
+            return None
+        comment = str(getattr(item, "comment", ""))
+        return {"ticket": str(item.ticket), "symbol": str(item.symbol), "magic": int(item.magic),
+                "comment": comment, "clientOrderId": comment, "state": int(item.state)}
+
     def positions(self) -> list[dict[str, Any]]:
-        rows = self._load().positions_get() or ()
-        return [{"ticket": str(x.ticket), "symbol": str(x.symbol), "side": "buy" if x.type == self._load().POSITION_TYPE_BUY else "sell",
+        mt5 = self._load()
+        rows = mt5.positions_get() or ()
+        return [{"ticket": str(x.ticket), "symbol": str(x.symbol), "magic": int(x.magic),
+                 "side": "buy" if x.type == mt5.POSITION_TYPE_BUY else "sell",
                  "volume": float(x.volume), "priceOpen": float(x.price_open), "stopLoss": float(x.sl), "takeProfit": float(x.tp),
                  "profit": float(x.profit), "clientOrderId": str(x.comment) if re.fullmatch(r"ve-(?:[0-9a-f]{24}|[0-9a-f]{20}-r[1-9][0-9]{0,8})", str(x.comment)) else None} for x in rows]
 
     def submit_market(self, order: dict[str, Any]) -> dict[str, Any] | None:
-        mt5 = self._load(); tick = mt5.symbol_info_tick(order["symbol"])
+        mt5 = self._load()
+        binding = order.get("accountBinding")
+        self._assert_account_identity(binding if isinstance(binding, dict) else {})
+        tick = mt5.symbol_info_tick(order["symbol"])
         if tick is None: return None
         typ = mt5.ORDER_TYPE_BUY if order["side"] == "buy" else mt5.ORDER_TYPE_SELL
         price = tick.ask if order["side"] == "buy" else tick.bid
         request = {"action": mt5.TRADE_ACTION_DEAL, "symbol": order["symbol"], "volume": float(order["volume"]),
                    "type": typ, "price": price, "sl": float(order["stopLoss"]), "tp": float(order["takeProfit"]),
-                   "deviation": 20, "magic": 730012, "comment": order["clientOrderId"],
+                   "deviation": 20, "magic": MT5_MAGIC_NUMBER, "comment": order["clientOrderId"],
                    "type_time": mt5.ORDER_TIME_GTC, "type_filling": mt5.ORDER_FILLING_IOC}
+        self._assert_account_identity(binding)
         result = mt5.order_send(request)
         if result is None: return None
         if result.retcode in (mt5.TRADE_RETCODE_DONE, mt5.TRADE_RETCODE_PLACED, mt5.TRADE_RETCODE_DONE_PARTIAL):
@@ -856,24 +1157,53 @@ class MetaTrader5Terminal:
             return {"status": "rejected"}
         return None
 
-    def modify_position(self, ticket: str, symbol: str, stop_loss: float | None, take_profit: float | None) -> bool | None:
-        mt5 = self._load(); result = mt5.order_send({"action": mt5.TRADE_ACTION_SLTP, "position": int(ticket), "symbol": symbol,
-                                                     "sl": float(stop_loss or 0), "tp": float(take_profit or 0)})
+    def modify_position(self, ticket: str, symbol: str, stop_loss: float | None, take_profit: float | None,
+                        client_order_id: str, account_identity: dict[str, str]) -> bool | None:
+        mt5 = self._load()
+        numeric_ticket = self._valid_mt5_ticket(ticket)
+        rows = mt5.positions_get(ticket=numeric_ticket)
+        pos = next((item for item in (rows or ()) if str(item.ticket) == ticket), None)
+        if not self._ownership_matches(pos, ticket, symbol, client_order_id):
+            raise RuntimeError("MT5 position ownership changed before modification")
+        # None means an explicitly requested removal after the caller has
+        # merged omitted fields with the verified current position values.
+        sl = 0.0 if stop_loss is None else float(stop_loss)
+        tp = 0.0 if take_profit is None else float(take_profit)
+        self._assert_account_identity(account_identity)
+        result = mt5.order_send({"action": mt5.TRADE_ACTION_SLTP, "position": numeric_ticket, "symbol": symbol,
+                                 "sl": sl, "tp": tp})
         return self._retcode(result)
 
-    def close_position(self, ticket: str) -> bool | None:
-        mt5 = self._load(); rows = mt5.positions_get(ticket=int(ticket))
-        if not rows: return False
-        pos = rows[0]; buy = pos.type == mt5.POSITION_TYPE_BUY; tick = mt5.symbol_info_tick(pos.symbol)
+    def close_position(self, ticket: str, client_order_id: str, account_identity: dict[str, str]) -> bool | None:
+        mt5 = self._load()
+        numeric_ticket = self._valid_mt5_ticket(ticket)
+        rows = mt5.positions_get(ticket=numeric_ticket)
+        pos = next((item for item in (rows or ()) if str(item.ticket) == ticket), None)
+        if pos is None:
+            return False
+        if not self._ownership_matches(pos, ticket, str(pos.symbol), client_order_id):
+            raise RuntimeError("MT5 position ownership changed before close")
+        buy = pos.type == mt5.POSITION_TYPE_BUY
+        tick = mt5.symbol_info_tick(pos.symbol)
         if tick is None: return None
-        result = mt5.order_send({"action": mt5.TRADE_ACTION_DEAL, "position": pos.ticket, "symbol": pos.symbol,
+        self._assert_account_identity(account_identity)
+        result = mt5.order_send({"action": mt5.TRADE_ACTION_DEAL, "position": numeric_ticket, "symbol": pos.symbol,
                                  "volume": pos.volume, "type": mt5.ORDER_TYPE_SELL if buy else mt5.ORDER_TYPE_BUY,
-                                 "price": tick.bid if buy else tick.ask, "deviation": 20, "magic": 730012,
+                                 "price": tick.bid if buy else tick.ask, "deviation": 20, "magic": MT5_MAGIC_NUMBER,
                                  "comment": "ve-close", "type_time": mt5.ORDER_TIME_GTC, "type_filling": mt5.ORDER_FILLING_IOC})
         return self._retcode(result)
 
-    def cancel_order(self, ticket: str) -> bool | None:
-        mt5 = self._load(); result = mt5.order_send({"action": mt5.TRADE_ACTION_REMOVE, "order": int(ticket)})
+    def cancel_order(self, ticket: str, client_order_id: str, account_identity: dict[str, str]) -> bool | None:
+        mt5 = self._load()
+        numeric_ticket = self._valid_mt5_ticket(ticket)
+        rows = mt5.orders_get(ticket=numeric_ticket)
+        order = next((item for item in (rows or ()) if str(item.ticket) == ticket), None)
+        if order is None or not self._ownership_matches(order, ticket, str(order.symbol), client_order_id):
+            raise RuntimeError("MT5 pending order ownership changed before cancellation")
+        if int(order.state) not in (getattr(mt5, "ORDER_STATE_PLACED", -1), getattr(mt5, "ORDER_STATE_PARTIAL", -2)):
+            return False
+        self._assert_account_identity(account_identity)
+        result = mt5.order_send({"action": mt5.TRADE_ACTION_REMOVE, "order": numeric_ticket})
         return self._retcode(result)
 
     def _retcode(self, result: Any) -> bool | None:
@@ -885,13 +1215,28 @@ class MetaTrader5Terminal:
 
 
 class BridgeHTTPServer(ThreadingHTTPServer):
+    # Drain in-flight broker requests before closing the terminal. A request
+    # that exceeds the deadline is left reserved in the journal and the service
+    # host exits nonzero so SCM recovery kills the blocked native MT5 call.
     daemon_threads = True
+    block_on_close = False
     allow_reuse_address = True
     request_queue_size = 32
 
     def __init__(self, *args, **kwargs):
         self._thread_slots = threading.BoundedSemaphore(32)
+        self._active_requests = 0
+        self._active_lock = threading.Lock()
+        self._requests_drained = threading.Event()
+        self._requests_drained.set()
         super().__init__(*args, **kwargs)
+
+    def wait_for_requests(self, timeout_seconds: float) -> bool:
+        return self._requests_drained.wait(timeout_seconds)
+
+    def has_active_requests(self) -> bool:
+        with self._active_lock:
+            return self._active_requests > 0
 
     def get_request(self):
         request, client_address = super().get_request()
@@ -902,9 +1247,16 @@ class BridgeHTTPServer(ThreadingHTTPServer):
         if not self._thread_slots.acquire(blocking=False):
             self.shutdown_request(request)
             return
+        with self._active_lock:
+            self._active_requests += 1
+            self._requests_drained.clear()
         try:
             super().process_request(request, client_address)
         except Exception:
+            with self._active_lock:
+                self._active_requests -= 1
+                if self._active_requests == 0:
+                    self._requests_drained.set()
             self._thread_slots.release()
             raise
 
@@ -912,6 +1264,10 @@ class BridgeHTTPServer(ThreadingHTTPServer):
         try:
             super().process_request_thread(request, client_address)
         finally:
+            with self._active_lock:
+                self._active_requests -= 1
+                if self._active_requests == 0:
+                    self._requests_drained.set()
             self._thread_slots.release()
 
 
@@ -966,8 +1322,28 @@ def create_handler(service: BridgeService):
     return Handler
 
 
+def validate_bind_host(host: str, allow_private_bind: bool = False) -> str:
+    """Accept loopback by default; permit only an explicit private IPv4 interface otherwise."""
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError as exc:
+        raise RuntimeError("bridge bind host must be a literal IPv4 address") from exc
+    if not isinstance(address, ipaddress.IPv4Address) or address.is_unspecified or address.is_multicast:
+        raise RuntimeError("bridge bind address is not permitted")
+    if address.is_loopback:
+        return str(address)
+    private_networks = (ipaddress.ip_network("10.0.0.0/8"), ipaddress.ip_network("172.16.0.0/12"),
+                        ipaddress.ip_network("192.168.0.0/16"))
+    if not allow_private_bind or not any(address in network for network in private_networks):
+        raise RuntimeError("non-loopback bridge bind requires explicit RFC1918 private-interface approval")
+    return str(address)
+
+
 def create_tls_server(service: BridgeService, host: str, port: int, cert_file: str,
-                      key_file: str, client_ca_file: str) -> BridgeHTTPServer:
+                      key_file: str, client_ca_file: str, allow_private_bind: bool = False) -> BridgeHTTPServer:
+    host = validate_bind_host(host, allow_private_bind)
+    if not isinstance(port, int) or isinstance(port, bool) or not 0 <= port <= 65535:
+        raise RuntimeError("bridge port is invalid")
     server = BridgeHTTPServer((host, port), create_handler(service))
     try:
         context = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
@@ -982,44 +1358,153 @@ def create_tls_server(service: BridgeService, host: str, port: int, cert_file: s
         raise
 
 
-def env_config() -> tuple[BridgeConfig, str, str, str, str, str, int]:
+SERVICE_CONFIG_KEYS = frozenset({
+    "BRIDGE_ACCOUNT_REF", "BRIDGE_BROKER", "BRIDGE_SERVER", "BRIDGE_DATABASE_PATH", "BRIDGE_TLS_CERT",
+    "BRIDGE_TLS_KEY", "BRIDGE_CLIENT_CA", "MT5_TERMINAL_PATH", "MT5_CREDENTIAL_TARGET", "MT5_LOGIN",
+    "BRIDGE_MUTATIONS_ENABLED", "BRIDGE_PERMIT_CREDENTIAL_TARGET", "BRIDGE_PORT", "BRIDGE_HOST",
+    "BRIDGE_ALLOW_PRIVATE_BIND", "BRIDGE_LOG_LEVEL", "BRIDGE_SERVICE_ACCOUNT",
+    "BRIDGE_BACKUP_CREDENTIAL_TARGET",
+})
+
+
+def _service_environment() -> dict[str, str]:
+    # Keep only bridge settings and the minimal Windows runtime/profile paths.
+    # Arbitrary inherited environment variables may contain unrelated secrets.
+    preserved = {"PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "PROGRAMDATA",
+                 "USERPROFILE", "LOCALAPPDATA", "APPDATA", "BRIDGE_CONFIG_FILE"}
+    values = {key: value for key, value in os.environ.items()
+              if key.upper() in SERVICE_CONFIG_KEYS or key.upper() in preserved}
+    config_path = None
+    if os.name == "nt":
+        try:
+            import winreg
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
+                                r"SYSTEM\CurrentControlSet\Services\VeltrixEyeMT5Bridge\Parameters") as key:
+                config_path, _kind = winreg.QueryValueEx(key, "ConfigFile")
+        except OSError:
+            config_path = None
+    if not config_path:
+        config_path = values.get("BRIDGE_CONFIG_FILE")
+    if not config_path:
+        return values
+    try:
+        with open(config_path, "r", encoding="utf-8") as config_file:
+            configured = json.load(config_file)
+    except (OSError, json.JSONDecodeError):
+        raise RuntimeError("bridge service configuration is unavailable or malformed") from None
+    if not isinstance(configured, dict) or set(configured) - SERVICE_CONFIG_KEYS or any(
+            not isinstance(key, str) or not isinstance(value, str) for key, value in configured.items()):
+        raise RuntimeError("bridge service configuration contains unsupported values")
+    values.update(configured)
+    return values
+
+
+def mutation_enablement_allowed(database_path: str, requested: bool) -> bool:
+    return requested and not os.path.exists(database_path + ".restore-reconciliation-required")
+
+
+def env_config() -> tuple[BridgeConfig, str, str, str, str, str, int, str, bool, str]:
+    env = _service_environment()
     required = ("BRIDGE_ACCOUNT_REF", "BRIDGE_BROKER", "BRIDGE_SERVER", "BRIDGE_DATABASE_PATH", "BRIDGE_TLS_CERT",
-                "BRIDGE_TLS_KEY", "BRIDGE_CLIENT_CA", "MT5_TERMINAL_PATH", "MT5_CREDENTIAL_TARGET", "MT5_LOGIN")
-    missing = [key for key in required if not os.environ.get(key)]
-    if missing: raise RuntimeError("required configuration missing: " + ",".join(missing))
-    enabled = os.environ.get("BRIDGE_MUTATIONS_ENABLED", "false").lower() == "true"
+                "BRIDGE_TLS_KEY", "BRIDGE_CLIENT_CA", "MT5_TERMINAL_PATH", "MT5_CREDENTIAL_TARGET", "MT5_LOGIN",
+                "BRIDGE_SERVICE_ACCOUNT")
+    missing = [key for key in required if not env.get(key)]
+    if missing:
+        raise RuntimeError("required configuration missing: " + ",".join(missing))
+    host = env.get("BRIDGE_HOST", "127.0.0.1")
+    allow_private = env.get("BRIDGE_ALLOW_PRIVATE_BIND", "false").lower() == "true"
+    host = validate_bind_host(host, allow_private)
+    try:
+        port = int(env.get("BRIDGE_PORT", "9443"))
+    except ValueError:
+        raise RuntimeError("bridge port is invalid") from None
+    if not 1 <= port <= 65535:
+        raise RuntimeError("bridge port is invalid")
+    service_account = env["BRIDGE_SERVICE_ACCOUNT"]
+    if service_account != r"NT SERVICE\VeltrixEyeMT5Bridge" and not re.fullmatch(
+            r"[A-Za-z0-9][A-Za-z0-9._-]*\\[A-Za-z0-9][A-Za-z0-9._-]*\$", service_account):
+        raise RuntimeError("BRIDGE_SERVICE_ACCOUNT must be the bridge virtual identity or a dedicated domain gMSA")
+    target = env["MT5_CREDENTIAL_TARGET"]
+    permit_target = env.get("BRIDGE_PERMIT_CREDENTIAL_TARGET", "")
+    backup_target = env.get("BRIDGE_BACKUP_CREDENTIAL_TARGET", "")
+    target_pattern = r"[A-Za-z0-9][A-Za-z0-9._/-]{0,255}"
+    configured_targets = [value for value in (target, permit_target, backup_target) if value]
+    if any(not re.fullmatch(target_pattern, value) for value in configured_targets):
+        raise RuntimeError("credential target configuration is invalid")
+    if len(configured_targets) != len(set(configured_targets)):
+        raise RuntimeError("configured Credential Manager targets must be distinct")
+    if not is_approved_demo_binding(env["BRIDGE_BROKER"], env["BRIDGE_SERVER"]):
+        raise RuntimeError("the exact Exness demo broker/server pair is blocked pending operator verification")
+    login = env["MT5_LOGIN"]
+    if (not re.fullmatch(r"[1-9][0-9]{0,18}", login) or int(login) > 9_223_372_036_854_775_807
+            or login != env["BRIDGE_ACCOUNT_REF"]):
+        raise RuntimeError("MT5_LOGIN must be a positive signed 64-bit login matching BRIDGE_ACCOUNT_REF")
+    requested_enabled = env.get("BRIDGE_MUTATIONS_ENABLED", "false").lower() == "true"
+    enabled = mutation_enablement_allowed(env["BRIDGE_DATABASE_PATH"], requested_enabled)
+    if requested_enabled and not enabled:
+        LOG.error("mutation_enablement_blocked_restore_reconciliation_required")
     permit_key = b""
     if enabled:
-        target = os.environ.get("BRIDGE_PERMIT_CREDENTIAL_TARGET", "")
-        if not target: raise RuntimeError("mutations require a Windows Credential Manager permit target")
-        permit_key = read_windows_credential(target)
-        if len(permit_key) < 32: raise RuntimeError("mutations require a >=32-byte permit key")
-    if "exness" not in os.environ["BRIDGE_BROKER"].lower():
-        raise RuntimeError("only an Exness broker binding is supported")
-    config = BridgeConfig(os.environ["BRIDGE_ACCOUNT_REF"], os.environ["BRIDGE_BROKER"], os.environ["BRIDGE_SERVER"],
-                          os.environ["BRIDGE_DATABASE_PATH"], enabled, permit_key)
-    return (config, os.environ["MT5_TERMINAL_PATH"], os.environ["MT5_CREDENTIAL_TARGET"], os.environ["MT5_LOGIN"],
-            os.environ["BRIDGE_TLS_CERT"], os.environ["BRIDGE_TLS_KEY"], int(os.environ.get("BRIDGE_PORT", "9443")))
+        if not permit_target:
+            raise RuntimeError("mutations require a Windows Credential Manager permit target")
+        permit_key = read_windows_credential(permit_target)
+        if len(permit_key) < 32:
+            raise RuntimeError("mutations require a >=32-byte permit key")
+    config = BridgeConfig(env["BRIDGE_ACCOUNT_REF"], env["BRIDGE_BROKER"], env["BRIDGE_SERVER"],
+                          env["BRIDGE_DATABASE_PATH"], enabled, permit_key)
+    return (config, env["MT5_TERMINAL_PATH"], env["MT5_CREDENTIAL_TARGET"], env["MT5_LOGIN"],
+            env["BRIDGE_TLS_CERT"], env["BRIDGE_TLS_KEY"], port, host, allow_private, env["BRIDGE_CLIENT_CA"],
+            service_account, permit_target, backup_target)
 
 
-def main() -> None:
+def configure_logging() -> None:
     handler = logging.StreamHandler()
     handler.setFormatter(JsonFormatter())
     root = logging.getLogger()
     root.handlers.clear()
     root.addHandler(handler)
     root.setLevel(os.environ.get("BRIDGE_LOG_LEVEL", "INFO").upper())
-    config, terminal_path, credential_target, login, cert, key, port = env_config()
-    client_ca = os.environ["BRIDGE_CLIENT_CA"]
-    terminal = MetaTrader5Terminal(terminal_path, credential_target, int(login), config.server)
-    service = BridgeService(config, terminal)
-    server = create_tls_server(service, os.environ.get("BRIDGE_HOST", "0.0.0.0"), port, cert, key, client_ca)
-    LOG.info("bridge_start", extra={"host": os.environ.get("BRIDGE_HOST", "0.0.0.0"), "port": port,
-                                   "environment": "demo", "mutationsEnabled": config.mutation_enabled})
-    service.start_heartbeat()
-    try: server.serve_forever(poll_interval=0.5)
+
+
+def run_bridge(stop_event: Any) -> None:
+    from service_runtime import BridgeInstanceLock, serve_until_stopped
+    from credential_provisioning import CredentialProvisioningServer
+
+    config, terminal_path, credential_target, login, cert, key, port, host, allow_private, client_ca, service_account, permit_target, backup_target = env_config()
+    # Hold the cross-process lock before opening SQLite or initializing MT5.
+    terminal_identity = os.path.normcase(os.path.realpath(terminal_path))
+    with BridgeInstanceLock(config.database_path, terminal_identity):
+        terminal = MetaTrader5Terminal(terminal_path, credential_target, int(login), config.server)
+        try:
+            service = BridgeService(config, terminal)
+            server = create_tls_server(service, host, port, cert, key, client_ca, allow_private)
+            targets = {credential_target: "text"}
+            if permit_target:
+                targets[permit_target] = "aes256"
+            if backup_target:
+                targets[backup_target] = "aes256"
+            provisioner = CredentialProvisioningServer(targets, service_account)
+        except Exception:
+            terminal.shutdown()
+            raise
+        LOG.info("bridge_start", extra={"host": host, "port": port,
+                                       "environment": "demo", "mutationsEnabled": config.mutation_enabled})
+        serve_until_stopped(server, service, terminal, stop_event, credential_provisioner=provisioner)
+
+
+def main() -> None:
+    configure_logging()
+    stop_event = threading.Event()
+    previous = {}
+    def request_stop(_signum: int, _frame: Any) -> None:
+        stop_event.set()
+    for signum in (signal.SIGINT, signal.SIGTERM):
+        previous[signum] = signal.signal(signum, request_stop)
+    try:
+        run_bridge(stop_event)
     finally:
-        service.stop_heartbeat(); server.shutdown(); terminal.shutdown()
+        for signum, old_handler in previous.items():
+            signal.signal(signum, old_handler)
 
 
 if __name__ == "__main__":

@@ -63,6 +63,7 @@ const durableSubmitReceiptSchema = submitResultSchema.extend({
 }).strict();
 const mutationLookupSchema = z.object({
   accountRef: token, broker: z.string().min(1).max(128), server: z.string().min(1).max(128),
+  idempotencyKey: z.string().regex(/^[0-9a-f]{64}$/),
   gate9IntentId: token, authorizationId: token,
   capabilityJti: z.string().uuid(),
   gate9RequestHash: z.string().regex(/^[0-9a-f]{64}$/),
@@ -75,6 +76,7 @@ export interface MT5BridgeSubmitReceiptLookup {
   readonly accountRef: string;
   readonly broker: string;
   readonly server: string;
+  readonly idempotencyKey: string;
   readonly gate9IntentId: string;
   readonly authorizationId: string;
   readonly capabilityJti: string;
@@ -321,6 +323,7 @@ export class MT5BridgeHttpTransport implements MT5Transport {
     const lookup = parseStrict(mutationLookupSchema, raw, 'durable mutation lookup');
     if (lookup.accountRef !== this.config.accountRef || lookup.broker !== this.config.broker
       || lookup.server !== this.config.server || lookup.receipt.clientOrderId !== clientOrderId
+      || lookup.idempotencyKey !== lookup.receipt.idempotencyKey
       || !lookup.receipt.idempotencyKey || !lookup.authorizationId || !lookup.capabilityJti) {
       throw new BridgeClientFailure('validation', 'MT5 bridge durable receipt identity did not match configuration');
     }

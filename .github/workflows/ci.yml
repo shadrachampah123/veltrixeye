@@ -33,7 +33,7 @@ jobs:
         run: |
           set -eux
           sudo apt-get update
-          sudo apt-get install -y libpq-dev build-essential python3
+          sudo apt-get install -y libpq-dev build-essential python3 python3-venv
           locale -a
           sudo locale-gen C.utf8 en_US.UTF-8 || true
           sudo update-locale || true
@@ -73,6 +73,12 @@ jobs:
           npx tsc --version
           node --version
           npm --version
+
+      - name: Install isolated Linux Python test dependencies
+        run: |
+          python3 -m venv .venv-mt5-bridge
+          .venv-mt5-bridge/bin/python -m pip install 'cryptography==51.0.1'
+          echo "$PWD/.venv-mt5-bridge/bin" >> "$GITHUB_PATH"
 
       - name: Test standalone MT5 bridge against mock terminal (no broker/network)
         run: python3 -m unittest discover -s services/mt5-bridge -p 'test_*.py' -v
@@ -173,7 +179,7 @@ jobs:
         run: |
           set -eux
           sudo apt-get update
-          sudo apt-get install -y libpq-dev build-essential python3
+          sudo apt-get install -y libpq-dev build-essential python3 python3-venv
           locale -a
           sudo locale-gen C.utf8 en_US.UTF-8 || true
           sudo update-locale || true
@@ -255,6 +261,19 @@ jobs:
 
       - name: Run bridge mock and Windows dependency checks (no broker connection)
         run: python -m unittest discover -s services/mt5-bridge -p 'test_*.py' -v
+
+      - name: Parse Windows service and firewall scripts
+        shell: pwsh
+        run: |
+          $failures = @()
+          Get-ChildItem -Path scripts/mt5-bridge -Recurse -File | Where-Object { $_.Extension -in @('.ps1', '.psm1') } | ForEach-Object {
+            $tokens = $null
+            $parseErrors = $null
+            [System.Management.Automation.Language.Parser]::ParseFile($_.FullName, [ref]$tokens, [ref]$parseErrors) | Out-Null
+            if ($parseErrors.Count -gt 0) { $failures += $parseErrors }
+          }
+          if ($failures.Count -gt 0) { $failures | Format-List; exit 1 }
+          pwsh -NoProfile -File scripts/mt5-bridge/Test-BridgeValidation.ps1
 
   report-test-failure:
     name: report test failure

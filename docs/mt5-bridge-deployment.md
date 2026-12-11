@@ -1,6 +1,6 @@
 # Windows MT5 Bridge — implementation and deployment boundary
 
-**Status:** prototype bridge + API-side mTLS client/capability integration, guarded by separate off-by-default configuration pins. The isolated Python bridge, API mTLS client, real disposable PostgreSQL Gate 9 ledger, operator authorization, atomic resolution, and bridge/API restart recovery are covered by local integration tests. The API does not connect to a broker in CI; no Exness demo terminal, Windows service, or VPS has been tested. Do not enable automation or configure a VPS based on this implementation alone.
+**Status:** code now includes a Windows SCM host, restricted-bind validation, service/firewall scripts, and encrypted journal backup/restore. These are code-level implementations with isolated mocks; no Windows VPS/SCM installation, service-account Credential Manager access, effective firewall policy, certificate rotation, or Exness terminal has been validated. CI passing is not production approval. Broker mutations and API bridge configuration remain disabled by default; do not enable automation, deploy a VPS, or connect Exness on the strength of code tests alone.
 
 ## Architecture and contracts inspected
 
@@ -108,73 +108,290 @@ Exness execution behavior must be verified in demo before production use.
 
 The API reads server-only `MT5_BRIDGE_*` settings (`URL`, trusted CA PEM, client certificate/key PEM, HMAC key, expected demo account/broker/server, explicit canonical-to-broker symbol JSON map, and timeout). `MT5_BRIDGE_ENABLED` and `MT5_BRIDGE_SUBMIT_ENABLED` both default false; submit cannot be enabled unless the bridge pin is enabled. Boot validation rejects non-HTTPS origins, incomplete TLS/account configuration, weak HMAC values, and malformed/empty symbol maps. The TLS client validates the certificate/key pair at construction, requires TLS 1.2+ and peer verification, bounds response size and total request time, and maps submit timeout/network loss to an uncertain result without retry. HMAC and client-key material are included in API log redaction. Never put these values in frontend configuration.
 
-No broker password is stored in VeltrixEye or the bridge SQLite database. On a
-Windows deployment, the bridge process identity retrieves the broker password from
-Windows Credential Manager using `MT5_CREDENTIAL_TARGET`; the terminal is
-initialized from that secret at runtime. Do not put credentials in this repo,
-`.env` files, command-line arguments, logs, or API/frontend requests. Service
-configuration values are environment variables managed by the chosen process
-supervisor; the HMAC permit key must be provisioned through a protected secret
-store and rotated. The local cross-system receipt/reconciliation path is covered
-by isolated tests, but this is not production approval: Windows service lifecycle,
-independent security review, certificate/secret operations, and any external demo
-validation remain outstanding. Do not connect a broker or enable automation based
-on these tests.
+No broker password is stored in VeltrixEye or the bridge SQLite database. The
+service retrieves the terminal password and, only if a future separately
+approved mutation configuration is enabled, the HMAC permit key from Windows
+Credential Manager. The bridge deployment itself defaults to read-only; the
+installer refuses a config that turns mutations on.
 
-Required service configuration:
+### Windows VPS prerequisites and service identity
 
-- `BRIDGE_ACCOUNT_REF`, `BRIDGE_BROKER`, `BRIDGE_SERVER`
-- `BRIDGE_DATABASE_PATH` (local durable NTFS path, restricted ACL, backed up
-  only with encryption; not a shared network drive)
-- `BRIDGE_TLS_CERT`, `BRIDGE_TLS_KEY`, `BRIDGE_CLIENT_CA`
-- `MT5_TERMINAL_PATH`, `MT5_CREDENTIAL_TARGET`, `MT5_LOGIN`
-- Optional `BRIDGE_PORT` (default 9443), `BRIDGE_HOST` (default 0.0.0.0),
-  `BRIDGE_MUTATIONS_ENABLED` (default false), and
-  `BRIDGE_PERMIT_CREDENTIAL_TARGET` (Windows Credential Manager target, required
-  only if mutations are enabled; value must be a shared >=32-byte HMAC key)
+The scripts target a dedicated Windows host with Windows PowerShell 5.1+, SCM,
+Windows Defender Firewall, Python 3.11 x64, the pinned requirements, and the
+MT5 terminal installed locally. Windows Server/desktop builds, terminal upgrade
+behavior, and the MT5 Python adapter under a non-interactive service session
+remain unvalidated. Use a dedicated restricted identity, preferably a managed
+service account approved by the Windows administrator. Do not use a shared
+administrator or the API identity. The install script defaults to the
+service-specific virtual account `NT SERVICE\VeltrixEyeMT5Bridge`, assigns
+that service SID least-privilege filesystem ACLs, sets delayed automatic start,
+and configures bounded SCM restart backoff (5s, 15s, 60s). It does not start
+the service or enable broker mutations.
 
-Firewall rules must allow only the API's outbound client identity/network to
-reach the listener. Do not publish the port to the public internet. Use a
-restricted Windows service account, ACL the terminal, DB, certificate and
-credential target, enable Windows updates and disk encryption, and document
-recovery/backup of the local journal before a real demo test. The repository
-contains no certificates or real broker credentials.
+The service holds exclusive OS-level locks for both the canonical SQLite
+journal path and the canonical terminal executable (under a shared
+`ProgramData\VeltrixEye\locks` directory) before opening the journal or
+initializing MT5. A second process using either the same journal or terminal
+installation fails closed. SCM stop stops accepting new requests, then allows
+up to 30 seconds for active requests, followed by a separate 30-second
+heartbeat deadline, before closing the terminal. If native terminal work does not drain, the process fails without
+racing `shutdown()` against it; the SCM host exits nonzero so recovery can
+terminate the process. Any broker call whose result was not durably recorded
+remains reserved and is reported as uncertain after restart. No startup/recovery
+code replays an order.
 
-## Local mock tests
+Deploy the Python package and dependencies in a protected directory, then
+prepare a JSON configuration file readable by the service account and writable
+only by administrators. All values must be JSON strings; do not place secret
+values in this file. The example broker/server entries are intentionally invalid
+placeholders: the runtime and installer use an empty exact-pair allowlist and
+reject every identity until an operator verifies the precise demo company/server
+pair and updates the protected code allowlist through separate review. Do not
+copy guessed Exness names into configuration. Example (replace all other values;
+the identity placeholders remain blocked):
 
-From this directory on Python 3.11+:
-
-```powershell
-python -m unittest -v test_bridge.py
+```json
+{
+  "BRIDGE_ACCOUNT_REF": "12345678",
+  "BRIDGE_BROKER": "REPLACE_ONLY_AFTER_OPERATOR_VERIFICATION",
+  "BRIDGE_SERVER": "REPLACE_ONLY_AFTER_OPERATOR_VERIFICATION",
+  "BRIDGE_DATABASE_PATH": "D:\\VeltrixEye\\journal\\bridge.sqlite3",
+  "BRIDGE_TLS_CERT": "D:\\VeltrixEye\\certs\\bridge-server.pem",
+  "BRIDGE_TLS_KEY": "D:\\VeltrixEye\\certs\\bridge-server-key.pem",
+  "BRIDGE_CLIENT_CA": "D:\\VeltrixEye\\certs\\api-client-ca.pem",
+  "MT5_TERMINAL_PATH": "C:\\Program Files\\MetaTrader 5\\terminal64.exe",
+  "MT5_CREDENTIAL_TARGET": "VeltrixEye/MT5/DemoPassword",
+  "BRIDGE_BACKUP_CREDENTIAL_TARGET": "VeltrixEye/Backup/AES256",
+  "MT5_LOGIN": "12345678",
+  "BRIDGE_HOST": "127.0.0.1",
+  "BRIDGE_PORT": "9443",
+  "BRIDGE_ALLOW_PRIVATE_BIND": "false",
+  "BRIDGE_MUTATIONS_ENABLED": "false",
+  "BRIDGE_SERVICE_ACCOUNT": "NT SERVICE\\VeltrixEyeMT5Bridge"
+}
 ```
 
-`requirements.txt` pins the Windows x64 dependencies for CPython 3.11. Linux CI
-runs the bridge mock suite without installing MetaTrader5 or pywin32. A separate
-Windows CI job installs the pinned wheels and runs import/Credential Manager
-adapter checks plus the mock suite; it never calls `MetaTrader5.initialize`,
-reads a real Windows credential, or connects to a terminal/broker. TLS listener
-setup is separately checked to fail when mutual-TLS files are absent.
+From an elevated PowerShell prompt, after installing packages and placing the
+files in the protected deployment directory:
 
-The checked-in bridge is currently a foreground process with a `finally` cleanup
-path, not a registered Windows Service Control Manager service. A reviewed
-service wrapper, stop/restart recovery procedure, certificate renewal/rotation,
-and durable DB backup/restore runbook remain prerequisites. The process identity
-must be granted access to the exact Credential Manager target; this cannot be
-proven by CI's mocked `CredRead` call.
+```powershell
+.\scripts\mt5-bridge\Install-BridgeService.ps1 `
+  -BridgeDirectory 'D:\VeltrixEye\bridge' `
+  -ConfigFile 'D:\VeltrixEye\config\bridge.json' `
+  -JournalDirectory 'D:\VeltrixEye\journal' `
+  -CertificateDirectory 'D:\VeltrixEye\certs' `
+  -TerminalDirectory 'C:\Program Files\MetaTrader 5' `
+  -PythonExecutable 'D:\VeltrixEye\venv\Scripts\python.exe'
+```
 
-## Blockers before actual Exness demo connection
+The installer fails if the service already exists. Review the generated ACLs
+and run `Get-Service VeltrixEyeMT5Bridge`; start only after the checks below.
+For removal, stop and drain the service first, then use
+`scripts/mt5-bridge/Remove-BridgeService.ps1` with the deployed Python and
+bridge directory. Removal preserves the journal and encrypted backups.
 
-1. Independently review the API-side HTTP client/capability integration and test that no route or alternate composition can issue a permit outside the consumed B1 + Gate 9 B2 path. The signer has process-local duplicate-authorization tracking; durable uniqueness remains the Gate 9 ledger and bridge SQLite journal, and restart/concurrency behavior needs end-to-end verification.
-2. Add full protocol conformance for durable Gate 9 audit, ticket mapping, synchronization, partial-fill reconciliation, timeout/mismatch handling, and operator resolution. Existing provider mutation persistence is connected to definitive bridge submit results, but full cross-system reconciliation and resolution have not been verified.
-3. Validate Windows service lifecycle, TLS certificate issuance/rotation,
-   Credential Manager permissions, terminal version and supported Python/package
-   matrix. Add integration tests using signed test certificates and a Windows
-   mock adapter.
-4. Independently test only with an Exness MT5 **demo** terminal. Verify server
-   identity, market data, order rejection/acceptance, SL/TP, positions, close,
-   uncertain-call recovery, terminal restart and duplicate identity behavior.
-   Keep automation OFF and paper execution separate. Never test with a live
-   account.
-5. Complete a security review and explicitly approve any later API wiring.
-   Nothing here authorizes automatic trading, changes safety gates, or gives
-   permission to provision a VPS.
+### Bind address, firewall and network
+
+The listener default is now `127.0.0.1:9443`. Wildcards, public IPs, hostnames,
+and IPv6 bind addresses are rejected. A non-loopback bind must be a literal
+RFC1918 IPv4 interface address and requires `BRIDGE_ALLOW_PRIVATE_BIND=true`.
+For remote API connectivity, choose an interface address, set that explicit
+flag, and restrict routing/security groups as well as the host firewall. Never
+expose TCP 9443 to the public internet. For a local API, keep loopback and do
+not add an inbound firewall exception.
+
+When a private remote listener is required, run the firewall script elevated
+with explicit private API source ranges. The script requires the installed
+service to be stopped and reads the exact configuration path registered in its
+protected SCM parameters; it derives the local address and port from that file,
+not from operator-supplied listener values:
+
+```powershell
+.\scripts\mt5-bridge\Set-BridgeFirewallRule.ps1 `
+  -ConfigFile 'D:\VeltrixEye\config\bridge.json' -RemoteAddress @('10.30.4.0/24')
+```
+
+The script rejects `Any`, public source ranges, and firewall profiles that do
+not default inbound traffic to Block; it creates a Domain/Private-profile
+allowlist only. Verify the effective policy after Group Policy/cloud firewall
+rules are applied. This script cannot prove the cloud network ACL or that the
+API source address is stable. Keep mTLS mandatory even behind a private network.
+
+### Certificates, credential provisioning and rotation
+
+Use a dedicated private CA/trust bundle for the API client certificate and a
+server certificate whose SAN matches the API's configured hostname. TLS 1.2 is
+the minimum; the bridge requires a client certificate signed by
+`BRIDGE_CLIENT_CA`. The service code and dedicated Python environment are
+read/execute-only for the service identity; the config and certificates are
+read-only; only the journal and its dedicated lock path are writable. The
+installer does not rewrite ACLs on the vendor-managed MT5 installation, which
+must remain administrator-controlled and readable/executable by the service.
+Do not put private keys, passwords, HMAC keys or the AES backup key in JSON,
+environment values, command lines, source control or logs.
+
+Credential Manager entries are per-user. The `provision_credential.py` client
+sends hidden console input over the local, remote-client-rejecting named pipe;
+the running bridge service validates the elevated administrator token, checks
+the configured target allowlist and performs `CredWrite` and read-back
+verification in its own service identity. The pipe starts before terminal
+initialization, so a missing password does not prevent provisioning from being
+available. This is an implemented code path, not verified Windows behavior:
+service-account profiles, pipe DACLs, SCM identity matching, and Credential
+Manager persistence still require native Windows validation. Never fall back
+to writing credentials from the administrator's own context, files, command
+arguments, environment variables, or LocalSystem.
+
+The `--kind aes256` option requires a 64-character hexadecimal value and is
+allowed only for a configured permit-key or backup-key target. Keep the 32-byte
+backup key in an approved offline vault too, since encrypted backups need it on
+a replacement host. Only target names (not secrets) are configured in JSON.
+Provision each configured secret separately under an elevated administrator
+session; verify native service-context `CredRead` before operational use.
+For replacement hosts, recover credential values from the approved vault and
+provision them again for the replacement service identity.
+
+Issue client certificates from a dedicated trust CA, not a broad shared root.
+For rotation, provision the replacement API certificate/CA trust bundle, update
+the config paths/files with restrictive ACLs, perform a controlled service
+restart, verify mTLS health with the new certificate, then remove the old CA
+from the trust bundle and restart again. The process loads certificates only at
+startup; file replacement does not silently hot-reload or weaken active TLS.
+For emergency revocation, stop the service or remove the issuing CA from the
+trusted bundle and restart; if that CA was shared, rotate the trust domain. No
+CRL/OCSP service is implemented, so CA operations and short-lived leaf
+certificates are operational controls and must be tested by the certificate
+owner.
+
+### Encrypted journal backups and recovery
+
+`journal_backup.py` uses SQLite's online backup API for a consistent snapshot,
+then AES-256-GCM encrypts it. The 32-byte key is read only from Credential
+Manager. Keep an encrypted escrow copy of that key in an approved separate
+vault so it can be re-provisioned on a replacement host; the backup file alone
+is not sufficient for disaster recovery. Never store the key beside the backup.
+
+Run backups as the service identity (or another explicitly authorized identity
+that can read the same Credential Manager target) at least every 15 minutes and
+before/after maintenance. Replicate encrypted artifacts off-host; retain at least
+30 daily copies or the organization's stricter policy. Monitor backup success,
+free disk space and periodic restore rehearsals. Example:
+
+```powershell
+python D:\VeltrixEye\bridge\journal_backup.py backup `
+  D:\VeltrixEye\journal\bridge.sqlite3 `
+  E:\EncryptedBackups\bridge-2026-01-01.aesgcm `
+  --credential-target VeltrixEye/Backup/AES256
+```
+
+Restore only with the service stopped and as the intended identity, using the
+same key target (reprovisioned from the separate vault on a replacement host):
+
+```powershell
+Stop-Service VeltrixEyeMT5Bridge
+python D:\VeltrixEye\bridge\journal_backup.py restore `
+  D:\VeltrixEye\journal\bridge.sqlite3 `
+  E:\EncryptedBackups\bridge-2026-01-01.aesgcm `
+  --credential-target VeltrixEye/Backup/AES256
+```
+
+Restore verifies AES-GCM authentication, a checksum, SQLite integrity and the
+expected schema; it refuses a running bridge lock or unresolved SQLite WAL/SHM
+sidecars rather than discarding them. It writes a durable
+`.restore-reconciliation-required` marker **before** replacing the DB. The
+bridge then forces mutation mode off even if configuration asks for it. Keep
+that marker until all restored and post-backup Gate 9 intents have been
+reconciled against trusted API records and broker evidence; a stale snapshot is
+never proof that an order was absent. Do not clear it merely to restart the
+service. Only after documented operator review and approval may an administrator
+stop the service, remove the marker, and separately review any later mutation
+configuration. Accepted, rejected, reserved and uncertain rows are preserved by
+the backup; reserved rows become durable uncertain receipts on lookup and are
+never resubmitted.
+
+### Monitoring and troubleshooting
+
+Monitor SCM state and the Windows Application/System event logs. The service
+records start/stop and protected runtime-failure events without exception text;
+bridge JSON logs use fixed event codes and allowlisted route templates. Alert on
+SCM restart loops, `bridge_service_failed`,
+`mutation_enablement_blocked_restore_reconciliation_required`, unhealthy
+heartbeat, failed encrypted backups, disk/DB errors, and unresolved outcomes.
+Useful checks include `Get-Service VeltrixEyeMT5Bridge`,
+`Get-WinEvent -LogName System -MaxEvents 200`, and
+`Get-WinEvent -LogName Application -MaxEvents 200`. Never enable debug logging
+that could capture request bodies or secrets. `terminal_unavailable` requires
+checking terminal process/account/server and service identity permissions;
+`execution_permit_required` usually indicates mutations remain disabled or a
+missing/expired capability; TLS handshake failures require checking cert chain,
+SAN, validity and trust bundle. Do not resolve an uncertain order by retrying.
+
+### Controlled Exness demo test and readiness checklist
+
+No demo connection is authorized by this implementation task. Before a later,
+separately approved controlled demo test:
+
+1. Verify Gate 9/B1 checks, database provisioning and the application's bridge
+   configuration are independently reviewed; keep the global/user kill switch
+   and automation OFF and mutation pins false until the exact test is approved.
+2. Verify the demo account login, `tradeMode == demo`, broker and server against
+   configuration; test TLS using the intended API client certificate.
+3. Verify service identity, Credential Manager reads, ACLs, backup/restore,
+   firewall allowlisting, SCM crash recovery, and uncertain-reservation handling
+   on the actual Windows host. Record that tests were performed on Windows—not
+   inferred from Linux mocks.
+4. Obtain explicit operational approval for a narrowly scoped, manual demo
+   validation plan. Start with read-only health/account/quote checks. Any later
+   single test order requires a separate code/config review and short-lived
+   authorization; inspect broker and Gate 9 records, then turn mutation access
+   back off. Never use a live account or enable automated trading.
+
+Production-readiness is **not** established by CI or this checklist. Separate
+sign-offs are required for code-level verification, Windows/SCM environment
+verification, actual Exness demo behavior, production infrastructure/schema
+approval, and any future production authorization. None is granted here.
+
+## Test commands and verification limits
+
+From repository root, using Python 3.11+ with the requirements available:
+
+```powershell
+python -m pip install -r services/mt5-bridge/requirements.txt
+python -m unittest discover -s services/mt5-bridge -p 'test_*.py' -v
+```
+
+The Windows CI job installs the pinned Windows x64 packages and runs these
+mock/component tests plus PowerShell parser checks. Tests include journal
+recovery, encryption/tamper handling, listener bind policy, TLS context
+requirements, service lifecycle primitives, Windows service host metadata and
+Credential Manager adapter behavior. Windows SCM installation/removal, actual
+service-account credential access, effective firewall rules, certificate
+rotation on a deployed host, MetaTrader initialization and VPS behavior are
+**not** exercised by CI. No test calls a real terminal or broker.
+
+The service install/remove PowerShell scripts require an elevated Windows host;
+the configuration helper deliberately does not start the service. The SCM
+restart policy is configured for service failures, but actual recovery behavior
+must be verified on an isolated Windows system. A restore marker is a hard
+mutation-off condition; at-most-once recovery still depends on reconciling
+restored bridge evidence with the authoritative API/Gate 9 ledger before anyone
+removes that marker.
+
+## Remaining blockers
+
+1. Run the service installation/removal, stop/start, process-crash recovery,
+   duplicate-instance and credential-access procedures on the intended Windows
+   image under the exact service identity. Confirm the MetaTrader terminal
+   actually operates safely under that identity/session.
+2. Verify the effective private network/firewall policy and signed certificate
+   lifecycle (issue, rotate, revoke) with real test certificates; CI checks only
+   code behavior and PowerShell syntax.
+3. Rehearse encrypted backup/restore and Gate 9 reconciliation using a
+   production-equivalent database and isolated bridge data. Do not apply any
+   migrations or modify production Neon as part of this work.
+4. Validate a controlled Exness **demo** plan separately and only after explicit
+   approval. No connection, order, automation, or live account is authorized by
+   this implementation.
+5. Obtain independent production security, database/DBA, and operations
+   approvals. Passing CI is not production readiness and does not authorize a
+   VPS, real broker access, automated trading, or mutation enablement.

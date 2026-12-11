@@ -96,10 +96,10 @@ test('API mTLS client and capability signer interoperate end-to-end with the iso
     ca: readFileSync(certificates.caCert),
     cert: readFileSync(certificates.clientCert),
     key: readFileSync(certificates.clientKey),
-    accountRef: 'demo-123', broker: 'Exness', server: 'Exness-MT5Trial',
+    accountRef: 'demo-123', broker: 'Fixture Broker', server: 'Fixture Demo Server',
     timeoutMs: 2_000, mutationsEnabled: true,
     capabilitySigner: new MT5BridgeCapabilitySigner({ secret: testHmacSecret, accountRef: 'demo-123',
-      broker: 'Exness', server: 'Exness-MT5Trial' }),
+      broker: 'Fixture Broker', server: 'Fixture Demo Server' }),
     onCapabilityIssued: async (binding) => { issuedBindings.push(binding); },
     verifySubmitReceipt: async () => {},
     symbols: new Map([['EURUSD', { brokerSymbol: 'EURUSDm', assetClass: 'forex' }]]),
@@ -118,14 +118,14 @@ test('API mTLS client and capability signer interoperate end-to-end with the iso
     assert.ok(issuedBinding);
     assert.equal(issuedBinding.gate9IntentId, 'gate9-intent-123');
     assert.equal(issuedBinding.authorizationId, 'b1-authorization-123');
-    assert.equal(issuedBinding.broker, 'Exness');
-    assert.equal(issuedBinding.server, 'Exness-MT5Trial');
+    assert.equal(issuedBinding.broker, 'Fixture Broker');
+    assert.equal(issuedBinding.server, 'Fixture Demo Server');
     assert.equal(issuedBinding.bridgeRequestHash, (await client.lookupSubmitReceipt('ve-0123456789abcdef01234567'))?.bridgeRequestHash);
     const receiptLookup = await client.lookupSubmitReceipt('ve-0123456789abcdef01234567');
     assert.ok(receiptLookup);
     assert.equal(receiptLookup.gate9IntentId, 'gate9-intent-123');
-    assert.equal(receiptLookup.broker, 'Exness');
-    assert.equal(receiptLookup.server, 'Exness-MT5Trial');
+    assert.equal(receiptLookup.broker, 'Fixture Broker');
+    assert.equal(receiptLookup.server, 'Fixture Demo Server');
     assert.equal(receiptLookup.gate9RequestHash, 'e'.repeat(64));
     assert.notEqual(receiptLookup.bridgeRequestHash, receiptLookup.gate9RequestHash);
     await assert.rejects(client.findOrderByClientId('ve-0123456789abcdef01234567', {
@@ -165,7 +165,7 @@ test('trusted bridge receipt resolves a real PostgreSQL Gate 9 intent after brid
     const profileId = randomUUID();
     await pool.query(
       `INSERT INTO execution_profiles(id,user_id,mode,environment,provider_slug,account_ref,broker_server,enabled,connection_status)
-       VALUES($1,$2,'demo','demo','mt5','demo-123','Exness-MT5Trial',true,'unavailable')`, [profileId, owner.id],
+       VALUES($1,$2,'demo','demo','mt5','demo-123','Fixture Demo Server',true,'unavailable')`, [profileId, owner.id],
     );
     const clientOrderId = `ve-${randomBytes(12).toString('hex')}`;
     const idempotencyKey = randomBytes(32).toString('hex');
@@ -175,18 +175,18 @@ test('trusted bridge receipt resolves a real PostgreSQL Gate 9 intent after brid
       clientOrderId, idempotencyKey,
       canonicalRequest: { clientOrderId, idempotencyKey, symbol: 'EURUSD', side: 'buy', quantity: 0.01,
         orderType: 'market', stopLossPrice: 1.05, takeProfitPrice: 1.08, authorizationId },
-      providerSlug: 'mt5', environment: 'demo', accountRef: 'demo-123', brokerServerRef: 'Exness-MT5Trial',
-      brokerIdentity: 'Exness', authorizationId, symbol: 'EURUSD', direction: 'long', monetaryRisk: '10' });
+      providerSlug: 'mt5', environment: 'demo', accountRef: 'demo-123', brokerServerRef: 'Fixture Demo Server',
+      brokerIdentity: 'Fixture Broker', authorizationId, symbol: 'EURUSD', direction: 'long', monetaryRisk: '10' });
     assert.equal(prepared.kind, 'authorized');
 
     const certificates = createCertificates(directory);
     bridge = await startMockBridge(directory, certificates);
     const capabilitySigner = new MT5BridgeCapabilitySigner({ secret: testHmacSecret,
-      accountRef: 'demo-123', broker: 'Exness', server: 'Exness-MT5Trial' });
+      accountRef: 'demo-123', broker: 'Fixture Broker', server: 'Fixture Demo Server' });
     const makeTransport = (port: number, currentLedger: ProviderMutationLedger) => new MT5BridgeHttpTransport({
       baseUrl: `https://127.0.0.1:${port}`, ca: readFileSync(certificates.caCert),
       cert: readFileSync(certificates.clientCert), key: readFileSync(certificates.clientKey),
-      accountRef: 'demo-123', broker: 'Exness', server: 'Exness-MT5Trial', timeoutMs: 2_000,
+      accountRef: 'demo-123', broker: 'Fixture Broker', server: 'Fixture Demo Server', timeoutMs: 2_000,
       mutationsEnabled: true, capabilitySigner,
       onCapabilityIssued: (binding) => currentLedger.recordMT5BridgeCapabilityIssued(binding),
       verifySubmitReceipt: (lookup) => currentLedger.verifyMT5BridgeSubmitReceipt(lookup),
@@ -211,8 +211,8 @@ test('trusted bridge receipt resolves a real PostgreSQL Gate 9 intent after brid
     transport = makeTransport(bridge.port, restartedLedger);
     const lookup = await transport.lookupSubmitReceipt(clientOrderId);
     assert.ok(lookup);
-    assert.equal(lookup.broker, 'Exness');
-    assert.equal(lookup.server, 'Exness-MT5Trial');
+    assert.equal(lookup.broker, 'Fixture Broker');
+    assert.equal(lookup.server, 'Fixture Demo Server');
     assert.equal(lookup.gate9IntentId, prepared.barrier.intentId);
     assert.equal(lookup.receipt.providerStatus, 'partial');
     assert.equal(lookup.receipt.filledVolume, 0.004);
@@ -230,7 +230,7 @@ test('trusted bridge receipt resolves a real PostgreSQL Gate 9 intent after brid
       `SELECT broker_identity, server_identity, filled_volume::text, average_price::text
          FROM execution_provider_operator_reconciliation_evidence WHERE intent_id=$1`, [prepared.barrier.intentId],
     );
-    assert.deepEqual(evidence.rows[0], { broker_identity: 'Exness', server_identity: 'Exness-MT5Trial',
+    assert.deepEqual(evidence.rows[0], { broker_identity: 'Fixture Broker', server_identity: 'Fixture Demo Server',
       filled_volume: '0.0040000000', average_price: '1.1012000000' });
   } finally {
     transport?.close();

@@ -178,7 +178,7 @@ async function seedUncertainMT5Intent() {
     gate9IntentId: prepared.barrier.intentId, gate9RequestHash: prepared.barrier.requestHash,
     clientOrderId, idempotencyKey, authorizationId, capabilityJti, bridgeRequestHash, receiptHash }, identityBinding), true);
   return { intentId: prepared.barrier.intentId, clientOrderId,
-    lookup: { accountRef: 'demo-123', broker: 'Exness', server: 'Exness-MT5Trial',
+    lookup: { accountRef: 'demo-123', broker: 'Exness', server: 'Exness-MT5Trial', idempotencyKey,
       gate9IntentId: prepared.barrier.intentId, authorizationId, capabilityJti,
       gate9RequestHash: prepared.barrier.requestHash, bridgeRequestHash, identityBinding, receipt } };
 }

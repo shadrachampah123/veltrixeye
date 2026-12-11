@@ -15,7 +15,7 @@ class MockTerminal:
         return None
 
     def account(self):
-        return {"login": "demo-123", "broker": "Exness", "server": "Exness-MT5Trial",
+        return {"login": "demo-123", "broker": "Fixture Broker", "server": "Fixture Demo Server",
                 "currency": "USD", "balance": 10000.0, "equity": 10000.0,
                 "marginFree": 9000.0, "tradeMode": "demo"}
 
@@ -33,13 +33,13 @@ class MockTerminal:
         return {"status": "partial", "ticket": "mock-ticket-9", "providerStatus": "partial",
                 "filledVolume": min(float(order["volume"]), 0.004), "averagePrice": 1.1012}
 
-    def modify_position(self, ticket, symbol, stop_loss, take_profit):
+    def modify_position(self, ticket, symbol, stop_loss, take_profit, client_order_id, account_identity):
         return False
 
-    def close_position(self, ticket):
+    def close_position(self, ticket, client_order_id, account_identity):
         return False
 
-    def cancel_order(self, ticket):
+    def cancel_order(self, ticket, client_order_id, account_identity):
         return False
 
 
@@ -53,7 +53,7 @@ def main():
     parser.add_argument("--client-ca", required=True)
     parser.add_argument("--hmac-secret", required=True)
     args = parser.parse_args()
-    config = BridgeConfig("demo-123", "Exness", "Exness-MT5Trial", args.database,
+    config = BridgeConfig("demo-123", "Fixture Broker", "Fixture Demo Server", args.database,
                           mutation_enabled=True, permit_hmac_key=args.hmac_secret.encode("ascii"))
     service = BridgeService(config, MockTerminal())
     server = create_tls_server(service, args.host, args.port, args.cert, args.key, args.client_ca)
