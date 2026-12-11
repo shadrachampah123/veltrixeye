@@ -260,7 +260,17 @@ jobs:
         run: python -m pip install -r services/mt5-bridge/requirements.txt
 
       - name: Run bridge mock and Windows dependency checks (no broker connection)
-        run: python -m unittest discover -s services/mt5-bridge -p 'test_*.py' -v
+        shell: pwsh
+        run: |
+          $output = @(& python -m unittest discover -s services/mt5-bridge -p 'test_*.py' -v 2>&1)
+          $exitCode = $LASTEXITCODE
+          $output | ForEach-Object { Write-Output $_ }
+          if ($exitCode -ne 0) {
+            $details = ($output | Select-Object -Last 35) -join "`n"
+            $details = $details.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+            Write-Output "::error title=Windows bridge unit-test output::$details"
+            exit $exitCode
+          }
 
       - name: Parse Windows service and firewall scripts
         shell: pwsh
