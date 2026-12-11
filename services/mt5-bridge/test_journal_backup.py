@@ -1,4 +1,5 @@
 """Encrypted snapshot/restore tests; use an isolated AES key and mock terminal only."""
+from contextlib import closing
 import os
 import sqlite3
 import tempfile
@@ -61,7 +62,7 @@ class MutationJournalBackupTests(unittest.TestCase):
         marker = restore_encrypted_backup(str(self.restored), str(self.backup), key=KEY)
         self.assertTrue(Path(marker).exists())
         self.assertFalse(mutation_enablement_allowed(str(self.restored), True))
-        with sqlite3.connect(self.restored) as db:
+        with closing(sqlite3.connect(self.restored)) as db:
             states = dict(db.execute("SELECT idempotency_key,state FROM mutations"))
         self.assertEqual(states, {"k-reserved": "reserved", "k-accepted": "accepted",
                                   "k-rejected": "rejected", "k-uncertain": "uncertain"})
@@ -72,7 +73,7 @@ class MutationJournalBackupTests(unittest.TestCase):
         self.assertIsNotNone(receipt)
         self.assertEqual(receipt["receipt"]["outcome"], "uncertain")
         self.assertEqual(receipt["receipt"]["outcomeUnknown"], True)
-        with sqlite3.connect(self.restored) as db:
+        with closing(sqlite3.connect(self.restored)) as db:
             state = db.execute("SELECT state FROM mutations WHERE idempotency_key='k-reserved'").fetchone()[0]
         self.assertEqual(state, "uncertain")
         disposition, prior = journal.reserve("k-reserved", "hash-0", "submit", "ve-0", "jti-0",
@@ -80,7 +81,7 @@ class MutationJournalBackupTests(unittest.TestCase):
                                              "demo-1", "Fixture Broker", "Fixture Server", "ignored")
         self.assertEqual(disposition, "replay")
         self.assertEqual(prior["outcome"], "uncertain")
-        with sqlite3.connect(self.restored) as db:
+        with closing(sqlite3.connect(self.restored)) as db:
             self.assertEqual(db.execute("SELECT count(*) FROM mutations").fetchone()[0], 4)
 
     def test_tampered_backup_does_not_replace_existing_journal(self):

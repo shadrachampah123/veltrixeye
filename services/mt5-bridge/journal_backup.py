@@ -8,6 +8,7 @@ mutations stay disabled until an operator completes the documented checks.
 from __future__ import annotations
 
 import argparse
+from contextlib import closing
 import hashlib
 import os
 import sqlite3
@@ -82,8 +83,8 @@ def create_encrypted_backup(database_path: str, destination: str, key: bytes | N
     fd, snapshot_name = tempfile.mkstemp(prefix="mt5-journal-snapshot-", suffix=".sqlite", dir=str(source.parent))
     os.close(fd)
     try:
-        with sqlite3.connect(source.resolve().as_uri() + "?mode=ro", uri=True, timeout=15) as origin:
-            with sqlite3.connect(snapshot_name) as snapshot:
+        with closing(sqlite3.connect(source.resolve().as_uri() + "?mode=ro", uri=True, timeout=15)) as origin:
+            with closing(sqlite3.connect(snapshot_name)) as snapshot:
                 origin.backup(snapshot)
                 check = snapshot.execute("PRAGMA integrity_check").fetchone()
                 if not check or check[0] != "ok":
@@ -103,7 +104,7 @@ def create_encrypted_backup(database_path: str, destination: str, key: bytes | N
 
 
 def _validate_database(path: str) -> None:
-    with sqlite3.connect(path) as db:
+    with closing(sqlite3.connect(path)) as db:
         result = db.execute("PRAGMA integrity_check").fetchone()
         if not result or result[0] != "ok":
             raise RuntimeError("restored journal failed SQLite integrity validation")
