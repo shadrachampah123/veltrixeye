@@ -234,7 +234,8 @@ class CredentialProvisioningServer:
         self._thread: threading.Thread | None = None
         self._pipe_lock = threading.Lock()
         self._pipe = None
-        self._serve_failure: tuple[str, int | None] | None = None
+        self._serve_failure: tuple[str, int | None, str] | None = None
+        self._serve_stage = "not-started"
 
     def start(self) -> None:
         if self._thread is not None:
@@ -271,19 +272,25 @@ class CredentialProvisioningServer:
             self._thread = None
 
     def _serve(self) -> None:
+        self._serve_stage = "load-win32-modules"
         pywintypes, _win32api, win32con, win32file, win32pipe, win32security, win32cred = _win32_modules()
         try:
+            self._serve_stage = "resolve-service-sid"
             service_sid = _sid_for_account(win32security, "NT SERVICE\\" + self.service_name)
             service_sid_text = win32security.ConvertSidToStringSid(service_sid)
+            self._serve_stage = "create-security-descriptor"
             sddl = f"D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;{service_sid_text})"
             descriptor = win32security.ConvertStringSecurityDescriptorToSecurityDescriptor(
                 sddl, win32security.SDDL_REVISION_1,
             )
+            self._serve_stage = "create-security-attributes"
             security_attributes = pywintypes.SECURITY_ATTRIBUTES()
             security_attributes.SECURITY_DESCRIPTOR = descriptor
+            self._serve_stage = "configure-pipe-mode"
             pipe_mode = (win32pipe.PIPE_TYPE_BYTE | win32pipe.PIPE_READMODE_BYTE
                          | win32pipe.PIPE_NOWAIT | win32pipe.PIPE_REJECT_REMOTE_CLIENTS)
             while not self._stop.is_set():
+                self._serve_stage = "create-named-pipe"
                 pipe = win32pipe.CreateNamedPipe(
                     PIPE_NAME,
                     win32pipe.PIPE_ACCESS_DUPLEX | win32con.FILE_FLAG_FIRST_PIPE_INSTANCE,
@@ -320,7 +327,7 @@ class CredentialProvisioningServer:
             # Keep the endpoint fail-closed; retain only non-sensitive type/code
             # diagnostics so native Windows startup failures can be distinguished.
             code = getattr(exc, "winerror", None)
-            self._serve_failure = (type(exc).__name__, code if isinstance(code, int) else None)
+            self._serve_failure = (type(exc).__name__, code if isinstance(code, int) else None, self._serve_stage)
             return
         finally:
             try:
