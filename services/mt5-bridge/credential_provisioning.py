@@ -18,6 +18,7 @@ PIPE_NAME = r"\\.\pipe\VeltrixEyeMT5Bridge.CredentialProvision.v1"
 PROTOCOL = "veltrixeye.mt5-bridge.credential-provision.v1"
 MAX_FRAME_BYTES = 8_192
 MAX_CREDENTIAL_BYTES = 5_120
+RESPONSE_ACK = b"\x06"
 SERVICE_NAME = "VeltrixEyeMT5Bridge"
 # FILE_FLAG_FIRST_PIPE_INSTANCE from the Windows SDK; pywin32 does not expose
 # this flag in win32con on every supported release.
@@ -400,6 +401,10 @@ class CredentialProvisioningServer:
             try:
                 stage = "write-response"
                 win32file.WriteFile(pipe, response)
+                stage = "wait-response-ack"
+                ack = _read_exact(pipe, len(RESPONSE_ACK), self._stop, win32file, win32pipe, timeout_seconds=2.0)
+                if ack != RESPONSE_ACK:
+                    raise ValueError("credential client response acknowledgement is invalid")
             except Exception as exc:
                 self._client_failure = (type(exc).__name__, getattr(exc, "winerror", None), stage)
 
@@ -422,7 +427,9 @@ def provision_from_operator(target: str, kind: str, secret: str) -> None:
             length = struct.unpack("<I", header)[0]
             if length < 2 or length > 256:
                 raise RuntimeError("credential provisioner response is invalid")
-            decode_response(header + _read_exact(pipe, length, threading.Event(), win32file, win32pipe))
+            response = header + _read_exact(pipe, length, threading.Event(), win32file, win32pipe)
+            win32file.WriteFile(pipe, RESPONSE_ACK)
+            decode_response(response)
         finally:
             pipe.Close()
     except pywintypes.error:

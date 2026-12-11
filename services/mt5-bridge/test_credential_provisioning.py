@@ -7,6 +7,7 @@ from unittest.mock import patch
 from credential_provisioning import (
     MAX_FRAME_BYTES,
     PROTOCOL,
+    RESPONSE_ACK,
     CredentialProvisioningServer,
     _authenticate_administrator,
     _verify_service_identity,
@@ -55,7 +56,7 @@ class CredentialProvisioningProtocolTests(unittest.TestCase):
             decode_request(b"\x00\x00\x00\x00", {"t": "text"})
 
     def test_service_side_writer_stores_only_allowlisted_blob_and_returns_fixed_response(self):
-        request = encode_request("Fixture/Password", "text", "fixture-only-secret")
+        request = encode_request("Fixture/Password", "text", "fixture-only-secret") + RESPONSE_ACK
 
         class FakePipeIo:
             def __init__(self):
@@ -87,7 +88,7 @@ class CredentialProvisioningProtocolTests(unittest.TestCase):
         decode_response(io.response)
 
     def test_unelevated_pipe_client_gets_fixed_refusal_without_credential_write(self):
-        request = encode_request("Fixture/Password", "text", "fixture-only-secret")
+        request = encode_request("Fixture/Password", "text", "fixture-only-secret") + RESPONSE_ACK
 
         class FakePipeIo:
             def __init__(self):
