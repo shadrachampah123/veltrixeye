@@ -120,6 +120,7 @@ class CredentialProvisioningProtocolTests(unittest.TestCase):
         from types import SimpleNamespace
         account = r"EXAMPLE\bridge$"
         token = SimpleNamespace(Close=lambda: None)
+        membership_token = SimpleNamespace(Close=lambda: None)
         service_handle = object()
         manager_handle = object()
         fake_service = SimpleNamespace(
@@ -130,13 +131,15 @@ class CredentialProvisioningProtocolTests(unittest.TestCase):
             CloseServiceHandle=lambda _handle: None,
         )
         fake_security = SimpleNamespace(
-            TokenUser=1, OpenProcessToken=lambda *_args: token,
+            TokenUser=1, SecurityImpersonation=2,
+            OpenProcessToken=lambda *_args: token,
+            DuplicateToken=lambda *_args: membership_token,
             GetTokenInformation=lambda *_args: ("account-sid", 0),
             LookupAccountName=lambda _system, name: ("account-sid" if name == account else "service-sid", "", 1),
             CheckTokenMembership=lambda *_args: True,
         )
         fake_api = SimpleNamespace(GetCurrentProcess=lambda: 10)
-        fake_con = SimpleNamespace(TOKEN_QUERY=8)
+        fake_con = SimpleNamespace(TOKEN_QUERY=8, TOKEN_DUPLICATE=2)
         with patch.dict(sys.modules, {"win32service": fake_service}):
             _verify_service_identity(account, "VeltrixEyeMT5Bridge", fake_api, fake_con, fake_security)
             fake_service.QueryServiceConfig = lambda _service: (0, 0, 0, "", "", 0, (), "EXAMPLE\\other$", "Bridge")

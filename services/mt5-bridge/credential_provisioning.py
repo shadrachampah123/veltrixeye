@@ -153,16 +153,22 @@ def _verify_service_identity(expected_account: str, service_name: str, win32api,
             win32service.CloseServiceHandle(service)
         win32service.CloseServiceHandle(manager)
 
-    token = win32security.OpenProcessToken(win32api.GetCurrentProcess(), win32con.TOKEN_QUERY)
+    token = win32security.OpenProcessToken(
+        win32api.GetCurrentProcess(), win32con.TOKEN_QUERY | win32con.TOKEN_DUPLICATE,
+    )
+    membership_token = None
     try:
         actual_sid = win32security.GetTokenInformation(token, win32security.TokenUser)[0]
         expected_sid = _sid_for_account(win32security, expected_account)
         if actual_sid != expected_sid:
             raise RuntimeError("credential provisioner is not running as the configured bridge service account")
         service_sid = _sid_for_account(win32security, "NT SERVICE\\" + service_name)
-        if not win32security.CheckTokenMembership(token, service_sid):
+        membership_token = win32security.DuplicateToken(token, win32security.SecurityImpersonation)
+        if not win32security.CheckTokenMembership(membership_token, service_sid):
             raise RuntimeError("bridge service SID is absent from the credential provisioner token")
     finally:
+        if membership_token is not None:
+            membership_token.Close()
         token.Close()
 
 

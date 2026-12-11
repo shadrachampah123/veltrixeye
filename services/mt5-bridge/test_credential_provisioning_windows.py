@@ -97,7 +97,9 @@ class CredentialProvisioningWindowsApiTests(unittest.TestCase):
             token = win32security.OpenProcessToken(win32api.GetCurrentProcess(), win32con.TOKEN_QUERY)
             try:
                 admin_sid = win32security.CreateWellKnownSid(win32security.WinBuiltinAdministratorsSid)
-                member = bool(win32security.CheckTokenMembership(token, admin_sid))
+                # None asks Windows to check the effective token (the current
+                # process token here), avoiding passing a primary token handle.
+                member = bool(win32security.CheckTokenMembership(None, admin_sid))
                 elevation = win32security.GetTokenInformation(token, win32security.TokenElevation)
                 if isinstance(elevation, dict):
                     elevated = elevation.get("TokenIsElevated") == 1
