@@ -19,6 +19,9 @@ PROTOCOL = "veltrixeye.mt5-bridge.credential-provision.v1"
 MAX_FRAME_BYTES = 8_192
 MAX_CREDENTIAL_BYTES = 5_120
 SERVICE_NAME = "VeltrixEyeMT5Bridge"
+# FILE_FLAG_FIRST_PIPE_INSTANCE from the Windows SDK; pywin32 does not expose
+# this flag in win32con on every supported release.
+FILE_FLAG_FIRST_PIPE_INSTANCE = 0x00080000
 
 
 def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -291,7 +294,7 @@ class CredentialProvisioningServer:
                          | win32pipe.PIPE_NOWAIT | win32pipe.PIPE_REJECT_REMOTE_CLIENTS)
             while not self._stop.is_set():
                 self._serve_stage = "configure-pipe-access"
-                pipe_access = win32pipe.PIPE_ACCESS_DUPLEX | win32con.FILE_FLAG_FIRST_PIPE_INSTANCE
+                pipe_access = win32pipe.PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE
                 self._serve_stage = "create-named-pipe"
                 pipe = win32pipe.CreateNamedPipe(
                     PIPE_NAME, pipe_access, pipe_mode, 1,
