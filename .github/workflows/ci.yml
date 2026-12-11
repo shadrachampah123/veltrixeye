@@ -284,8 +284,21 @@ jobs:
             [System.Management.Automation.Language.Parser]::ParseFile($_.FullName, [ref]$tokens, [ref]$parseErrors) | Out-Null
             if ($parseErrors.Count -gt 0) { $failures += $parseErrors }
           }
-          if ($failures.Count -gt 0) { $failures | Format-List; exit 1 }
-          pwsh -NoProfile -File scripts/mt5-bridge/Test-BridgeValidation.ps1
+          if ($failures.Count -gt 0) {
+            $details = ($failures | ForEach-Object { $_.ToString() }) -join '; '
+            $details = $details.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+            Write-Output "::error title=PowerShell parse failures::$details"
+            exit 1
+          }
+          $validation = @(& pwsh -NoProfile -File scripts/mt5-bridge/Test-BridgeValidation.ps1 2>&1)
+          $exitCode = $LASTEXITCODE
+          $validation | ForEach-Object { Write-Output $_ }
+          if ($exitCode -ne 0) {
+            $details = ($validation | Select-Object -Last 30) -join "`n"
+            $details = $details.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+            Write-Output "::error title=PowerShell validation failure::$details"
+            exit $exitCode
+          }
 
   report-test-failure:
     name: report test failure
