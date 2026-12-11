@@ -245,6 +245,7 @@ class CredentialProvisioningServer:
         self._pipe = None
         self._serve_failure: tuple[str, int | None, str, str | None] | None = None
         self._serve_stage = "not-started"
+        self._client_failure: tuple[str, int | None, str] | None = None
 
     def start(self) -> None:
         if self._thread is not None:
@@ -347,6 +348,7 @@ class CredentialProvisioningServer:
                 pass
 
     def _handle_client(self, pipe, win32api, win32con, win32file, win32pipe, win32security, win32cred) -> None:
+        stage = "read-header"
         try:
             # The client must write first so Windows associates its token with this
             # pipe instance; authentication happens before parsing or storing the secret.
@@ -354,9 +356,13 @@ class CredentialProvisioningServer:
             length = struct.unpack("<I", header)[0]
             if length < 2 or length > MAX_FRAME_BYTES:
                 raise ValueError("request length is outside the supported limit")
+            stage = "read-body"
             body = _read_exact(pipe, length, self._stop, win32file, win32pipe)
+            stage = "authenticate-client"
             _authenticate_administrator(pipe, win32api, win32con, win32pipe, win32security)
+            stage = "decode-request"
             target, blob = decode_request(header + body, self.allowed_targets)
+            stage = "write-credential"
             win32cred.CredWrite({
                 "Type": win32cred.CRED_TYPE_GENERIC,
                 "TargetName": target,
@@ -364,15 +370,18 @@ class CredentialProvisioningServer:
                 "Persist": win32cred.CRED_PERSIST_LOCAL_MACHINE,
                 "UserName": "VeltrixEye MT5 bridge service",
             }, 0)
+            stage = "read-back-credential"
             verified = win32cred.CredRead(target, win32cred.CRED_TYPE_GENERIC)
             stored_blob = verified.get("CredentialBlob") if isinstance(verified, dict) else None
             if (not isinstance(stored_blob, bytes) or verified.get("Type") != win32cred.CRED_TYPE_GENERIC
                     or verified.get("TargetName") != target or not hmac.compare_digest(stored_blob, blob)):
                 raise RuntimeError("Credential Manager write verification failed")
             response = encode_response(True, "stored")
-        except PermissionError:
+        except PermissionError as exc:
+            self._client_failure = (type(exc).__name__, getattr(exc, "winerror", None), stage)
             response = encode_response(False, "administrator_required")
-        except Exception:
+        except Exception as exc:
+            self._client_failure = (type(exc).__name__, getattr(exc, "winerror", None), stage)
             response = encode_response(False, "provisioning_refused")
         finally:
             # Drop mutable-frame references and never leave a client token active.
@@ -389,9 +398,10 @@ class CredentialProvisioningServer:
         # its bounded read timeout on a valid but unelevated local connection.
         if "response" in locals() and not self._stop.is_set():
             try:
+                stage = "write-response"
                 win32file.WriteFile(pipe, response)
-            except Exception:
-                pass
+            except Exception as exc:
+                self._client_failure = (type(exc).__name__, getattr(exc, "winerror", None), stage)
 
 
 def provision_from_operator(target: str, kind: str, secret: str) -> None:

@@ -111,14 +111,18 @@ class CredentialProvisioningWindowsApiTests(unittest.TestCase):
                 token.Close()
 
             started = time.monotonic()
-            if member and elevated:
+            try:
                 provisioning.provision_from_operator("Fixture/WindowsPipe", "text", "windows-fixture-secret")
+            except Exception as exc:
+                if member and elevated:
+                    self.fail(f"elevated admin pipe request failed ({type(exc).__name__}, server={server._client_failure})")
+                self.assertIsInstance(exc, RuntimeError)
+                self.assertIn("provisioning was refused", str(exc))
+                self.assertEqual(memory_store.rows, {}, "an unelevated/non-administrator token must not write credentials")
+            else:
+                self.assertTrue(member and elevated, "server accepted a non-elevated/non-administrator token")
                 self.assertLess(time.monotonic() - started, 5.0, "authorized pipe request exceeded its client deadline")
                 self.assertEqual(memory_store.rows["Fixture/WindowsPipe"]["CredentialBlob"], b"windows-fixture-secret")
-            else:
-                with self.assertRaisesRegex(RuntimeError, "provisioning was refused"):
-                    provisioning.provision_from_operator("Fixture/WindowsPipe", "text", "windows-fixture-secret")
-                self.assertEqual(memory_store.rows, {}, "an unelevated/non-administrator token must not write credentials")
 
             server_thread = server._thread
             stop_started = time.monotonic()
