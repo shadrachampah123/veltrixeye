@@ -124,8 +124,17 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'pywin32 service installation failed.' }
   } finally { Pop-Location }
 
-  & sc.exe config $serviceName obj= $ServiceAccount password= "" start= delayed-auto | Out-Host
-  if ($LASTEXITCODE -ne 0) { throw 'SCM service account configuration failed.' }
+  $serviceConfigOutput = @(& sc.exe config $serviceName obj= $ServiceAccount password= "" start= delayed-auto 2>&1)
+  $serviceConfigExitCode = $LASTEXITCODE
+  $serviceConfigOutput | ForEach-Object { Write-Output $_ }
+  if ($serviceConfigExitCode -ne 0) {
+    if ($env:VELTRIXEYE_INSTALLER_DIAGNOSTICS -eq '1') {
+      $safeOutput = ($serviceConfigOutput | ForEach-Object { [string]$_ }) -join '; '
+      $safeOutput = $safeOutput.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+      Write-Output ('::error title=SCM service account configuration diagnostic::sc.exe exit code ' + $serviceConfigExitCode + '; ' + $safeOutput)
+    }
+    throw 'SCM service account configuration failed.'
+  }
   & sc.exe sidtype $serviceName unrestricted | Out-Host
   if ($LASTEXITCODE -ne 0) { throw 'Could not enable the service SID.' }
   & sc.exe failure $serviceName reset= 86400 actions= restart/5000/restart/15000/restart/60000 | Out-Host
