@@ -427,19 +427,24 @@ try {
   $stage = 'register service process observer'
   # Subscribe before creating the asynchronous SCM-start request: WMI process
   # creation events are edge-triggered and cannot be recovered after the fact.
-  Register-WmiEvent -Query "SELECT * FROM Win32_ProcessStartTrace WHERE ProcessName = 'pythonservice.exe' OR ProcessName = 'python.exe'" `
-    -SourceIdentifier $script:startEventSource -ErrorAction Stop | Out-Null
+  $observerRegistration = Register-WmiEvent -Query "SELECT * FROM Win32_ProcessStartTrace WHERE ProcessName = 'pythonservice.exe' OR ProcessName = 'python.exe'" `
+    -SourceIdentifier $script:startEventSource -ErrorAction Stop
   $script:startEventRegistered = $true
   $script:startEventWasRegistered = $true
-  $subscribers = @(Get-EventSubscriber -SourceIdentifier $script:startEventSource -ErrorAction SilentlyContinue)
-  if ($subscribers.Count -ne 1 -or $subscribers[0].SourceIdentifier -cne $script:startEventSource) {
-    throw ("WMI process-start observer could not be verified as active (matching subscriber count={0}); refusing an unobserved SCM start." -f $subscribers.Count)
+  $subscriberProperty = $observerRegistration.PSObject.Properties['SourceIdentifier']
+  if (-not $subscriberProperty -or [string]$subscriberProperty.Value -cne $script:startEventSource) {
+    throw 'Register-WmiEvent did not return an active subscriber for the requested source; refusing an unobserved SCM start.'
+  }
+  $subscribers = @(Get-EventSubscriber -ErrorAction SilentlyContinue | Where-Object { $_.SourceIdentifier -ceq $script:startEventSource })
+  if ($subscribers.Count -gt 1) {
+    throw ("WMI process-start observer source was not unique (matching subscriber count={0}); refusing an ambiguous SCM start." -f $subscribers.Count)
   }
   $script:startEventRegisteredAt = [DateTimeOffset]::UtcNow.ToString('o')
-  $subscriptionIdProperty = $subscribers[0].PSObject.Properties['SubscriptionId']
+  $subscriptionIdProperty = $observerRegistration.PSObject.Properties['SubscriptionId']
   $script:startEventSubscriptionId = if ($subscriptionIdProperty -and $subscriptionIdProperty.Value) { [string]$subscriptionIdProperty.Value } else { '[not exposed by this PowerShell provider]' }
-  Write-Evidence ("Process-start observer active at UTC {0}; subscriptionId={1}." -f
-    $script:startEventRegisteredAt, $script:startEventSubscriptionId)
+  Write-Evidence ("Process-start observer active at UTC {0}; returnedSubscriberType={1}; sourceIdentifier={2}; listedSubscriberCount={3}; subscriptionId={4}." -f
+    $script:startEventRegisteredAt, $observerRegistration.GetType().FullName, $observerRegistration.SourceIdentifier,
+    $subscribers.Count, $script:startEventSubscriptionId)
 
   $captureServiceState = {
     $observedAt = [DateTimeOffset]::UtcNow.ToString('o')
