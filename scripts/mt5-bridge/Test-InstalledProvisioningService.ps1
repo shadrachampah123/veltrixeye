@@ -23,11 +23,21 @@ $runStartedAt = Get-Date
 $syntheticSecret = [guid]::NewGuid().ToString('N') + '-synthetic-only'
 $stage = 'preflight'
 $script:startupDiagnostics = [Collections.Generic.List[string]]::new()
-$script:startProcessSnapshots = [Collections.Generic.List[string]]::new()
 $script:startEventError = ''
 $script:startEventSource = 'VeltrixEyeBridgeProcessStart-' + [guid]::NewGuid().ToString('N')
 $script:startEventRegistered = $false
+$script:serviceSidConfiguration = '[not captured]'
 $script:startEventWasRegistered = $false
+$script:startEventRegisteredAt = $null
+$script:startEventSubscriptionId = $null
+$script:startRequestIssuedAt = $null
+$script:startFailureAt = $null
+$script:startJob = $null
+$script:startResult = $null
+$script:serviceStateSnapshots = [Collections.Generic.List[object]]::new()
+$script:observedProcessRecords = @{}
+$script:observedStartPending = $false
+$script:observedRunning = $false
 
 function Write-Evidence([string]$Message) { Write-Output "[installed-provisioning-service] $Message" }
 function Invoke-PythonCapture([string]$Executable, [string[]]$Arguments) {
@@ -347,6 +357,7 @@ try {
     $text = ($lines | ForEach-Object { [string]$_ }) -join '; '
     $text = $text.Replace($root, '[TEST_ROOT]')
     $script:startupDiagnostics.Add(("sc {0} exit={1}: {2}" -f $verb, $status, $text))
+    if ($verb -eq 'qsidtype') { $script:serviceSidConfiguration = $text }
   }
   $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
   $principal = [Security.Principal.WindowsPrincipal]::new($identity)
@@ -413,81 +424,218 @@ try {
   $script:startupDiagnostics.Add(('Current-token OpenService(SERVICE_START): ' + $openServiceResult))
   foreach ($item in $script:startupDiagnostics) { Write-Evidence $item }
 
+  $stage = 'register service process observer'
+  # Subscribe before creating the asynchronous SCM-start request: WMI process
+  # creation events are edge-triggered and cannot be recovered after the fact.
+  Register-WmiEvent -Query "SELECT * FROM Win32_ProcessStartTrace WHERE ProcessName = 'pythonservice.exe' OR ProcessName = 'python.exe'" `
+    -SourceIdentifier $script:startEventSource -ErrorAction Stop | Out-Null
+  $script:startEventRegistered = $true
+  $script:startEventWasRegistered = $true
+  $subscribers = @(Get-EventSubscriber -SourceIdentifier $script:startEventSource -ErrorAction SilentlyContinue)
+  if ($subscribers.Count -ne 1 -or -not $subscribers[0].SubscriptionId) {
+    throw 'WMI process-start observer could not be verified as active; refusing an unobserved SCM start.'
+  }
+  $script:startEventRegisteredAt = [DateTimeOffset]::UtcNow.ToString('o')
+  $script:startEventSubscriptionId = [string]$subscribers[0].SubscriptionId
+  Write-Evidence ("Process-start observer active at UTC {0}; subscriptionId={1}." -f
+    $script:startEventRegisteredAt, $script:startEventSubscriptionId)
+
+  $captureServiceState = {
+    $observedAt = [DateTimeOffset]::UtcNow.ToString('o')
+    $current = Get-CimInstance Win32_Service -Filter "Name='$serviceName'" -ErrorAction SilentlyContinue
+    if (-not $current) { return $null }
+    $snapshot = [pscustomobject]@{
+      ObservedAtUtc = $observedAt
+      State = [string]$current.State
+      StartType = [string]$current.StartMode
+      StartName = [string]$current.StartName
+      ServiceType = [string]$current.ServiceType
+      ServiceSidConfiguration = [string]$script:serviceSidConfiguration
+      ProcessId = [int]$current.ProcessId
+      Win32ExitCode = [uint32]$current.ExitCode
+      ServiceSpecificExitCode = [uint32]$current.ServiceSpecificExitCode
+      CheckPoint = [uint32]$current.CheckPoint
+      WaitHint = [uint32]$current.WaitHint
+    }
+    if ($snapshot.State -eq 'Start Pending') { $script:observedStartPending = $true }
+    if ($snapshot.State -eq 'Running') { $script:observedRunning = $true }
+    $previousState = if ($script:serviceStateSnapshots.Count) { $script:serviceStateSnapshots[$script:serviceStateSnapshots.Count - 1].State } else { '' }
+    if ($snapshot.State -cne $previousState) {
+      $script:serviceStateSnapshots.Add($snapshot)
+      Write-Evidence ("SCM state transition observed: UTC={0}; State={1}; StartType={2}; StartName={3}; Type={4}; ServiceSid={5}; PID={6}; Win32ExitCode={7}; ServiceSpecificExitCode={8}; CheckPoint={9}; WaitHint={10}" -f
+        $snapshot.ObservedAtUtc, $snapshot.State, $snapshot.StartType, $snapshot.StartName, $snapshot.ServiceType, $snapshot.ServiceSidConfiguration,
+        $snapshot.ProcessId, $snapshot.Win32ExitCode, $snapshot.ServiceSpecificExitCode, $snapshot.CheckPoint, $snapshot.WaitHint)
+    }
+    return $snapshot
+  }
+  $null = & $captureServiceState
+
   $stage = 'start installed service'
-  $startJob = Start-Job -ArgumentList $serviceName -ScriptBlock {
+  $script:startJob = Start-Job -ArgumentList $serviceName -ScriptBlock {
     param($name)
+    $requestedAt = [DateTimeOffset]::UtcNow.ToString('o')
+    [pscustomobject]@{ RecordType = 'StartRequest'; StartRequestedAtUtc = $requestedAt }
     try {
       Start-Service -Name $name -ErrorAction Stop
-      [pscustomobject]@{ Succeeded = $true; Type = ''; Message = '' }
+      [pscustomobject]@{ RecordType = 'StartResult'; Succeeded = $true; StartRequestedAtUtc = $requestedAt; CompletedAtUtc = [DateTimeOffset]::UtcNow.ToString('o'); Type = ''; Chain = @() }
     } catch {
-      $chain = @()
+      $chain = [Collections.Generic.List[string]]::new()
       $current = $_.Exception
       while ($current) {
-        $code = if ($current -is [System.ComponentModel.Win32Exception]) { $current.NativeErrorCode } else { $current.HResult }
+        $nativeCode = if ($current -is [System.ComponentModel.Win32Exception]) { $current.NativeErrorCode } else { $null }
         $message = ([string]$current.Message -replace '[\r\n]+', ' ')
-        if ($message.Length -gt 250) { $message = $message.Substring(0, 250) }
-        $chain += ('{0} code={1}: {2}' -f $current.GetType().Name, $code, $message)
+        $stack = ([string]$current.StackTrace -replace '[\r\n]+', ' ')
+        $chain.Add(('type={0}; HResult={1}; NativeErrorCode={2}; message={3}; stack={4}' -f
+          $current.GetType().FullName, $current.HResult, $nativeCode, $message, $stack))
         $current = $current.InnerException
       }
-      [pscustomobject]@{ Succeeded = $false; Type = $_.Exception.GetType().Name; Message = ($chain -join ' -> ') }
+      [pscustomobject]@{ RecordType = 'StartResult'; Succeeded = $false; StartRequestedAtUtc = $requestedAt; CompletedAtUtc = [DateTimeOffset]::UtcNow.ToString('o'); Type = $_.Exception.GetType().FullName; Chain = @($chain.ToArray()) }
     }
   }
-  try {
-    Register-WmiEvent -Query "SELECT * FROM Win32_ProcessStartTrace WHERE ProcessName = 'pythonservice.exe' OR ProcessName = 'python.exe'" -SourceIdentifier $script:startEventSource -ErrorAction Stop | Out-Null
-    $script:startEventRegistered = $true
-    $script:startEventWasRegistered = $true
-  } catch {
-    $script:startEventError = $_.Exception.GetType().Name
-    $script:startupDiagnostics.Add(('Process-start event subscription unavailable: ' + $script:startEventError))
+  $script:startRequestIssuedAt = [DateTimeOffset]::UtcNow.ToString('o')
+  Write-Evidence ("SCM Start-Service job issued at UTC {0}; observer was active beforehand." -f $script:startRequestIssuedAt)
+  $startDeadline = [DateTimeOffset]::UtcNow.AddSeconds(135)
+  while ($script:startJob.State -notin @('Completed', 'Failed', 'Stopped') -and [DateTimeOffset]::UtcNow -lt $startDeadline) {
+    $null = & $captureServiceState
+    foreach ($startNotice in @(Receive-Job -Job $script:startJob -Keep -ErrorAction SilentlyContinue | Where-Object { $_ -is [pscustomobject] -and $_.RecordType -eq 'StartRequest' })) {
+      $script:startRequestIssuedAt = [string]$startNotice.StartRequestedAtUtc
+    }
+    if ($script:startEventRegistered) {
+      $startEvents = @(Get-Event -SourceIdentifier $script:startEventSource -ErrorAction SilentlyContinue)
+      foreach ($startEvent in $startEvents) {
+        $newProcessEvent = $startEvent.SourceEventArgs.NewEvent
+        $startedPid = [int]$newProcessEvent.ProcessID
+        $processCreatedAt = ''
+        if ($newProcessEvent.TIME_CREATED) {
+          try { $processCreatedAt = [DateTime]::FromFileTimeUtc([long]$newProcessEvent.TIME_CREATED).ToString('o') } catch { }
+        }
+        if (-not $processCreatedAt) { $processCreatedAt = '[WMI timestamp unavailable]' }
+        $startedProcess = Get-CimInstance Win32_Process -Filter ("ProcessId={0}" -f $startedPid) -ErrorAction SilentlyContinue
+        $startedOwner = if ($startedProcess) { Invoke-CimMethod -InputObject $startedProcess -MethodName GetOwner -ErrorAction SilentlyContinue } else { $null }
+        $startedUser = if ($startedOwner -and $startedOwner.Domain) { $startedOwner.Domain + '\' + $startedOwner.User } elseif ($startedOwner) { $startedOwner.User } else { '[process exited before identity query]' }
+        $startedImage = if ($startedProcess -and $startedProcess.ExecutablePath) { ([string]$startedProcess.ExecutablePath).Replace($root, '[TEST_ROOT]') } else { '[process exited before image query]' }
+        if (-not $script:observedProcessRecords.ContainsKey($startedPid)) {
+          $script:observedProcessRecords[$startedPid] = [pscustomobject]@{
+            ProcessName = [string]$newProcessEvent.ProcessName; ProcessId = $startedPid
+            IdentityMatchesServiceAccount = $(if ($startedUser -like '*\*') { $startedUser -ieq $serviceAccount } else { $null })
+            ParentProcessId = [int]$newProcessEvent.ParentProcessID; ProcessCreatedAtUtc = $processCreatedAt
+            FirstObservedAtUtc = [DateTimeOffset]::UtcNow.ToString('o'); ExecutablePath = $startedImage
+            Identity = $startedUser; AliveAtFirstObservation = [bool]$startedProcess
+            LastSeenAtUtc = $(if ($startedProcess) { [DateTimeOffset]::UtcNow.ToString('o') } else { $null })
+            ExitedAtUtc = $null
+          }
+          Write-Evidence ("Process-start event: createdUTC={0}; observedUTC={1}; name={2}; pid={3}; parentPid={4}; image={5}; identity={6}; aliveAtObservation={7}" -f
+            $processCreatedAt, $script:observedProcessRecords[$startedPid].FirstObservedAtUtc,
+            $newProcessEvent.ProcessName, $startedPid, $newProcessEvent.ParentProcessID, $startedImage, $startedUser, [bool]$startedProcess)
+        }
+        Remove-Event -EventIdentifier $startEvent.EventIdentifier -ErrorAction SilentlyContinue
+      }
+    }
+    $processInventoryAvailable = $false
+    $allPythonProcesses = @()
+    try {
+      $allPythonProcesses = @(Get-CimInstance Win32_Process -Filter "Name='pythonservice.exe' OR Name='python.exe'" -ErrorAction Stop)
+      $processInventoryAvailable = $true
+    } catch {
+      Write-Evidence ('Process liveness inventory unavailable at UTC ' + [DateTimeOffset]::UtcNow.ToString('o') + '; type=' + $_.Exception.GetType().Name)
+    }
+    $currentlyAlive = @{}
+    foreach ($knownPythonProcess in $allPythonProcesses) { $currentlyAlive[[int]$knownPythonProcess.ProcessId] = $true }
+    $candidateProcesses = @($allPythonProcesses | Where-Object {
+      $_.ExecutablePath -and $_.ExecutablePath.StartsWith($environmentDirectory, [StringComparison]::OrdinalIgnoreCase)
+    })
+    foreach ($processInfo in $candidateProcesses) {
+      $candidatePid = [int]$processInfo.ProcessId
+      if (-not $script:observedProcessRecords.ContainsKey($candidatePid)) {
+        $processOwner = Invoke-CimMethod -InputObject $processInfo -MethodName GetOwner -ErrorAction SilentlyContinue
+        $processUser = if ($processOwner.Domain) { $processOwner.Domain + '\' + $processOwner.User } else { [string]$processOwner.User }
+        $script:observedProcessRecords[$candidatePid] = [pscustomobject]@{
+          ProcessName = [string]$processInfo.Name; ProcessId = $candidatePid
+          IdentityMatchesServiceAccount = $processUser -ieq $serviceAccount; ParentProcessId = [int]$processInfo.ParentProcessId
+          ProcessCreatedAtUtc = '[WMI event unavailable]'; FirstObservedAtUtc = [DateTimeOffset]::UtcNow.ToString('o')
+          ExecutablePath = ([string]$processInfo.ExecutablePath).Replace($root, '[TEST_ROOT]')
+          Identity = $processUser; AliveAtFirstObservation = $true; LastSeenAtUtc = [DateTimeOffset]::UtcNow.ToString('o'); ExitedAtUtc = $null
+        }
+        Write-Evidence ("Service process snapshot: UTC={0}; name={1}; pid={2}; parentPid={3}; image={4}; identity={5}; alive=true" -f
+          $script:observedProcessRecords[$candidatePid].FirstObservedAtUtc, $processInfo.Name, $candidatePid, $processInfo.ParentProcessId,
+          $script:observedProcessRecords[$candidatePid].ExecutablePath, $processUser)
+      } else {
+        $script:observedProcessRecords[$candidatePid].LastSeenAtUtc = [DateTimeOffset]::UtcNow.ToString('o')
+      }
+    }
+    foreach ($observedPid in @($script:observedProcessRecords.Keys)) {
+      $record = $script:observedProcessRecords[$observedPid]
+      if ($processInventoryAvailable -and $record.LastSeenAtUtc -and -not $currentlyAlive.ContainsKey([int]$observedPid) -and -not $record.ExitedAtUtc) {
+        $record.ExitedAtUtc = [DateTimeOffset]::UtcNow.ToString('o')
+        Write-Evidence ("Observed service process exited: UTC={0}; pid={1}; lastSeenUTC={2}." -f $record.ExitedAtUtc, $record.ProcessId, $record.LastSeenAtUtc)
+      }
+    }
+    Start-Sleep -Milliseconds 200
   }
-  Write-Evidence ('Process-start event observer registered: ' + $script:startEventRegistered)
-  $startDeadline = [DateTime]::UtcNow.AddSeconds(135)
-  while ($startJob.State -notin @('Completed', 'Failed', 'Stopped') -and [DateTime]::UtcNow -lt $startDeadline) {
-    $serviceDuringStart = Get-CimInstance Win32_Service -Filter "Name='$serviceName'" -ErrorAction SilentlyContinue
-    $startEvents = if ($script:startEventRegistered) { @(Get-Event -SourceIdentifier $script:startEventSource -ErrorAction SilentlyContinue) } else { @() }
-    foreach ($startEvent in $startEvents) {
+  if ($script:startJob.State -notin @('Completed', 'Failed', 'Stopped')) {
+    Stop-Job -Job $script:startJob -ErrorAction SilentlyContinue
+    $script:startFailureAt = [DateTimeOffset]::UtcNow.ToString('o')
+    throw 'SCM service start request exceeded the bounded diagnostic wait.'
+  }
+  $jobRecords = @(Receive-Job -Job $script:startJob -ErrorAction SilentlyContinue | Where-Object { $_ -is [pscustomobject] })
+  $script:startResult = @($jobRecords | Where-Object { $_.RecordType -eq 'StartResult' }) | Select-Object -Last 1
+  $startNotice = @($jobRecords | Where-Object { $_.RecordType -eq 'StartRequest' }) | Select-Object -Last 1
+  if ($startNotice) { $script:startRequestIssuedAt = [string]$startNotice.StartRequestedAtUtc }
+  Remove-Job -Job $script:startJob -Force -ErrorAction SilentlyContinue
+  $script:startJob = $null
+  # Drain queued process-start notifications before unregistering the observer.
+  if ($script:startEventRegistered) {
+    foreach ($startEvent in @(Get-Event -SourceIdentifier $script:startEventSource -ErrorAction SilentlyContinue)) {
       $newProcessEvent = $startEvent.SourceEventArgs.NewEvent
       $startedPid = [int]$newProcessEvent.ProcessID
       $startedProcess = Get-CimInstance Win32_Process -Filter ("ProcessId={0}" -f $startedPid) -ErrorAction SilentlyContinue
       $startedOwner = if ($startedProcess) { Invoke-CimMethod -InputObject $startedProcess -MethodName GetOwner -ErrorAction SilentlyContinue } else { $null }
-      $startedUser = if ($startedOwner -and $startedOwner.Domain) { $startedOwner.Domain + '\' + $startedOwner.User } elseif ($startedOwner) { $startedOwner.User } else { 'process exited before owner query' }
+      $startedUser = if ($startedOwner -and $startedOwner.Domain) { $startedOwner.Domain + '\' + $startedOwner.User } elseif ($startedOwner) { $startedOwner.User } else { '[process exited before identity query]' }
       $startedImage = if ($startedProcess -and $startedProcess.ExecutablePath) { ([string]$startedProcess.ExecutablePath).Replace($root, '[TEST_ROOT]') } else { '[process exited before image query]' }
-      $eventSnapshot = ('processStart name={0}; pid={1}; parentPid={2}; owner={3}; image={4}' -f
-        $newProcessEvent.ProcessName, $startedPid, $newProcessEvent.ParentProcessID, $startedUser, $startedImage)
-      if (-not @($script:startProcessSnapshots | Where-Object { $_ -eq $eventSnapshot }).Count) { $script:startProcessSnapshots.Add($eventSnapshot) }
+      if (-not $script:observedProcessRecords.ContainsKey($startedPid)) {
+        $finalProcessCreatedAt = '[WMI timestamp unavailable]'
+        if ($newProcessEvent.TIME_CREATED) {
+          try { $finalProcessCreatedAt = [DateTime]::FromFileTimeUtc([long]$newProcessEvent.TIME_CREATED).ToString('o') } catch { }
+        }
+        $script:observedProcessRecords[$startedPid] = [pscustomobject]@{
+          ProcessName = [string]$newProcessEvent.ProcessName; ProcessId = $startedPid
+          IdentityMatchesServiceAccount = $(if ($startedUser -like '*\*') { $startedUser -ieq $serviceAccount } else { $null })
+          ParentProcessId = [int]$newProcessEvent.ParentProcessID
+          ProcessCreatedAtUtc = $finalProcessCreatedAt; FirstObservedAtUtc = [DateTimeOffset]::UtcNow.ToString('o')
+          ExecutablePath = $startedImage; Identity = $startedUser; AliveAtFirstObservation = [bool]$startedProcess
+          LastSeenAtUtc = $(if ($startedProcess) { [DateTimeOffset]::UtcNow.ToString('o') } else { $null }); ExitedAtUtc = $null
+        }
+      }
       Remove-Event -EventIdentifier $startEvent.EventIdentifier -ErrorAction SilentlyContinue
     }
-    $candidateProcesses = @(Get-CimInstance Win32_Process -Filter "Name='pythonservice.exe' OR Name='python.exe'" -ErrorAction SilentlyContinue |
-      Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($environmentDirectory, [StringComparison]::OrdinalIgnoreCase) })
-    foreach ($processInfo in $candidateProcesses) {
-      if (-not @($script:startProcessSnapshots | Where-Object { $_ -match ('^pid=' + [int]$processInfo.ProcessId + ';') }).Count) {
-        $processOwner = Invoke-CimMethod -InputObject $processInfo -MethodName GetOwner -ErrorAction SilentlyContinue
-        $processUser = if ($processOwner.Domain) { $processOwner.Domain + '\' + $processOwner.User } else { $processOwner.User }
-        $script:startProcessSnapshots.Add(('pid={0}; owner={1}; image={2}; serviceState={3}; servicePid={4}' -f
-          $processInfo.ProcessId, $processUser, ([string]$processInfo.ExecutablePath).Replace($root, '[TEST_ROOT]'),
-          $serviceDuringStart.State, $serviceDuringStart.ProcessId))
-      }
+  }
+  if ($script:startResult) {
+    $script:startRequestIssuedAt = [string]$script:startResult.StartRequestedAtUtc
+    $script:startFailureAt = if ($script:startResult.Succeeded) { $null } else { [string]$script:startResult.CompletedAtUtc }
+    Write-Evidence ("Start-Service call entered at UTC {0}; completed at UTC {1}; succeeded={2}." -f
+      $script:startResult.StartRequestedAtUtc, $script:startResult.CompletedAtUtc, $script:startResult.Succeeded)
+    foreach ($exceptionEntry in $script:startResult.Chain) {
+      $safeEntry = ([string]$exceptionEntry).Replace($root, '[TEST_ROOT]').Replace($syntheticSecret, '[REDACTED]')
+      Write-Evidence ('Start-Service exception: ' + $safeEntry)
     }
-    Start-Sleep -Milliseconds 250
   }
-  if ($startJob.State -notin @('Completed', 'Failed', 'Stopped')) {
-    Stop-Job -Job $startJob -ErrorAction SilentlyContinue
-    throw 'SCM service start request exceeded the bounded diagnostic wait.'
-  }
-  $startResult = @(Receive-Job -Job $startJob -ErrorAction SilentlyContinue | Where-Object { $_ -is [pscustomobject] }) | Select-Object -Last 1
-  Remove-Job -Job $startJob -Force -ErrorAction SilentlyContinue
-  $remainingStartEvents = if ($script:startEventRegistered) { @(Get-Event -SourceIdentifier $script:startEventSource -ErrorAction SilentlyContinue) } else { @() }
-  foreach ($startEvent in $remainingStartEvents) {
-    $newProcessEvent = $startEvent.SourceEventArgs.NewEvent
-    $script:startProcessSnapshots.Add(('processStart name={0}; pid={1}; parentPid={2}; owner=not captured during active poll; image=not captured during active poll' -f
-      $newProcessEvent.ProcessName, $newProcessEvent.ProcessID, $newProcessEvent.ParentProcessID))
-    Remove-Event -EventIdentifier $startEvent.EventIdentifier -ErrorAction SilentlyContinue
-  }
+  $null = & $captureServiceState
   Unregister-Event -SourceIdentifier $script:startEventSource -ErrorAction SilentlyContinue
+  foreach ($queuedEvent in @(Get-Event -SourceIdentifier $script:startEventSource -ErrorAction SilentlyContinue)) { Remove-Event -EventIdentifier $queuedEvent.EventIdentifier -ErrorAction SilentlyContinue }
   $script:startEventRegistered = $false
-  foreach ($snapshot in $script:startProcessSnapshots) { Write-Evidence ('Service process observed during start: ' + $snapshot) }
+  if (-not $script:startResult -or -not $script:startResult.Succeeded) {
+    $script:startFailureAt = if ($script:startFailureAt) { $script:startFailureAt } else { [DateTimeOffset]::UtcNow.ToString('o') }
+    $failedService = Get-CimInstance Win32_Service -Filter "Name='$serviceName'" -ErrorAction SilentlyContinue
+    if ($failedService) {
+      Write-Evidence ("SCM failed-start status at UTC {0}: State={1}; StartMode={2}; StartName={3}; ServiceType={4}; ProcessId={5}; Win32ExitCode={6}; ServiceSpecificExitCode={7}; startPendingObservedByPolling={8}; runningObservedByPolling={9}" -f
+        $script:startFailureAt, $failedService.State, $failedService.StartMode, $failedService.StartName, $failedService.ServiceType,
+        $failedService.ProcessId, $failedService.ExitCode, $failedService.ServiceSpecificExitCode, $script:observedStartPending, $script:observedRunning)
+    }
+  }
+  $startResult = $script:startResult
   if (-not $startResult -or -not $startResult.Succeeded) {
-    $startFailure = if ($startResult) { ($startResult.Type + ': ' + $startResult.Message).Replace($root, '[TEST_ROOT]').Replace($syntheticSecret, '[REDACTED]') } else { 'SCM start job returned no structured result.' }
+    $chainText = if ($startResult -and $startResult.Chain) { @($startResult.Chain) -join ' -> ' } else { 'no structured exception details returned' }
+    $startFailure = if ($startResult) { ($startResult.Type + ': ' + $chainText).Replace($root, '[TEST_ROOT]').Replace($syntheticSecret, '[REDACTED]') } else { 'SCM start job returned no structured result.' }
     throw $startFailure
   }
   $service = Wait-ServiceState 'Running' 30
@@ -584,9 +732,9 @@ try {
   Write-Evidence 'Actual installer removal deleted service registration/configuration and preserved journal and backup sentinel files.'
 } catch {
   $failureMessage = ('FAILURE during ' + $stage + ': ' + $_.Exception.GetType().Name + ': ' + $_.Exception.Message)
-  $failureMessage = $failureMessage.Replace($syntheticSecret, '[REDACTED]')
+  $failureMessage = $failureMessage.Replace($root, '[TEST_ROOT]').Replace($syntheticSecret, '[REDACTED]')
   Write-Evidence $failureMessage
-  $stackMessage = ([string]$_.ScriptStackTrace).Replace($syntheticSecret, '[REDACTED]')
+  $stackMessage = ([string]$_.ScriptStackTrace).Replace($root, '[TEST_ROOT]').Replace($syntheticSecret, '[REDACTED]')
   if ($stackMessage) {
     $stackAnnotation = $stackMessage.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
     Write-Output ('::error title=Installed service PowerShell stack::' + $stackAnnotation)
@@ -641,8 +789,25 @@ try {
       } catch {
         Write-Output ('::error title=Startup ACL and registry details::collection failed: ' + $_.Exception.GetType().Name)
       }
-      $observedProcesses = ('observerWasRegistered={0}; observerError={1}; {2}' -f $script:startEventWasRegistered, $script:startEventError,
-        $(if ($script:startProcessSnapshots.Count -gt 0) { $script:startProcessSnapshots -join ' | ' } else { 'no service-runtime process was observed during the SCM start request' }))
+      Write-Output ('::error title=Service startup timestamps::observerRegisteredAtUtc={0}; startRequestAtUtc={1}; failureAtUtc={2}; observerWasRegistered={3}; observerError={4}; subscriptionId={5}; startPendingObservedByPolling={6}; runningObservedByPolling={7}' -f
+        $script:startEventRegisteredAt, $script:startRequestIssuedAt, $script:startFailureAt, $script:startEventWasRegistered,
+        $script:startEventError, $script:startEventSubscriptionId, $script:observedStartPending, $script:observedRunning)
+      foreach ($stateSnapshot in $script:serviceStateSnapshots) {
+        Write-Output ('::error title=SCM service state transition::' + ('UTC={0}; State={1}; StartType={2}; StartName={3}; Type={4}; ServiceSid={5}; PID={6}; Win32ExitCode={7}; ServiceSpecificExitCode={8}; CheckPoint={9}; WaitHint={10}' -f
+          $stateSnapshot.ObservedAtUtc, $stateSnapshot.State, $stateSnapshot.StartType, $stateSnapshot.StartName,
+          $stateSnapshot.ServiceType, $stateSnapshot.ServiceSidConfiguration, $stateSnapshot.ProcessId,
+          $stateSnapshot.Win32ExitCode, $stateSnapshot.ServiceSpecificExitCode, $stateSnapshot.CheckPoint, $stateSnapshot.WaitHint))
+      }
+      foreach ($processRecord in $script:observedProcessRecords.Values) {
+        $recordText = ('name={0}; pid={1}; parentPid={2}; createdUTC={3}; firstObservedUTC={4}; image={5}; identity={6}; identityMatchesServiceAccount={7}; aliveAtFirstObservation={8}; lastSeenUTC={9}; exitedUTC={10}' -f
+          $processRecord.ProcessName, $processRecord.ProcessId, $processRecord.ParentProcessId, $processRecord.ProcessCreatedAtUtc,
+          $processRecord.FirstObservedAtUtc, $processRecord.ExecutablePath, $processRecord.Identity,
+          $processRecord.IdentityMatchesServiceAccount, $processRecord.AliveAtFirstObservation, $processRecord.LastSeenAtUtc, $processRecord.ExitedAtUtc)
+        $recordText = $recordText.Replace($root, '[TEST_ROOT]').Replace($syntheticSecret, '[REDACTED]')
+        Write-Output ('::error title=Observed service process::' + $recordText)
+      }
+      $observedProcesses = ('observerWasRegistered={0}; observerRegisteredAtUtc={1}; observerError={2}; processCreationCount={3}' -f
+        $script:startEventWasRegistered, $script:startEventRegisteredAt, $script:startEventError, $script:observedProcessRecords.Count)
       $observedProcesses = $observedProcesses.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
       Write-Output ('::error title=Service process startup history::' + $observedProcesses)
       $exceptionDetails = @()
@@ -656,38 +821,51 @@ try {
         $exceptionDetails += ('{0} code={1}: {2}' -f $currentException.GetType().Name, $nativeCode, $innerMessage)
         $currentException = $currentException.InnerException
       }
-      $exceptionAnnotation = ($exceptionDetails -join ' -> ').Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+      if ($script:startResult -and $script:startResult.Chain) {
+        $exceptionDetails += [string[]]$script:startResult.Chain
+      }
+      $exceptionAnnotation = ($exceptionDetails -join ' -> ').Replace($root, '[TEST_ROOT]').Replace($syntheticSecret, '[REDACTED]').Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
       Write-Output ('::error title=Service start exception chain::' + $exceptionAnnotation)
       $serviceDiagnostics = Get-CimInstance Win32_Service -Filter "Name='$serviceName'" -ErrorAction SilentlyContinue
       if ($serviceDiagnostics) {
-        $serviceStatus = 'SCM snapshot: State={0}; StartName={1}; ProcessId={2}; ExitCode={3}; ServiceSpecificExitCode={4}' -f `
-          $serviceDiagnostics.State, $serviceDiagnostics.StartName, $serviceDiagnostics.ProcessId,
-          $serviceDiagnostics.ExitCode, $serviceDiagnostics.ServiceSpecificExitCode
+        $serviceStatus = 'SCM snapshot: State={0}; StartMode={1}; StartName={2}; ServiceType={3}; ProcessId={4}; Win32ExitCode={5}; ServiceSpecificExitCode={6}; CheckPoint={7}; WaitHint={8}' -f `
+          $serviceDiagnostics.State, $serviceDiagnostics.StartMode, $serviceDiagnostics.StartName, $serviceDiagnostics.ServiceType,
+          $serviceDiagnostics.ProcessId, $serviceDiagnostics.ExitCode, $serviceDiagnostics.ServiceSpecificExitCode,
+          $serviceDiagnostics.CheckPoint, $serviceDiagnostics.WaitHint
         Write-Output ('::error title=Installed service SCM state::' + $serviceStatus)
         $serviceSecurity = @(& sc.exe sdshow $serviceName 2>&1) -join '; '
         $serviceSecurity = $serviceSecurity.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
         Write-Output ('::error title=Installed service security descriptor::' + $serviceSecurity)
       }
       $eventDetails = @()
+      $eventQueryFailures = @()
+      $eventCollectionEndedAt = Get-Date
       foreach ($logName in @('System', 'Application', 'Microsoft-Windows-CodeIntegrity/Operational',
           'Microsoft-Windows-AppLocker/EXE and DLL', 'Microsoft-Windows-User Profile Service/Operational')) {
-        $events = @(Get-WinEvent -FilterHashtable @{ LogName = $logName; StartTime = $runStartedAt } -ErrorAction SilentlyContinue |
-          Where-Object {
-            ($_.ProviderName -match 'Service Control Manager' -and ($_.Id -in @(7000, 7009, 7011, 7023, 7031, 7034, 7038, 7041) -or ($_.Message -and $_.Message.Contains($serviceName)))) -or
-            ($_.ProviderName -match 'Python|User Profiles|CodeIntegrity|AppLocker|Application Error|Windows Error Reporting|.NET Runtime' -and ($_.Level -le 3 -or $_.Id -in @(1500, 1509, 1511, 1515, 1530, 1534, 3033, 3077, 8004))) -or
-            ($_.Message -and ($_.Message.Contains($serviceName) -or $_.Message.Contains($serviceImage) -or $_.Message.Contains('pythonservice.exe') -or $_.Message.Contains('python311.dll')))
-          } | Sort-Object TimeCreated -Descending | Select-Object -First 20)
-        foreach ($event in $events) {
-          $message = ([string]$event.Message).Replace($syntheticSecret, '[REDACTED]').Replace($root, '[TEST_ROOT]')
-          if ($message.Length -gt 500) { $message = $message.Substring(0, 500) }
-          $eventDetails += ('{0} {1} EventID={2}: {3}' -f $logName, $event.ProviderName, $event.Id, $message)
+        try {
+          $events = @(Get-WinEvent -FilterHashtable @{ LogName = $logName; StartTime = $runStartedAt; EndTime = $eventCollectionEndedAt } -ErrorAction Stop |
+            Where-Object {
+              ($_.ProviderName -match 'Service Control Manager' -and ($_.Id -in @(7000, 7001, 7009, 7011, 7023, 7024, 7026, 7027, 7031, 7034, 7036, 7038, 7041, 7045) -or ($_.Message -and $_.Message.Contains($serviceName)))) -or
+              ($_.ProviderName -match 'Python|User Profile|CodeIntegrity|AppLocker|Application Error|Windows Error Reporting|.NET Runtime' -and ($_.Level -le 3 -or $_.Id -in @(1500, 1509, 1511, 1515, 1530, 1534, 3033, 3077, 8004))) -or
+              ($_.Message -and ($_.Message.Contains($serviceName) -or $_.Message.Contains($serviceImage) -or $_.Message.Contains('pythonservice.exe') -or $_.Message.Contains('python311.dll')))
+            } | Sort-Object TimeCreated -Descending | Select-Object -First 20)
+          foreach ($event in $events) {
+            $message = ([string]$event.Message).Replace($syntheticSecret, '[REDACTED]').Replace($root, '[TEST_ROOT]')
+            if ($message.Length -gt 1500) { $message = $message.Substring(0, 1500) + '[TRUNCATED]' }
+            $eventDetails += ('{0} {1} UTC={2} EventID={3} Level={4}: {5}' -f $logName, $event.ProviderName, $event.TimeCreated.ToUniversalTime().ToString('o'), $event.Id, $event.LevelDisplayName, $message)
+          }
+        } catch {
+          $eventQueryFailures += ($logName + ':' + $_.Exception.GetType().Name)
         }
       }
       if ($eventDetails.Count -gt 0) {
-        $eventAnnotation = ($eventDetails -join ' | ').Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
-        Write-Output ('::error title=Installed service start event details::' + $eventAnnotation)
+        foreach ($eventDetail in $eventDetails) { Write-Evidence ('Windows event: ' + $eventDetail) }
+        Write-Output ('::error title=Installed service event summary::matchingEventCount={0}; queryFailureCount={1}; collectedAtUtc={2}' -f $eventDetails.Count, $eventQueryFailures.Count, $eventCollectionEndedAt.ToUniversalTime().ToString('o'))
       } else {
-        Write-Evidence 'No matching SCM/Python Application or System events were present for the failed service start.'
+        Write-Evidence 'No matching SCM/Python Application or System events were found in readable selected logs.'
+      }
+      if ($eventQueryFailures.Count -gt 0) {
+        Write-Output ('::error title=Windows event log query failures::' + ($eventQueryFailures -join '; '))
       }
     } catch {
       Write-Evidence 'Windows event-log diagnostics could not be read.'
@@ -697,8 +875,14 @@ try {
   Write-Output ('::error title=Installed provisioning service failure::' + $annotationMessage)
   throw
 } finally {
+  if ($script:startJob) {
+    if ($script:startJob.State -notin @('Completed', 'Failed', 'Stopped')) { Stop-Job -Job $script:startJob -ErrorAction SilentlyContinue }
+    Remove-Job -Job $script:startJob -Force -ErrorAction SilentlyContinue
+    $script:startJob = $null
+  }
   if ($script:startEventRegistered) {
     Unregister-Event -SourceIdentifier $script:startEventSource -ErrorAction SilentlyContinue
+    foreach ($queuedEvent in @(Get-Event -SourceIdentifier $script:startEventSource -ErrorAction SilentlyContinue)) { Remove-Event -EventIdentifier $queuedEvent.EventIdentifier -ErrorAction SilentlyContinue }
     $script:startEventRegistered = $false
   }
   $stage = 'bounded cleanup'
