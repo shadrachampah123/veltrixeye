@@ -23,6 +23,7 @@ $runStartedAt = Get-Date
 $syntheticSecret = [guid]::NewGuid().ToString('N') + '-synthetic-only'
 $stage = 'preflight'
 $script:startupDiagnostics = [Collections.Generic.List[string]]::new()
+$script:startProcessSnapshots = [Collections.Generic.List[string]]::new()
 
 function Write-Evidence([string]$Message) { Write-Output "[installed-provisioning-service] $Message" }
 function Invoke-PythonCapture([string]$Executable, [string[]]$Arguments) {
@@ -390,7 +391,42 @@ try {
   foreach ($item in $script:startupDiagnostics) { Write-Evidence $item }
 
   $stage = 'start installed service'
-  Start-Service -Name $serviceName
+  $startJob = Start-Job -ArgumentList $serviceName -ScriptBlock {
+    param($name)
+    try {
+      Start-Service -Name $name -ErrorAction Stop
+      [pscustomobject]@{ Succeeded = $true; Type = ''; Message = '' }
+    } catch {
+      [pscustomobject]@{ Succeeded = $false; Type = $_.Exception.GetType().Name; Message = $_.Exception.Message }
+    }
+  }
+  $startDeadline = [DateTime]::UtcNow.AddSeconds(135)
+  while ($startJob.State -notin @('Completed', 'Failed', 'Stopped') -and [DateTime]::UtcNow -lt $startDeadline) {
+    $serviceDuringStart = Get-CimInstance Win32_Service -Filter "Name='$serviceName'" -ErrorAction SilentlyContinue
+    $candidateProcesses = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
+      Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($environmentDirectory, [StringComparison]::OrdinalIgnoreCase) })
+    foreach ($processInfo in $candidateProcesses) {
+      if (-not @($script:startProcessSnapshots | Where-Object { $_ -match ('^pid=' + [int]$processInfo.ProcessId + ';') }).Count) {
+        $processOwner = Invoke-CimMethod -InputObject $processInfo -MethodName GetOwner -ErrorAction SilentlyContinue
+        $processUser = if ($processOwner.Domain) { $processOwner.Domain + '\' + $processOwner.User } else { $processOwner.User }
+        $script:startProcessSnapshots.Add(('pid={0}; owner={1}; image={2}; serviceState={3}; servicePid={4}' -f
+          $processInfo.ProcessId, $processUser, ([string]$processInfo.ExecutablePath).Replace($root, '[TEST_ROOT]'),
+          $serviceDuringStart.State, $serviceDuringStart.ProcessId))
+      }
+    }
+    Start-Sleep -Milliseconds 250
+  }
+  if ($startJob.State -notin @('Completed', 'Failed', 'Stopped')) {
+    Stop-Job -Job $startJob -ErrorAction SilentlyContinue
+    throw 'SCM service start request exceeded the bounded diagnostic wait.'
+  }
+  $startResult = @(Receive-Job -Job $startJob -ErrorAction SilentlyContinue | Where-Object { $_ -is [pscustomobject] }) | Select-Object -Last 1
+  Remove-Job -Job $startJob -Force -ErrorAction SilentlyContinue
+  foreach ($snapshot in $script:startProcessSnapshots) { Write-Evidence ('Service process observed during start: ' + $snapshot) }
+  if (-not $startResult -or -not $startResult.Succeeded) {
+    $startFailure = if ($startResult) { $startResult.Type + ': ' + $startResult.Message } else { 'SCM start job returned no structured result.' }
+    throw $startFailure
+  }
   $service = Wait-ServiceState 'Running' 30
   $serviceProcess = Get-CimInstance Win32_Process -Filter ("ProcessId={0}" -f [int]$service.ProcessId) -ErrorAction SilentlyContinue
   if (-not $serviceProcess) { throw 'SCM reported Running without a queryable service process.' }
@@ -515,6 +551,12 @@ try {
       }
       $startupText = ($script:startupDiagnostics -join ' | ').Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
       Write-Output ('::error title=Pre-start SCM and access evidence::' + $startupText)
+      if ($script:startProcessSnapshots.Count -gt 0) {
+        $observedProcesses = ($script:startProcessSnapshots -join ' | ').Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+        Write-Output ('::error title=Service process startup history::' + $observedProcesses)
+      } else {
+        Write-Output '::error title=Service process startup history::no service-runtime process was observed during the SCM start request'
+      }
       $exceptionDetails = @()
       $currentException = $_.Exception
       while ($currentException) {
