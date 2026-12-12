@@ -165,6 +165,17 @@ try {
   Invoke-Icacls $ConfigFile @('/reset')
   Invoke-Icacls $BridgeDirectory @('/inheritance:r', '/grant:r', '*S-1-5-32-544:(OI)(CI)F', '*S-1-5-18:(OI)(CI)F', "${serviceSid}:(OI)(CI)RX", '/T')
   Invoke-Icacls $pythonEnvironmentDirectory @('/inheritance:r', '/grant:r', '*S-1-5-32-544:(OI)(CI)F', '*S-1-5-18:(OI)(CI)F', "${serviceSid}:(OI)(CI)RX", '/T')
+  # OI/CI-only ACEs on files can be inherit-only. Add a non-inheriting RX ACE
+  # recursively so the virtual service identity has effective rights on files
+  # as well as directories. Execution-mode journal/lock files retain Modify;
+  # runtime, bridge, and certificate files receive only ReadAndExecute.
+  foreach ($directoryToProtect in $protectedDirectories) {
+    $fileRights = 'RX'
+    if ($startupMode -ceq 'execution' -and ($directoryToProtect -ceq $JournalDirectory -or $directoryToProtect -ceq $terminalLockDirectory)) {
+      $fileRights = 'M'
+    }
+    Invoke-Icacls $directoryToProtect @('/grant', '*S-1-5-32-544:F', '*S-1-5-18:F', "${serviceSid}:$fileRights", '/T')
+  }
   Invoke-Icacls $ConfigFile @('/inheritance:r', '/grant:r', '*S-1-5-32-544:F', '*S-1-5-18:F', "${serviceSid}:R")
   if ($startupMode -ceq 'execution') {
     Invoke-Icacls $terminalLockDirectory @('/inheritance:r', '/grant:r', '*S-1-5-32-544:(OI)(CI)F', '*S-1-5-18:(OI)(CI)F', "${serviceSid}:(OI)(CI)M")

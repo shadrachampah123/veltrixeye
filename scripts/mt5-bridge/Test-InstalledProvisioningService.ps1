@@ -113,6 +113,24 @@ function Assert-InstalledAcls {
       throw "Service identity is missing required least-privilege access: $($item.Path)"
     }
   }
+  foreach ($directory in @($bridgeDirectory, $environmentDirectory)) {
+    foreach ($file in Get-ChildItem -LiteralPath $directory -File -Recurse -Force) {
+      $fileAcl = Get-Acl -LiteralPath $file.FullName
+      $fileRules = @($fileAcl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]))
+      $fileSids = @($fileRules | ForEach-Object { $_.IdentityReference.Value } | Sort-Object -Unique)
+      if (@($fileSids | Where-Object { $_ -in $forbiddenSids }).Count -gt 0 -or
+          @($fileSids | Where-Object { $_ -notin $allowedSids }).Count -gt 0) {
+        throw 'Installer left an unexpected or broad principal on a protected deployment file.'
+      }
+      $serviceFileRules = @($fileRules | Where-Object {
+        $_.IdentityReference.Value -eq $serviceSid -and $_.AccessControlType -eq [Security.AccessControl.AccessControlType]::Allow
+      })
+      $requiredFileRights = [Security.AccessControl.FileSystemRights]::ReadAndExecute
+      if ($serviceFileRules.Count -eq 0 -or -not (($serviceFileRules[0].FileSystemRights -band $requiredFileRights) -eq $requiredFileRights)) {
+        throw 'Installer did not grant the service SID read/execute access to every protected deployment file.'
+      }
+    }
+  }
   Write-Evidence ("Installer filesystem ACLs verified for service SID {0}; broad user principals absent." -f $serviceSid)
 }
 function Assert-PipeAcl {
