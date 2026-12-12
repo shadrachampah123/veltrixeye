@@ -377,12 +377,19 @@ try {
   Write-Evidence $failureMessage
   if ($stage -eq 'start installed service') {
     try {
+      $serviceDiagnostics = Get-CimInstance Win32_Service -Filter "Name='$serviceName'" -ErrorAction SilentlyContinue
+      if ($serviceDiagnostics) {
+        $serviceStatus = 'SCM snapshot: State={0}; StartName={1}; ProcessId={2}; ExitCode={3}; ServiceSpecificExitCode={4}' -f `
+          $serviceDiagnostics.State, $serviceDiagnostics.StartName, $serviceDiagnostics.ProcessId,
+          $serviceDiagnostics.ExitCode, $serviceDiagnostics.ServiceSpecificExitCode
+        Write-Output ('::error title=Installed service SCM state::' + $serviceStatus)
+      }
       $eventDetails = @()
       foreach ($logName in @('System', 'Application')) {
         $events = @(Get-WinEvent -FilterHashtable @{ LogName = $logName; StartTime = $runStartedAt } -ErrorAction SilentlyContinue |
           Where-Object { $_.ProviderName -match 'Service Control Manager|Python' -or
             ($_.Message -and $_.Message.Contains($serviceName)) } |
-          Sort-Object TimeCreated -Descending | Select-Object -First 6)
+          Sort-Object TimeCreated -Descending | Select-Object -First 10)
         foreach ($event in $events) {
           $message = ([string]$event.Message).Replace($syntheticSecret, '[REDACTED]')
           if ($message.Length -gt 500) { $message = $message.Substring(0, 500) }
