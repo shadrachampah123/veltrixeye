@@ -22,6 +22,7 @@ $probeUserCreated = $false
 $runStartedAt = Get-Date
 $syntheticSecret = [guid]::NewGuid().ToString('N') + '-synthetic-only'
 $stage = 'preflight'
+$script:startupDiagnostics = [Collections.Generic.List[string]]::new()
 
 function Write-Evidence([string]$Message) { Write-Output "[installed-provisioning-service] $Message" }
 function Wait-ServiceState([string]$State, [int]$TimeoutSeconds) {
@@ -283,10 +284,85 @@ try {
   Write-Evidence ("Installer registered service identity: {0}" -f $service.StartName)
   Assert-InstalledAcls
 
+  # Capture non-secret configuration and access facts immediately before SCM
+  # start, so a Win32 error can be separated into caller ACL, launch, logon,
+  # file access, registry access, or profile initialization failures.
+  $serviceSid = ([Security.Principal.NTAccount]::new($serviceAccount)).Translate([Security.Principal.SecurityIdentifier]).Value
+  foreach ($verb in @('qc', 'qsidtype', 'sdshow')) {
+    $lines = @(& sc.exe $verb $serviceName 2>&1)
+    $status = $LASTEXITCODE
+    $text = ($lines | ForEach-Object { [string]$_ }) -join '; '
+    $text = $text.Replace($root, '[TEST_ROOT]')
+    $script:startupDiagnostics.Add(("sc {0} exit={1}: {2}" -f $verb, $status, $text))
+  }
+  $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+  $principal = [Security.Principal.WindowsPrincipal]::new($identity)
+  $script:startupDiagnostics.Add(("Caller token: isSystem={0}; adminEnabled={1}; interactive={2}" -f
+    $identity.IsSystem, $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator),
+    (@($identity.Groups | ForEach-Object { $_.Value }) -contains 'S-1-5-4')))
+
+  $service = Get-CimInstance Win32_Service -Filter "Name='$serviceName'"
+  $serviceImage = [string]$service.PathName
+  $serviceImage = $serviceImage.Trim('"')
+  $script:startupDiagnostics.Add(("Service SCM fields: type={0}; startMode={1}; startName={2}; imageExists={3}" -f
+    $service.ServiceType, $service.StartMode, $service.StartName,
+    (Test-Path -LiteralPath $serviceImage -PathType Leaf)))
+  foreach ($filePath in @($root, $bridgeDirectory, $environmentDirectory, $configDirectory, $serviceImage, $servicePython, $configPath)) {
+    if (Test-Path -LiteralPath $filePath) {
+      $fileAcl = Get-Acl -LiteralPath $filePath
+      $serviceAce = @($fileAcl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) |
+        Where-Object { $_.IdentityReference.Value -eq $serviceSid -and $_.AccessControlType -eq [Security.AccessControl.AccessControlType]::Allow })
+      $rights = if ($serviceAce.Count -gt 0) { ($serviceAce | ForEach-Object { [string]$_.FileSystemRights }) -join ',' } else { 'no explicit service-SID allow ACE' }
+      $shownPath = $filePath.Replace($root, '[TEST_ROOT]')
+      $script:startupDiagnostics.Add(("File ACL: {0}; serviceSID={1}" -f $shownPath, $rights))
+    } else {
+      $script:startupDiagnostics.Add(("File missing before SCM start: {0}" -f $filePath.Replace($root, '[TEST_ROOT]')))
+    }
+  }
+  $registryPath = 'HKLM:\SYSTEM\CurrentControlSet\Services\VeltrixEyeMT5Bridge\Parameters'
+  $registryAcl = Get-Acl -LiteralPath $registryPath
+  $registryAce = @($registryAcl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) |
+    Where-Object { $_.IdentityReference.Value -eq $serviceSid -and $_.AccessControlType -eq [Security.AccessControl.AccessControlType]::Allow })
+  $registryRights = if ($registryAce.Count -gt 0) { ($registryAce | ForEach-Object { [string]$_.RegistryRights }) -join ',' } else { 'no explicit service-SID allow ACE' }
+  $script:startupDiagnostics.Add(("Parameters registry ACL: serviceSID={0}" -f $registryRights))
+  $profile = Get-CimInstance Win32_UserProfile -ErrorAction SilentlyContinue | Where-Object { $_.SID -eq $serviceSid }
+  if ($profile) {
+    $script:startupDiagnostics.Add(("Service profile before start: path={0}; loaded={1}; status={2}" -f
+      $profile.LocalPath, $profile.Loaded, $profile.Status))
+  } else {
+    $script:startupDiagnostics.Add('Service profile before start: no Win32_UserProfile entry exists for the service SID.')
+  }
+  $pythonInfo = @(& $servicePython -c 'import sys, win32service; print("python=" + sys.version.split()[0] + "; pywin32=" + str(win32service.__file__) + "; base_prefix=" + sys.base_prefix)' 2>&1)
+  $script:startupDiagnostics.Add(('Python service runtime: ' + (($pythonInfo | ForEach-Object { [string]$_ }) -join '; ').Replace($root, '[TEST_ROOT]')))
+  $openServiceProbe = @'
+import sys
+import win32service
+scm = win32service.OpenSCManager(None, None, win32service.SC_MANAGER_CONNECT)
+svc = None
+try:
+    svc = win32service.OpenService(scm, sys.argv[1], win32service.SERVICE_START | win32service.SERVICE_QUERY_STATUS | win32service.SERVICE_QUERY_CONFIG)
+    print("OpenService SERVICE_START=granted")
+except Exception as exc:
+    print("OpenService SERVICE_START=denied winerror={} type={}".format(getattr(exc, "winerror", None), type(exc).__name__))
+finally:
+    if svc:
+        win32service.CloseServiceHandle(svc)
+    win32service.CloseServiceHandle(scm)
+'@
+  $openServiceOutput = @(& $servicePython -c $openServiceProbe $serviceName 2>&1)
+  $script:startupDiagnostics.Add(('Current-token OpenService probe: ' + (($openServiceOutput | ForEach-Object { [string]$_ }) -join '; ')))
+  foreach ($item in $script:startupDiagnostics) { Write-Evidence $item }
+
   $stage = 'start installed service'
   Start-Service -Name $serviceName
   $service = Wait-ServiceState 'Running' 30
-  Write-Evidence 'Installed service started; provisioning startup verified service SCM account and process-token SID before creating its pipe.'
+  $serviceProcess = Get-CimInstance Win32_Process -Filter ("ProcessId={0}" -f [int]$service.ProcessId) -ErrorAction SilentlyContinue
+  if (-not $serviceProcess) { throw 'SCM reported Running without a queryable service process.' }
+  $serviceOwner = Invoke-CimMethod -InputObject $serviceProcess -MethodName GetOwner -ErrorAction Stop
+  $ownerName = if ($serviceOwner.Domain) { $serviceOwner.Domain + '\' + $serviceOwner.User } else { $serviceOwner.User }
+  Write-Evidence ("Installed process identity: pid={0}; owner={1}; image={2}" -f $service.ProcessId, $ownerName, $serviceProcess.ExecutablePath.Replace($root, '[TEST_ROOT]'))
+  if ($ownerName -cne $serviceAccount) { throw 'Running service process owner did not match the configured virtual service identity.' }
+  Write-Evidence 'Installed service started; provisioning startup also validates the service SID in the actual process token before creating its pipe.'
   $stage = 'verify named-pipe DACL and remote-client rejection'
   Assert-PipeAcl
   $stage = 'verify unprivileged local-client rejection'
@@ -375,8 +451,34 @@ try {
   $failureMessage = ('FAILURE during ' + $stage + ': ' + $_.Exception.GetType().Name + ': ' + $_.Exception.Message)
   $failureMessage = $failureMessage.Replace($syntheticSecret, '[REDACTED]')
   Write-Evidence $failureMessage
+  $stackMessage = ([string]$_.ScriptStackTrace).Replace($syntheticSecret, '[REDACTED]')
+  if ($stackMessage) {
+    $stackAnnotation = $stackMessage.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+    Write-Output ('::error title=Installed service PowerShell stack::' + $stackAnnotation)
+  }
   if ($stage -eq 'start installed service') {
     try {
+      $processDetails = @()
+      $matchingProcesses = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
+        Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($environmentDirectory, [StringComparison]::OrdinalIgnoreCase) })
+      foreach ($processInfo in $matchingProcesses) {
+        $processOwner = Invoke-CimMethod -InputObject $processInfo -MethodName GetOwner -ErrorAction SilentlyContinue
+        $processUser = if ($processOwner.Domain) { $processOwner.Domain + '\' + $processOwner.User } else { $processOwner.User }
+        $processDetails += ('pid={0}; owner={1}; image={2}' -f $processInfo.ProcessId, $processUser,
+          ([string]$processInfo.ExecutablePath).Replace($root, '[TEST_ROOT]'))
+      }
+      if ($processDetails.Count -eq 0) { $processDetails = @('no process under the isolated environment path was present at catch time') }
+      $processAnnotation = ($processDetails -join ' | ').Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+      Write-Output ('::error title=Installed service process snapshot::' + $processAnnotation)
+      $serviceSid = ([Security.Principal.NTAccount]::new($serviceAccount)).Translate([Security.Principal.SecurityIdentifier]).Value
+      $profile = Get-CimInstance Win32_UserProfile -ErrorAction SilentlyContinue | Where-Object { $_.SID -eq $serviceSid }
+      if ($profile) {
+        Write-Output ('::error title=Service profile snapshot::' + ('path={0}; loaded={1}; status={2}' -f $profile.LocalPath, $profile.Loaded, $profile.Status))
+      } else {
+        Write-Output '::error title=Service profile snapshot::no Win32_UserProfile entry for the configured service SID'
+      }
+      $startupText = ($script:startupDiagnostics -join ' | ').Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+      Write-Output ('::error title=Pre-start SCM and access evidence::' + $startupText)
       $exceptionDetails = @()
       $currentException = $_.Exception
       while ($currentException) {
@@ -463,7 +565,9 @@ try {
   Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
   if ($cleanupComplete) {
     Write-Evidence 'Ephemeral service, local probe account, package, and temporary files cleaned up.'
+    Write-Output '::notice title=Installed-service cleanup::Ephemeral service, probe account, and test files cleanup completed.'
   } else {
     Write-Error 'Ephemeral verification cleanup was incomplete; inspect the disposable runner state before disposal.'
+    Write-Output '::error title=Installed-service cleanup::Ephemeral test cleanup was incomplete.'
   }
 }
