@@ -377,12 +377,19 @@ try {
   Write-Evidence $failureMessage
   if ($stage -eq 'start installed service') {
     try {
-      $innerFailure = $_.Exception.InnerException
-      if ($innerFailure) {
-        $innerCode = if ($innerFailure -is [System.ComponentModel.Win32Exception]) { $innerFailure.NativeErrorCode } else { $innerFailure.HResult }
-        $innerMessage = ([string]$innerFailure.Message).Replace($syntheticSecret, '[REDACTED]')
-        Write-Output ('::error title=Service start inner exception::' + $innerFailure.GetType().Name + ' code=' + $innerCode + '; ' + $innerMessage)
+      $exceptionDetails = @()
+      $currentException = $_.Exception
+      while ($currentException) {
+        $nativeCode = if ($currentException -is [System.ComponentModel.Win32Exception]) {
+          $currentException.NativeErrorCode
+        } else { $currentException.HResult }
+        $innerMessage = ([string]$currentException.Message).Replace($syntheticSecret, '[REDACTED]')
+        if ($innerMessage.Length -gt 300) { $innerMessage = $innerMessage.Substring(0, 300) }
+        $exceptionDetails += ('{0} code={1}: {2}' -f $currentException.GetType().Name, $nativeCode, $innerMessage)
+        $currentException = $currentException.InnerException
       }
+      $exceptionAnnotation = ($exceptionDetails -join ' -> ').Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+      Write-Output ('::error title=Service start exception chain::' + $exceptionAnnotation)
       $serviceDiagnostics = Get-CimInstance Win32_Service -Filter "Name='$serviceName'" -ErrorAction SilentlyContinue
       if ($serviceDiagnostics) {
         $serviceStatus = 'SCM snapshot: State={0}; StartName={1}; ProcessId={2}; ExitCode={3}; ServiceSpecificExitCode={4}' -f `
@@ -393,9 +400,11 @@ try {
       $eventDetails = @()
       foreach ($logName in @('System', 'Application')) {
         $events = @(Get-WinEvent -FilterHashtable @{ LogName = $logName; StartTime = $runStartedAt } -ErrorAction SilentlyContinue |
-          Where-Object { $_.ProviderName -match 'Service Control Manager|Python' -or
-            ($_.Message -and $_.Message.Contains($serviceName)) } |
-          Sort-Object TimeCreated -Descending | Select-Object -First 10)
+          Where-Object {
+            ($_.ProviderName -match 'Service Control Manager' -and $_.Message -and $_.Message.Contains($serviceName)) -or
+            ($_.ProviderName -match 'Python|User Profiles' -and $_.Level -le 3) -or
+            ($_.Message -and $_.Message.Contains($serviceName))
+          } | Sort-Object TimeCreated -Descending | Select-Object -First 10)
         foreach ($event in $events) {
           $message = ([string]$event.Message).Replace($syntheticSecret, '[REDACTED]')
           if ($message.Length -gt 500) { $message = $message.Substring(0, 500) }
