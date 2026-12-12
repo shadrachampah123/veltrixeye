@@ -78,7 +78,7 @@ class CredentialProvisioningWindowsApiTests(unittest.TestCase):
         fake_service_sid = lambda _security, _account: current_sid
         test_pipe_name = provisioning.PIPE_NAME + ".test." + uuid.uuid4().hex
         server = provisioning.CredentialProvisioningServer(
-            {"Fixture/WindowsPipe": "text"}, r"NT SERVICE\\VeltrixEyeMT5Bridge", "VeltrixEyePipeProbe",
+            {"Fixture/WindowsPipe": "text"}, r"NT SERVICE\VeltrixEyeMT5Bridge", "VeltrixEyePipeProbe",
         )
         original_pipe_name = provisioning.PIPE_NAME
         with patch.object(provisioning, "PIPE_NAME", test_pipe_name), \

@@ -63,6 +63,10 @@ function Test-BridgeRemoteAddress([string]$Value) {
 
 function Assert-BridgeConfig($Config) {
   if ($null -eq $Config) { throw 'Bridge configuration is required.' }
+  $startupMode = $Config.PSObject.Properties['BRIDGE_STARTUP_MODE']
+  if ($null -ne $startupMode -and ($startupMode.Value -isnot [string] -or $startupMode.Value -cne 'execution')) {
+    throw 'Execution installer configuration must select execution mode or omit BRIDGE_STARTUP_MODE.'
+  }
   foreach ($name in @('BRIDGE_ACCOUNT_REF', 'BRIDGE_BROKER', 'BRIDGE_SERVER', 'BRIDGE_DATABASE_PATH',
       'BRIDGE_TLS_CERT', 'BRIDGE_TLS_KEY', 'BRIDGE_CLIENT_CA', 'MT5_TERMINAL_PATH',
       'MT5_CREDENTIAL_TARGET', 'MT5_LOGIN', 'BRIDGE_HOST', 'BRIDGE_PORT', 'BRIDGE_SERVICE_ACCOUNT')) {
@@ -119,6 +123,28 @@ function Assert-BridgeConfig($Config) {
   }
 }
 
+function Assert-BridgeProvisioningOnlyConfig($Config) {
+  if ($null -eq $Config) { throw 'Provisioning-only configuration is required.' }
+  $allowedNames = @('BRIDGE_STARTUP_MODE', 'BRIDGE_SERVICE_ACCOUNT', 'BRIDGE_PROVISIONING_ONLY_TARGET', 'BRIDGE_MUTATIONS_ENABLED')
+  foreach ($property in $Config.PSObject.Properties) {
+    if ($property.Name -cnotin $allowedNames) { throw 'Provisioning-only configuration contains execution settings.' }
+    if ($property.Value -isnot [string]) { throw 'Provisioning-only configuration values must be strings.' }
+  }
+  if ($Config.BRIDGE_STARTUP_MODE -cne 'provisioning-only') {
+    throw 'Provisioning-only installer requires BRIDGE_STARTUP_MODE=provisioning-only.'
+  }
+  if (-not (Test-BridgeServiceAccount $Config.BRIDGE_SERVICE_ACCOUNT)) {
+    throw 'BRIDGE_SERVICE_ACCOUNT must be the bridge virtual service identity or a dedicated domain gMSA.'
+  }
+  if ($Config.BRIDGE_PROVISIONING_ONLY_TARGET -cnotmatch '^VeltrixEye/Verification/[A-Za-z0-9._/-]{1,220}$') {
+    throw 'BRIDGE_PROVISIONING_ONLY_TARGET must use the dedicated verification namespace.'
+  }
+  $mutations = $Config.PSObject.Properties['BRIDGE_MUTATIONS_ENABLED']
+  if ($null -ne $mutations -and $mutations.Value -cne 'false') {
+    throw 'Provisioning-only configuration must keep BRIDGE_MUTATIONS_ENABLED=false.'
+  }
+}
+
 function Assert-BridgeFirewallInputs([string[]]$RemoteAddress, [string]$LocalAddress, [int]$Port) {
   if ($Port -lt 1 -or $Port -gt 65535) { throw 'Firewall port is invalid.' }
   if ($null -eq $RemoteAddress -or $RemoteAddress.Count -eq 0) { throw 'A non-empty private remote allowlist is mandatory.' }
@@ -138,5 +164,5 @@ function Assert-BridgeFirewallListenerMatch($Config, [string]$LocalAddress, [int
 }
 
 Export-ModuleMember -Function ConvertTo-StrictIPv4Address, Test-BridgeServiceAccount, Test-BridgeApprovedDemoBinding,
-  Test-BridgePrivateIPv4, Test-BridgeBindAddress, Test-BridgeRemoteAddress, Assert-BridgeConfig, Assert-BridgeFirewallInputs,
+  Test-BridgePrivateIPv4, Test-BridgeBindAddress, Test-BridgeRemoteAddress, Assert-BridgeConfig, Assert-BridgeProvisioningOnlyConfig, Assert-BridgeFirewallInputs,
   Assert-BridgeFirewallListenerMatch

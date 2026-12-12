@@ -2,9 +2,9 @@
 param(
   [Parameter(Mandatory = $true)][string]$BridgeDirectory,
   [Parameter(Mandatory = $true)][string]$ConfigFile,
-  [Parameter(Mandatory = $true)][string]$JournalDirectory,
-  [Parameter(Mandatory = $true)][string]$CertificateDirectory,
-  [Parameter(Mandatory = $true)][string]$TerminalDirectory,
+  [string]$JournalDirectory,
+  [string]$CertificateDirectory,
+  [string]$TerminalDirectory,
   [Parameter(Mandatory = $true)][string]$PythonExecutable,
   [string]$ServiceAccount = 'NT SERVICE\VeltrixEyeMT5Bridge'
 )
@@ -48,7 +48,7 @@ Assert-Administrator
 if (-not (Test-BridgeServiceAccount $ServiceAccount)) {
   throw 'Use NT SERVICE\VeltrixEyeMT5Bridge or a dedicated domain gMSA (DOMAIN\account$).'
 }
-foreach ($path in @($BridgeDirectory, $ConfigFile, $JournalDirectory, $CertificateDirectory, $TerminalDirectory, $PythonExecutable)) {
+foreach ($path in @($BridgeDirectory, $ConfigFile, $PythonExecutable)) {
   if (-not (Test-Path -LiteralPath $path)) { throw "Required deployment path does not exist: $path" }
 }
 $pythonScriptsDirectory = Split-Path -Parent $PythonExecutable
@@ -59,39 +59,56 @@ $pythonEnvironmentDirectory = Split-Path -Parent $pythonScriptsDirectory
 foreach ($file in @('bridge.py', 'service_runtime.py', 'windows_service.py', 'journal_backup.py', 'provision_credential.py', 'credential_provisioning.py')) {
   if (-not (Test-Path -LiteralPath (Join-Path $BridgeDirectory $file))) { throw "Bridge package is incomplete: $file" }
 }
-& $PythonExecutable -c 'import MetaTrader5, win32cred, win32serviceutil; from cryptography.hazmat.primitives.ciphers.aead import AESGCM'
-if ($LASTEXITCODE -ne 0) { throw 'Required Windows bridge dependencies failed import preflight; terminal was not initialized.' }
 try {
   $config = Get-Content -LiteralPath $ConfigFile -Raw | ConvertFrom-Json -ErrorAction Stop
-  Assert-BridgeConfig $config
+  $modeProperty = $config.PSObject.Properties['BRIDGE_STARTUP_MODE']
+  $startupMode = if ($null -eq $modeProperty) { 'execution' } else { $modeProperty.Value }
+  if ($startupMode -ceq 'provisioning-only') {
+    Assert-BridgeProvisioningOnlyConfig $config
+    $requiredDeploymentPaths = @()
+    $deploymentRoots = @($BridgeDirectory, $pythonEnvironmentDirectory)
+    & $PythonExecutable -c 'import win32cred, win32serviceutil; from credential_provisioning import CredentialProvisioningServer'
+    if ($LASTEXITCODE -ne 0) { throw 'Provisioning-only Windows dependencies failed import preflight.' }
+  } elseif ($startupMode -ceq 'execution') {
+    Assert-BridgeConfig $config
+    $requiredDeploymentPaths = @($JournalDirectory, $CertificateDirectory, $TerminalDirectory)
+    foreach ($path in $requiredDeploymentPaths) {
+      if (-not $path -or -not (Test-Path -LiteralPath $path)) { throw 'Required execution deployment path does not exist.' }
+    }
+    foreach ($file in @($config.MT5_TERMINAL_PATH, $config.BRIDGE_TLS_CERT, $config.BRIDGE_TLS_KEY, $config.BRIDGE_CLIENT_CA)) {
+      if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw 'Configured terminal/certificate file is missing.' }
+    }
+    $deploymentRoots = @($BridgeDirectory, $JournalDirectory, $CertificateDirectory, $pythonEnvironmentDirectory) | ForEach-Object { [IO.Path]::GetFullPath($_).TrimEnd([IO.Path]::DirectorySeparatorChar, [IO.Path]::AltDirectorySeparatorChar) }
+    if ([IO.Path]::GetFullPath((Split-Path -Parent $config.BRIDGE_DATABASE_PATH)).TrimEnd('\') -ine [IO.Path]::GetFullPath($JournalDirectory).TrimEnd('\')) {
+      throw 'Journal directory does not match BRIDGE_DATABASE_PATH parent.'
+    }
+    foreach ($file in @($config.BRIDGE_TLS_CERT, $config.BRIDGE_TLS_KEY, $config.BRIDGE_CLIENT_CA)) {
+      if ([IO.Path]::GetFullPath((Split-Path -Parent $file)).TrimEnd('\') -ine [IO.Path]::GetFullPath($CertificateDirectory).TrimEnd('\')) {
+        throw 'Certificate paths must be directly inside CertificateDirectory.'
+      }
+    }
+    if ([IO.Path]::GetFullPath((Split-Path -Parent $config.MT5_TERMINAL_PATH)).TrimEnd('\') -ine [IO.Path]::GetFullPath($TerminalDirectory).TrimEnd('\')) {
+      throw 'Configured terminal executable must be directly inside TerminalDirectory.'
+    }
+    & $PythonExecutable -c 'import MetaTrader5, win32cred, win32serviceutil; from cryptography.hazmat.primitives.ciphers.aead import AESGCM'
+    if ($LASTEXITCODE -ne 0) { throw 'Required Windows bridge dependencies failed import preflight; terminal was not initialized.' }
+  } else {
+    throw 'BRIDGE_STARTUP_MODE must be execution or provisioning-only.'
+  }
   if ($config.BRIDGE_SERVICE_ACCOUNT -cne $ServiceAccount) {
     throw 'Config BRIDGE_SERVICE_ACCOUNT must exactly match the requested SCM service account.'
   }
-  foreach ($file in @($config.MT5_TERMINAL_PATH, $config.BRIDGE_TLS_CERT, $config.BRIDGE_TLS_KEY, $config.BRIDGE_CLIENT_CA)) {
-    if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw 'Configured terminal/certificate file is missing.' }
-  }
   $normalize = { param([string]$Path) [IO.Path]::GetFullPath($Path).TrimEnd([IO.Path]::DirectorySeparatorChar, [IO.Path]::AltDirectorySeparatorChar) }
-  $deploymentRoots = @($BridgeDirectory, $JournalDirectory, $CertificateDirectory, $pythonEnvironmentDirectory) | ForEach-Object { & $normalize $_ }
+  $deploymentRoots = @($deploymentRoots | ForEach-Object { & $normalize $_ })
   for ($i = 0; $i -lt $deploymentRoots.Count; $i++) {
     for ($j = $i + 1; $j -lt $deploymentRoots.Count; $j++) {
       $left = $deploymentRoots[$i].TrimEnd('\') + '\'
       $right = $deploymentRoots[$j].TrimEnd('\') + '\'
       if ($deploymentRoots[$i] -ieq $deploymentRoots[$j] -or $left.StartsWith($right, [StringComparison]::OrdinalIgnoreCase) -or
           $right.StartsWith($left, [StringComparison]::OrdinalIgnoreCase)) {
-        throw 'Bridge, journal, certificate and virtual-environment paths must be separate dedicated deployment roots.'
+        throw 'Bridge and virtual-environment roots must be separate dedicated deployment roots.'
       }
     }
-  }
-  if (& $normalize (Split-Path -Parent $config.BRIDGE_DATABASE_PATH) -ine (& $normalize $JournalDirectory)) {
-    throw 'Journal directory does not match BRIDGE_DATABASE_PATH parent.'
-  }
-  foreach ($file in @($config.BRIDGE_TLS_CERT, $config.BRIDGE_TLS_KEY, $config.BRIDGE_CLIENT_CA)) {
-    if ((& $normalize (Split-Path -Parent $file)) -ine (& $normalize $CertificateDirectory)) {
-      throw 'Certificate paths must be directly inside CertificateDirectory.'
-    }
-  }
-  if ((& $normalize (Split-Path -Parent $config.MT5_TERMINAL_PATH)) -ine (& $normalize $TerminalDirectory)) {
-    throw 'Configured terminal executable must be directly inside TerminalDirectory.'
   }
 } catch {
   throw 'Bridge configuration is invalid or unsafe; no service was installed.'
@@ -120,22 +137,24 @@ try {
   New-ItemProperty -Path $parametersPath -Name ConfigFile -Value (Resolve-Path -LiteralPath $ConfigFile).Path `
     -PropertyType String -Force | Out-Null
   $serviceSid = "NT SERVICE\$serviceName"
-  $terminalLockDirectory = Join-Path $env:ProgramData 'VeltrixEye\locks'
-  New-Item -ItemType Directory -Path $terminalLockDirectory -Force | Out-Null
+  $protectedDirectories = @($BridgeDirectory, $pythonEnvironmentDirectory)
+  if ($startupMode -ceq 'execution') {
+    $terminalLockDirectory = Join-Path $env:ProgramData 'VeltrixEye\locks'
+    New-Item -ItemType Directory -Path $terminalLockDirectory -Force | Out-Null
+    $protectedDirectories += @($JournalDirectory, $CertificateDirectory, $terminalLockDirectory)
+  }
   $script:AclSnapshots.Clear()
-  foreach ($pathToProtect in @($BridgeDirectory, $pythonEnvironmentDirectory, $JournalDirectory, $CertificateDirectory, $terminalLockDirectory, $ConfigFile)) {
-    Save-DeploymentAcl $pathToProtect
-  }
-  foreach ($directoryToReset in @($BridgeDirectory, $pythonEnvironmentDirectory, $JournalDirectory, $CertificateDirectory, $terminalLockDirectory)) {
-    Invoke-Icacls $directoryToReset @('/reset', '/T')
-  }
+  foreach ($pathToProtect in @($protectedDirectories + @($ConfigFile))) { Save-DeploymentAcl $pathToProtect }
+  foreach ($directoryToReset in $protectedDirectories) { Invoke-Icacls $directoryToReset @('/reset', '/T') }
   Invoke-Icacls $ConfigFile @('/reset')
-  Invoke-Icacls $terminalLockDirectory @('/inheritance:r', '/grant:r', '*S-1-5-32-544:(OI)(CI)F', '*S-1-5-18:(OI)(CI)F', "${serviceSid}:(OI)(CI)M")
   Invoke-Icacls $BridgeDirectory @('/inheritance:r', '/grant:r', '*S-1-5-32-544:(OI)(CI)F', '*S-1-5-18:(OI)(CI)F', "${serviceSid}:(OI)(CI)RX", '/T')
   Invoke-Icacls $pythonEnvironmentDirectory @('/inheritance:r', '/grant:r', '*S-1-5-32-544:(OI)(CI)F', '*S-1-5-18:(OI)(CI)F', "${serviceSid}:(OI)(CI)RX", '/T')
   Invoke-Icacls $ConfigFile @('/inheritance:r', '/grant:r', '*S-1-5-32-544:F', '*S-1-5-18:F', "${serviceSid}:R")
-  Invoke-Icacls $JournalDirectory @('/inheritance:r', '/grant:r', '*S-1-5-32-544:(OI)(CI)F', '*S-1-5-18:(OI)(CI)F', "${serviceSid}:(OI)(CI)M", '/T')
-  Invoke-Icacls $CertificateDirectory @('/inheritance:r', '/grant:r', '*S-1-5-32-544:(OI)(CI)F', '*S-1-5-18:(OI)(CI)F', "${serviceSid}:(OI)(CI)RX", '/T')
+  if ($startupMode -ceq 'execution') {
+    Invoke-Icacls $terminalLockDirectory @('/inheritance:r', '/grant:r', '*S-1-5-32-544:(OI)(CI)F', '*S-1-5-18:(OI)(CI)F', "${serviceSid}:(OI)(CI)M")
+    Invoke-Icacls $JournalDirectory @('/inheritance:r', '/grant:r', '*S-1-5-32-544:(OI)(CI)F', '*S-1-5-18:(OI)(CI)F', "${serviceSid}:(OI)(CI)M", '/T')
+    Invoke-Icacls $CertificateDirectory @('/inheritance:r', '/grant:r', '*S-1-5-32-544:(OI)(CI)F', '*S-1-5-18:(OI)(CI)F', "${serviceSid}:(OI)(CI)RX", '/T')
+  }
 } catch {
   $aclRollbackFailures = Restore-DeploymentAcls
   # This service name was confirmed absent before installation. If pywin32

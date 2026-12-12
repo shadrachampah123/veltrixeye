@@ -68,7 +68,20 @@ def encode_request(target: str, kind: str, secret: str) -> bytes:
     return struct.pack("<I", len(body)) + body
 
 
-def decode_request(frame: bytes, allowed_targets: dict[str, str]) -> tuple[str, bytes]:
+def encode_delete_request(target: str) -> bytes:
+    if not isinstance(target, str) or not target or len(target) > 256:
+        raise ValueError("credential target is invalid")
+    body = json.dumps(
+        {"protocol": PROTOCOL, "operation": "delete", "target": target},
+        separators=(",", ":"), ensure_ascii=True, allow_nan=False,
+    ).encode("utf-8")
+    if len(body) > MAX_FRAME_BYTES:
+        raise ValueError("credential request is too large")
+    return struct.pack("<I", len(body)) + body
+
+
+def decode_request(frame: bytes, allowed_targets: dict[str, str],
+                   deletable_targets: frozenset[str] = frozenset()) -> tuple[str, str, bytes | None]:
     if not isinstance(frame, bytes) or len(frame) < 4 or len(frame) > MAX_FRAME_BYTES + 4:
         raise ValueError("credential request frame is invalid")
     length = struct.unpack("<I", frame[:4])[0]
@@ -81,18 +94,23 @@ def decode_request(frame: bytes, allowed_targets: dict[str, str]) -> tuple[str, 
         )
     except (UnicodeError, json.JSONDecodeError, TypeError):
         raise ValueError("credential request JSON is invalid") from None
-    if not isinstance(request, dict) or set(request) != {"protocol", "target", "kind", "secret"}:
+    if not isinstance(request, dict) or request.get("protocol") != PROTOCOL:
         raise ValueError("credential request fields are invalid")
-    if request["protocol"] != PROTOCOL:
-        raise ValueError("credential request protocol is unsupported")
-    target, kind, secret = request["target"], request["kind"], request["secret"]
-    if not isinstance(target, str) or target not in allowed_targets:
-        raise ValueError("credential target is not configured for this service")
-    if not isinstance(kind, str) or kind != allowed_targets[target]:
-        raise ValueError("credential kind does not match the configured target")
-    if not isinstance(secret, str):
-        raise ValueError("credential value is invalid")
-    return target, credential_blob(kind, secret)
+    if set(request) == {"protocol", "target", "kind", "secret"}:
+        target, kind, secret = request["target"], request["kind"], request["secret"]
+        if not isinstance(target, str) or target not in allowed_targets:
+            raise ValueError("credential target is not configured for this service")
+        if not isinstance(kind, str) or kind != allowed_targets[target]:
+            raise ValueError("credential kind does not match the configured target")
+        if not isinstance(secret, str):
+            raise ValueError("credential value is invalid")
+        return "store", target, credential_blob(kind, secret)
+    if set(request) == {"protocol", "operation", "target"} and request["operation"] == "delete":
+        target = request["target"]
+        if not isinstance(target, str) or target not in deletable_targets:
+            raise ValueError("credential target is not configured for deletion")
+        return "delete", target, None
+    raise ValueError("credential request operation is unsupported")
 
 
 def encode_response(ok: bool, code: str) -> bytes:
@@ -238,8 +256,11 @@ class CredentialProvisioningServer:
     """One-request, admin-authenticated local pipe hosted by the bridge service."""
 
     def __init__(self, allowed_targets: dict[str, str], expected_service_account: str,
-                 service_name: str = SERVICE_NAME):
+                 service_name: str = SERVICE_NAME, deletable_targets: frozenset[str] = frozenset()):
         self.allowed_targets = dict(allowed_targets)
+        self.deletable_targets = frozenset(deletable_targets)
+        if not self.deletable_targets.issubset(self.allowed_targets):
+            raise ValueError("deletable credential targets must also be configured")
         self.expected_service_account = expected_service_account
         self.service_name = service_name
         self._stop = threading.Event()
@@ -367,22 +388,37 @@ class CredentialProvisioningServer:
             stage = "authenticate-client"
             _authenticate_administrator(pipe, win32api, win32con, win32pipe, win32security)
             stage = "decode-request"
-            target, blob = decode_request(header + body, self.allowed_targets)
-            stage = "write-credential"
-            win32cred.CredWrite({
-                "Type": win32cred.CRED_TYPE_GENERIC,
-                "TargetName": target,
-                "CredentialBlob": blob,
-                "Persist": win32cred.CRED_PERSIST_LOCAL_MACHINE,
-                "UserName": "VeltrixEye MT5 bridge service",
-            }, 0)
-            stage = "read-back-credential"
-            verified = win32cred.CredRead(target, win32cred.CRED_TYPE_GENERIC)
-            stored_blob = verified.get("CredentialBlob") if isinstance(verified, dict) else None
-            if (not isinstance(stored_blob, bytes) or verified.get("Type") != win32cred.CRED_TYPE_GENERIC
-                    or verified.get("TargetName") != target or not hmac.compare_digest(stored_blob, blob)):
-                raise RuntimeError("Credential Manager write verification failed")
-            response = encode_response(True, "stored")
+            operation, target, blob = decode_request(header + body, self.allowed_targets, self.deletable_targets)
+            if operation == "store":
+                stage = "write-credential"
+                win32cred.CredWrite({
+                    "Type": win32cred.CRED_TYPE_GENERIC,
+                    "TargetName": target,
+                    "CredentialBlob": blob,
+                    "Persist": win32cred.CRED_PERSIST_LOCAL_MACHINE,
+                    "UserName": "VeltrixEye MT5 bridge service",
+                }, 0)
+                stage = "read-back-credential"
+                verified = win32cred.CredRead(target, win32cred.CRED_TYPE_GENERIC)
+                stored_blob = verified.get("CredentialBlob") if isinstance(verified, dict) else None
+                if (not isinstance(stored_blob, bytes) or verified.get("Type") != win32cred.CRED_TYPE_GENERIC
+                        or verified.get("TargetName") != target or not hmac.compare_digest(stored_blob, blob)):
+                    raise RuntimeError("Credential Manager write verification failed")
+                response = encode_response(True, "stored")
+            elif operation == "delete":
+                stage = "delete-credential"
+                win32cred.CredDelete(target, win32cred.CRED_TYPE_GENERIC, 0)
+                stage = "verify-deleted-credential"
+                try:
+                    win32cred.CredRead(target, win32cred.CRED_TYPE_GENERIC)
+                except Exception as exc:
+                    if getattr(exc, "winerror", None) != 1168:  # ERROR_NOT_FOUND
+                        raise
+                else:
+                    raise RuntimeError("Credential Manager deletion verification failed")
+                response = encode_response(True, "deleted")
+            else:  # decoder is deliberately closed over the supported operations.
+                raise ValueError("credential request operation is unsupported")
         except PermissionError as exc:
             attribute = getattr(exc, "name", None)
             self._client_failure = (type(exc).__name__, getattr(exc, "winerror", None), stage,
@@ -420,10 +456,9 @@ class CredentialProvisioningServer:
                                         attribute if isinstance(attribute, str) else None)
 
 
-def provision_from_operator(target: str, kind: str, secret: str) -> None:
+def _send_operator_request(request: bytes) -> None:
     if os.name != "nt":
         raise RuntimeError("credential provisioning requires Windows")
-    request = encode_request(target, kind, secret)
     pywintypes, _win32api, win32con, win32file, win32pipe, _win32security, _win32cred = _win32_modules()
     try:
         win32pipe.WaitNamedPipe(PIPE_NAME, 5_000)
@@ -445,5 +480,19 @@ def provision_from_operator(target: str, kind: str, secret: str) -> None:
             pipe.Close()
     except pywintypes.error:
         raise RuntimeError("service credential provisioning endpoint is unavailable") from None
+
+
+def provision_from_operator(target: str, kind: str, secret: str) -> None:
+    request = encode_request(target, kind, secret)
+    try:
+        _send_operator_request(request)
+    finally:
+        request = b""
+
+
+def delete_from_operator(target: str) -> None:
+    request = encode_delete_request(target)
+    try:
+        _send_operator_request(request)
     finally:
         request = b""

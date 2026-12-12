@@ -12,7 +12,7 @@ function Assert-Throws([scriptblock]$Action, [string]$Message) {
 
 Assert-True (Test-BridgeServiceAccount 'NT SERVICE\VeltrixEyeMT5Bridge') 'virtual service identity is accepted'
 Assert-True (Test-BridgeServiceAccount 'EXAMPLE\mt5bridge$') 'standard single-backslash domain gMSA identity is accepted'
-foreach ($account in @('LocalSystem', 'NT AUTHORITY\SYSTEM', 'EXAMPLE\ordinary-user', 'EXAMPLE\user password', 'EXAMPLE\\mt5bridge$', '\\EXAMPLE\mt5bridge$', 'EXAMPLE\mt5bridge$$')) {
+foreach ($account in @('LocalSystem', 'NT AUTHORITY\SYSTEM', 'EXAMPLE\ordinary-user', 'EXAMPLE\user password', 'EXAMPLE\mt5bridge$', '\\EXAMPLE\mt5bridge$', 'EXAMPLE\mt5bridge$$')) {
   Assert-True (-not (Test-BridgeServiceAccount $account)) "unsafe service account rejected: $account"
 }
 
@@ -69,4 +69,20 @@ Assert-Throws { Assert-BridgeFirewallListenerMatch $config $config.BRIDGE_HOST 9
 Assert-Throws { Assert-BridgeFirewallListenerMatch $config '127.0.0.2' ([int]$config.BRIDGE_PORT) } 'listener address mismatch rejected'
 & $validationModule { $script:ApprovedExnessDemoBindings = @() }
 Assert-Throws { Assert-BridgeConfig $config } 'unverified broker/server configuration remains blocked'
+$provisioningConfig = [pscustomobject]@{
+  BRIDGE_STARTUP_MODE = 'provisioning-only'
+  BRIDGE_SERVICE_ACCOUNT = 'NT SERVICE\VeltrixEyeMT5Bridge'
+  BRIDGE_PROVISIONING_ONLY_TARGET = 'VeltrixEye/Verification/ci-synthetic'
+  BRIDGE_MUTATIONS_ENABLED = 'false'
+}
+Assert-BridgeProvisioningOnlyConfig $provisioningConfig
+$provisioningConfig | Add-Member -NotePropertyName BRIDGE_BROKER -NotePropertyValue 'Fixture Broker'
+Assert-Throws { Assert-BridgeProvisioningOnlyConfig $provisioningConfig } 'provisioning-only mode rejects execution settings'
+$provisioningConfig = [pscustomobject]@{
+  BRIDGE_STARTUP_MODE = 'provisioning-only'
+  BRIDGE_SERVICE_ACCOUNT = 'NT SERVICE\VeltrixEyeMT5Bridge'
+  BRIDGE_PROVISIONING_ONLY_TARGET = 'VeltrixEye/MT5/RealPassword'
+  BRIDGE_MUTATIONS_ENABLED = 'false'
+}
+Assert-Throws { Assert-BridgeProvisioningOnlyConfig $provisioningConfig } 'provisioning-only target outside verification namespace rejected'
 Write-Output 'Bridge PowerShell validation checks passed.'

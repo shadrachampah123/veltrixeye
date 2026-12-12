@@ -14,6 +14,7 @@ from credential_provisioning import (
     credential_blob,
     decode_request,
     decode_response,
+    encode_delete_request,
     encode_request,
     encode_response,
 )
@@ -32,12 +33,25 @@ class CredentialProvisioningProtocolTests(unittest.TestCase):
         frame = encode_request("Fixture/Password", "text", "fixture-only-secret")
         self.assertLessEqual(struct.unpack("<I", frame[:4])[0], MAX_FRAME_BYTES)
         self.assertEqual(decode_request(frame, {"Fixture/Password": "text"}),
-                         ("Fixture/Password", b"fixture-only-secret"))
+                         ("store", "Fixture/Password", b"fixture-only-secret"))
         with self.assertRaisesRegex(ValueError, "not configured"):
             decode_request(frame, {"Fixture/Other": "text"})
         with self.assertRaisesRegex(ValueError, "kind"):
             decode_request(encode_request("Fixture/Password", "text", "fixture-only-secret"),
                            {"Fixture/Password": "aes256"})
+
+    def test_delete_operation_is_allowlisted_and_cannot_select_execution_mode(self):
+        frame = encode_delete_request("VeltrixEye/Verification/test-target")
+        self.assertEqual(decode_request(frame, {"VeltrixEye/Verification/test-target": "text"},
+                                        frozenset({"VeltrixEye/Verification/test-target"})),
+                         ("delete", "VeltrixEye/Verification/test-target", None))
+        with self.assertRaisesRegex(ValueError, "deletion"):
+            decode_request(frame, {"VeltrixEye/Verification/test-target": "text"})
+        body = json.dumps({"protocol": PROTOCOL, "operation": "execution",
+                           "target": "VeltrixEye/Verification/test-target"}).encode()
+        with self.assertRaisesRegex(ValueError, "unsupported"):
+            decode_request(struct.pack("<I", len(body)) + body,
+                           {"VeltrixEye/Verification/test-target": "text"})
 
     def test_rejects_duplicate_keys_unknown_fields_bad_framing_and_protocol(self):
         bad_bodies = [
@@ -87,6 +101,42 @@ class CredentialProvisioningProtocolTests(unittest.TestCase):
         self.assertEqual(cred.row["TargetName"], "Fixture/Password")
         decode_response(io.response)
 
+    def test_provisioning_only_delete_removes_only_its_configured_target(self):
+        target = "VeltrixEye/Verification/test-target"
+        request = encode_delete_request(target) + RESPONSE_ACK
+
+        class FakePipeIo:
+            def __init__(self):
+                self.remaining = request
+                self.response = None
+            def ReadFile(self, _pipe, count):
+                chunk, self.remaining = self.remaining[:count], self.remaining[count:]
+                return 0, chunk
+            def WriteFile(self, _pipe, response): self.response = response
+
+        class FakeCred:
+            CRED_TYPE_GENERIC = 1
+            def __init__(self): self.targets = {target: b"synthetic"}; self.deleted = []
+            def CredDelete(self, name, _kind, _flags):
+                self.deleted.append(name)
+                self.targets.pop(name, None)
+            def CredRead(self, name, _kind):
+                if name in self.targets:
+                    return {"TargetName": name, "CredentialBlob": self.targets[name], "Type": 1}
+                error = RuntimeError("not found")
+                error.winerror = 1168
+                raise error
+
+        io, cred = FakePipeIo(), FakeCred()
+        security = type("FakeSecurity", (), {"RevertToSelf": staticmethod(lambda: None)})()
+        server = CredentialProvisioningServer({target: "text"}, r"NT SERVICE\VeltrixEyeMT5Bridge",
+                                              deletable_targets=frozenset({target}))
+        with patch("credential_provisioning._authenticate_administrator"):
+            server._handle_client(object(), object(), object(), io, object(), security, cred)
+        self.assertEqual(cred.deleted, [target])
+        self.assertEqual(cred.targets, {})
+        decode_response(io.response)
+
     def test_unelevated_pipe_client_gets_fixed_refusal_without_credential_write(self):
         request = encode_request("Fixture/Password", "text", "fixture-only-secret") + RESPONSE_ACK
 
@@ -109,7 +159,7 @@ class CredentialProvisioningProtocolTests(unittest.TestCase):
 
         io, cred = FakePipeIo(), FakeCred()
         security = type("FakeSecurity", (), {"RevertToSelf": staticmethod(lambda: None)})()
-        server = CredentialProvisioningServer({"Fixture/Password": "text"}, r"NT SERVICE\\VeltrixEyeMT5Bridge")
+        server = CredentialProvisioningServer({"Fixture/Password": "text"}, r"NT SERVICE\VeltrixEyeMT5Bridge")
         with patch("credential_provisioning._authenticate_administrator", side_effect=PermissionError("not elevated")):
             server._handle_client(object(), object(), object(), io, object(), security, cred)
         self.assertIsNone(cred.row)
@@ -143,7 +193,7 @@ class CredentialProvisioningProtocolTests(unittest.TestCase):
         fake_con = SimpleNamespace(TOKEN_QUERY=8, TOKEN_DUPLICATE=2)
         with patch.dict(sys.modules, {"win32service": fake_service}):
             _verify_service_identity(account, "VeltrixEyeMT5Bridge", fake_api, fake_con, fake_security)
-            fake_service.QueryServiceConfig = lambda _service: (0, 0, 0, "", "", 0, (), "EXAMPLE\\other$", "Bridge")
+            fake_service.QueryServiceConfig = lambda _service: (0, 0, 0, "", "", 0, (), "EXAMPLE\other$", "Bridge")
             with self.assertRaisesRegex(RuntimeError, "SCM service account"):
                 _verify_service_identity(account, "VeltrixEyeMT5Bridge", fake_api, fake_con, fake_security)
 

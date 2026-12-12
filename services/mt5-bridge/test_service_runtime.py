@@ -12,7 +12,8 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
-from bridge import _service_environment, create_tls_server, env_config, mutation_enablement_allowed, validate_bind_host
+from bridge import (_service_environment, create_tls_server, env_config, mutation_enablement_allowed,
+                    provisioning_only_settings, run_bridge, service_startup_mode, validate_bind_host)
 from service_runtime import BridgeInstanceLock, serve_until_stopped
 
 
@@ -208,6 +209,67 @@ class WindowsServiceRuntimeTests(unittest.TestCase):
                 marker.write("reconciliation_required=true\\n")
             self.assertFalse(mutation_enablement_allowed(database, True))
             self.assertFalse(mutation_enablement_allowed(database, False))
+
+    def test_provisioning_only_settings_are_closed_synthetic_and_mutation_off(self):
+        values = {
+            "BRIDGE_STARTUP_MODE": "provisioning-only",
+            "BRIDGE_SERVICE_ACCOUNT": r"NT SERVICE\VeltrixEyeMT5Bridge",
+            "BRIDGE_PROVISIONING_ONLY_TARGET": "VeltrixEye/Verification/test-run",
+        }
+        self.assertEqual(service_startup_mode(values), "provisioning-only")
+        self.assertEqual(provisioning_only_settings(values),
+                         (r"NT SERVICE\VeltrixEyeMT5Bridge", "VeltrixEye/Verification/test-run"))
+        with_runtime_paths = {**values, "SystemRoot": r"C:\Windows", "ProgramData": r"C:\ProgramData"}
+        self.assertEqual(provisioning_only_settings(with_runtime_paths),
+                         (r"NT SERVICE\VeltrixEyeMT5Bridge", "VeltrixEye/Verification/test-run"))
+        for invalid in (
+                {**values, "BRIDGE_BROKER": "Fixture"},
+                {**values, "BRIDGE_MUTATIONS_ENABLED": "true"},
+                {**values, "BRIDGE_PROVISIONING_ONLY_TARGET": "VeltrixEye/MT5/Password"},
+                {**values, "BRIDGE_STARTUP_MODE": "unknown"}):
+            with self.subTest(invalid=invalid), self.assertRaises(RuntimeError):
+                provisioning_only_settings(invalid)
+
+    def test_provisioning_only_run_never_constructs_execution_or_terminal_components(self):
+        from unittest.mock import patch
+        events = []
+        environment = {
+            "BRIDGE_STARTUP_MODE": "provisioning-only",
+            "BRIDGE_SERVICE_ACCOUNT": r"NT SERVICE\VeltrixEyeMT5Bridge",
+            "BRIDGE_PROVISIONING_ONLY_TARGET": "VeltrixEye/Verification/test-run",
+        }
+        stop = threading.Event()
+        stop.set()
+
+        class Provisioner:
+            def __init__(self, targets, account, service_name="VeltrixEyeMT5Bridge", deletable_targets=frozenset()):
+                events.append(("constructed", targets, account, service_name, deletable_targets))
+            def start(self): events.append("pipe-start")
+            def stop(self, timeout_seconds): events.append(("pipe-stop", timeout_seconds))
+
+        with patch("bridge._service_environment", return_value=environment), \
+             patch("credential_provisioning.CredentialProvisioningServer", Provisioner), \
+             patch("bridge.env_config", side_effect=AssertionError("execution config was evaluated")), \
+             patch("bridge.MetaTrader5Terminal", side_effect=AssertionError("MT5 was initialized")), \
+             patch("bridge.BridgeService", side_effect=AssertionError("order service was initialized")), \
+             patch("bridge.create_tls_server", side_effect=AssertionError("execution listener was initialized")):
+            run_bridge(stop)
+        self.assertEqual(events[0], ("constructed", {"VeltrixEye/Verification/test-run": "text"},
+                                     r"NT SERVICE\VeltrixEyeMT5Bridge", "VeltrixEyeMT5Bridge",
+                                     frozenset({"VeltrixEye/Verification/test-run"})))
+        self.assertEqual(events[1:], ["pipe-start", ("pipe-stop", 5.0)])
+
+    def test_provisioning_only_cannot_be_selected_without_protected_service_config(self):
+        from unittest.mock import patch
+        environment = {
+            "BRIDGE_STARTUP_MODE": "provisioning-only",
+            "BRIDGE_SERVICE_ACCOUNT": r"NT SERVICE\VeltrixEyeMT5Bridge",
+            "BRIDGE_PROVISIONING_ONLY_TARGET": "VeltrixEye/Verification/test-run",
+        }
+        with patch("bridge._service_environment", return_value=environment), \
+             patch("bridge._registered_config_selects_provisioning_only", return_value=False):
+            with self.assertRaisesRegex(RuntimeError, "protected installed-service configuration"):
+                run_bridge(threading.Event())
 
     def test_env_config_is_demo_only_mutations_off_and_binds_login_to_account_ref(self):
         from unittest.mock import patch

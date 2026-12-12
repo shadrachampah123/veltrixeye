@@ -1,0 +1,374 @@
+[CmdletBinding()]
+param()
+$ErrorActionPreference = 'Stop'
+$serviceName = 'VeltrixEyeMT5Bridge'
+$installScript = Join-Path $PSScriptRoot 'Install-BridgeService.ps1'
+$removeScript = Join-Path $PSScriptRoot 'Remove-BridgeService.ps1'
+$repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..\..')).Path
+$sourceBridge = Join-Path $repoRoot 'services\mt5-bridge'
+$root = Join-Path $env:ProgramData ('VeltrixEye\verification-' + [guid]::NewGuid().ToString('N'))
+$bridgeDirectory = Join-Path $root 'bridge'
+$environmentDirectory = Join-Path $root 'python-env'
+$configDirectory = Join-Path $root 'configuration'
+$dataDirectory = Join-Path $root 'preserved-data'
+$journalSentinel = Join-Path $dataDirectory 'journal-sentinel.sqlite3'
+$backupSentinel = Join-Path $dataDirectory 'encrypted-backup-sentinel.bin'
+$target = 'VeltrixEye/Verification/ci-' + [guid]::NewGuid().ToString('N')
+$serviceAccount = 'NT SERVICE\VeltrixEyeMT5Bridge'
+$serviceInstalled = $false
+$credentialMayExist = $false
+$probeUser = 'vepipe' + [guid]::NewGuid().ToString('N').Substring(0, 8)
+$probeUserCreated = $false
+$runStartedAt = Get-Date
+$syntheticSecret = [guid]::NewGuid().ToString('N') + '-synthetic-only'
+
+function Write-Evidence([string]$Message) { Write-Output "[installed-provisioning-service] $Message" }
+function Wait-ServiceState([string]$State, [int]$TimeoutSeconds) {
+  $deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSeconds)
+  do {
+    $service = Get-CimInstance Win32_Service -Filter "Name='$serviceName'" -ErrorAction SilentlyContinue
+    if ($service -and $service.State -eq $State) { return $service }
+    Start-Sleep -Milliseconds 250
+  } while ([DateTime]::UtcNow -lt $deadline)
+  throw "Installed service did not reach expected state: $State"
+}
+function Invoke-ServicePipe([string]$Operation, [string]$Value = '') {
+  $python = Join-Path $environmentDirectory 'Scripts\python.exe'
+  if ($Operation -eq 'store') {
+    $code = 'import sys;sys.path.insert(0,sys.argv[1]);from credential_provisioning import provision_from_operator;provision_from_operator(sys.argv[2],"text",sys.stdin.readline().rstrip())'
+  } else {
+    $code = 'import sys;sys.path.insert(0,sys.argv[1]);from credential_provisioning import delete_from_operator;delete_from_operator(sys.argv[2])'
+  }
+  $start = [Diagnostics.ProcessStartInfo]::new($python)
+  $start.UseShellExecute = $false
+  $start.CreateNoWindow = $true
+  $start.WorkingDirectory = $bridgeDirectory
+  $start.RedirectStandardInput = $true
+  $start.RedirectStandardOutput = $true
+  $start.RedirectStandardError = $true
+  $start.ArgumentList.Add('-c')
+  $start.ArgumentList.Add($code)
+  $start.ArgumentList.Add($bridgeDirectory)
+  $start.ArgumentList.Add($target)
+  $process = [Diagnostics.Process]::new()
+  $process.StartInfo = $start
+  if (-not $process.Start()) { throw 'Operator pipe client could not start.' }
+  if ($Operation -eq 'store') { $process.StandardInput.WriteLine($Value) }
+  $process.StandardInput.Close()
+  if (-not $process.WaitForExit(15000)) {
+    try { $process.Kill($true) } catch { }
+    throw 'Operator pipe client exceeded its bounded deadline.'
+  }
+  if ($process.ExitCode -ne 0) { throw 'Operator pipe operation failed; command output is withheld.' }
+}
+function Assert-InstalledAcls {
+  $serviceSid = ([Security.Principal.NTAccount]::new($serviceAccount)).Translate([Security.Principal.SecurityIdentifier]).Value
+  $allowedSids = @($serviceSid, 'S-1-5-18', 'S-1-5-32-544')
+  $forbiddenSids = @('S-1-1-0', 'S-1-5-11', 'S-1-5-32-545')
+  foreach ($item in @(
+    @{ Path = $bridgeDirectory; Required = [Security.AccessControl.FileSystemRights]::ReadAndExecute },
+    @{ Path = $environmentDirectory; Required = [Security.AccessControl.FileSystemRights]::ReadAndExecute },
+    @{ Path = $configPath; Required = [Security.AccessControl.FileSystemRights]::Read }
+  )) {
+    $acl = Get-Acl -LiteralPath $item.Path
+    $rules = @($acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]))
+    $sids = @($rules | ForEach-Object { $_.IdentityReference.Value } | Sort-Object -Unique)
+    if (@($sids | Where-Object { $_ -in $forbiddenSids }).Count -gt 0) {
+      throw "Installer left a broad principal on a protected path: $($item.Path)"
+    }
+    if (@($sids | Where-Object { $_ -notin $allowedSids }).Count -gt 0) {
+      throw "Installer introduced an unexpected ACL principal on a protected path: $($item.Path)"
+    }
+    $serviceRules = @($rules | Where-Object {
+      $_.IdentityReference.Value -eq $serviceSid -and $_.AccessControlType -eq [Security.AccessControl.AccessControlType]::Allow
+    })
+    if ($serviceRules.Count -eq 0 -or -not (($serviceRules[0].FileSystemRights -band $item.Required) -eq $item.Required)) {
+      throw "Service identity is missing required least-privilege access: $($item.Path)"
+    }
+  }
+  Write-Evidence ("Installer filesystem ACLs verified for service SID {0}; broad user principals absent." -f $serviceSid)
+}
+function Assert-PipeAcl {
+  $python = Join-Path $environmentDirectory 'Scripts\python.exe'
+  $code = @'
+import sys
+import win32con, win32file, win32pipe, win32security
+name = r"\\.\pipe\VeltrixEyeMT5Bridge.CredentialProvision.v1"
+pipe = win32file.CreateFile(name, win32con.GENERIC_READ | win32con.GENERIC_WRITE | 0x00020000, 0, None, win32con.OPEN_EXISTING, 0, None)
+try:
+    sd = win32security.GetSecurityInfo(pipe, getattr(win32security, "SE_KERNEL_OBJECT", 6), win32security.DACL_SECURITY_INFORMATION)
+    dacl = sd.GetSecurityDescriptorDacl()
+    actual = set()
+    for index in range(dacl.GetAceCount()):
+        ace = dacl.GetAce(index)
+        if ace[0][0] != win32security.ACCESS_ALLOWED_ACE_TYPE:
+            raise SystemExit("unexpected named-pipe ACL ACE type")
+        actual.add(win32security.ConvertSidToStringSid(ace[1]))
+    expected = set()
+    for account in ("NT AUTHORITY\\SYSTEM", "BUILTIN\\Administrators", "NT SERVICE\\VeltrixEyeMT5Bridge"):
+        sid, _, _ = win32security.LookupAccountName(None, account)
+        expected.add(win32security.ConvertSidToStringSid(sid))
+    if actual != expected:
+        raise SystemExit("named-pipe DACL principal set differs from the intended service/admin/system ACL")
+    print("DACL principals: " + ",".join(sorted(actual)))
+finally:
+    pipe.Close()
+'@
+  $start = [Diagnostics.ProcessStartInfo]::new($python)
+  $start.UseShellExecute = $false
+  $start.CreateNoWindow = $true
+  $start.WorkingDirectory = $bridgeDirectory
+  $start.RedirectStandardOutput = $true
+  $start.RedirectStandardError = $true
+  $start.ArgumentList.Add('-c')
+  $start.ArgumentList.Add($code)
+  $process = [Diagnostics.Process]::new()
+  $process.StartInfo = $start
+  if (-not $process.Start()) { throw 'Named-pipe ACL inspection process could not start.' }
+  if (-not $process.WaitForExit(10000)) { try { $process.Kill($true) } catch { }; throw 'Named-pipe ACL inspection timed out.' }
+  if ($process.ExitCode -ne 0) { throw 'Actual named-pipe DACL inspection failed; details withheld.' }
+  Write-Evidence ('Named-pipe DACL verified: ' + $process.StandardOutput.ReadToEnd().Trim())
+
+  $remoteCode = @'
+import sys
+import pywintypes, win32con, win32file, win32pipe
+win32pipe.WaitNamedPipe(r"\\.\pipe\VeltrixEyeMT5Bridge.CredentialProvision.v1", 5000)
+name = r"\\localhost\pipe\VeltrixEyeMT5Bridge.CredentialProvision.v1"
+try:
+    handle = win32file.CreateFile(name, win32con.GENERIC_READ | win32con.GENERIC_WRITE, 0, None, win32con.OPEN_EXISTING, 0, None)
+except pywintypes.error as exc:
+    if exc.winerror != 5:  # ERROR_ACCESS_DENIED is expected from PIPE_REJECT_REMOTE_CLIENTS.
+        raise SystemExit("loopback UNC pipe denial did not return ERROR_ACCESS_DENIED")
+    print("loopback UNC remote-style client denied with ERROR_ACCESS_DENIED")
+else:
+    handle.Close()
+    raise SystemExit("loopback UNC remote-style client unexpectedly opened the pipe")
+'@
+  $start = [Diagnostics.ProcessStartInfo]::new($python)
+  $start.UseShellExecute = $false
+  $start.CreateNoWindow = $true
+  $start.WorkingDirectory = $bridgeDirectory
+  $start.RedirectStandardOutput = $true
+  $start.RedirectStandardError = $true
+  $start.ArgumentList.Add('-c')
+  $start.ArgumentList.Add($remoteCode)
+  $process = [Diagnostics.Process]::new()
+  $process.StartInfo = $start
+  if (-not $process.Start()) { throw 'Remote-style named-pipe probe could not start.' }
+  if (-not $process.WaitForExit(10000)) { try { $process.Kill($true) } catch { }; throw 'Remote-style named-pipe probe timed out.' }
+  if ($process.ExitCode -ne 0) { throw 'Remote-style named-pipe rejection was not confirmed; details withheld.' }
+  Write-Evidence ($process.StandardOutput.ReadToEnd().Trim())
+}
+function Assert-UnprivilegedClientRejected {
+  $password = ConvertTo-SecureString ([guid]::NewGuid().ToString('N') + 'aA1!') -AsPlainText -Force
+  New-LocalUser -Name $probeUser -Password $password -AccountNeverExpires -UserMayNotChangePassword | Out-Null
+  $script:probeUserCreated = $true
+  $probeCode = @'
+$ErrorActionPreference = 'Stop'
+$pipe = [IO.Pipes.NamedPipeClientStream]::new('.', 'VeltrixEyeMT5Bridge.CredentialProvision.v1', [IO.Pipes.PipeDirection]::InOut)
+try {
+  $pipe.Connect(4000)
+  $body = [Text.Encoding]::UTF8.GetBytes('{"protocol":"veltrixeye.mt5-bridge.credential-provision.v1","target":"PROBE_TARGET","kind":"text","secret":"non-secret-authorization-probe"}')
+  $header = [BitConverter]::GetBytes([uint32]$body.Length)
+  $pipe.Write($header, 0, $header.Length); $pipe.Write($body, 0, $body.Length); $pipe.Flush()
+  $responseHeader = New-Object byte[] 4; $read = $pipe.Read($responseHeader, 0, 4)
+  if ($read -ne 4) { exit 12 }
+  $length = [BitConverter]::ToUInt32($responseHeader, 0)
+  $responseBody = New-Object byte[] $length; $offset = 0
+  while ($offset -lt $length) { $count = $pipe.Read($responseBody, $offset, $length - $offset); if ($count -le 0) { exit 13 }; $offset += $count }
+  $pipe.Write([byte[]](6), 0, 1); $pipe.Flush()
+  $response = [Text.Encoding]::UTF8.GetString($responseBody) | ConvertFrom-Json
+  if ($response.ok -eq $false) { exit 0 }
+  exit 14
+} catch [UnauthorizedAccessException] { exit 0 }
+  catch [IO.IOException] { if (($_.Exception.HResult -band 0xffff) -eq 5) { exit 0 }; exit 15 }
+  finally { $pipe.Dispose() }
+'@.Replace('PROBE_TARGET', $target)
+  $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($probeCode))
+  $pwsh = (Get-Command pwsh.exe -ErrorAction Stop).Source
+  $start = [Diagnostics.ProcessStartInfo]::new($pwsh)
+  $start.UseShellExecute = $false
+  $start.CreateNoWindow = $true
+  $start.UserName = $probeUser
+  $start.Domain = $env:COMPUTERNAME
+  $start.Password = $password
+  $start.LoadUserProfile = $true
+  $start.RedirectStandardOutput = $true
+  $start.RedirectStandardError = $true
+  $start.ArgumentList.Add('-NoProfile')
+  $start.ArgumentList.Add('-NonInteractive')
+  $start.ArgumentList.Add('-EncodedCommand')
+  $start.ArgumentList.Add($encoded)
+  $process = [Diagnostics.Process]::new()
+  $process.StartInfo = $start
+  if (-not $process.Start()) { throw 'Unprivileged named-pipe probe could not start.' }
+  if (-not $process.WaitForExit(15000)) { try { $process.Kill($true) } catch { }; throw 'Unprivileged named-pipe probe timed out.' }
+  if ($process.ExitCode -ne 0) { throw "Unprivileged client was not rejected as expected (safe exit code $($process.ExitCode))." }
+  Write-Evidence 'Unprivileged local client was rejected by the pipe DACL or administrator/elevation check.'
+}
+
+try {
+  if (Get-Service -Name $serviceName -ErrorAction SilentlyContinue) { throw 'Ephemeral runner already has a bridge service; refusing to overwrite it.' }
+  New-Item -ItemType Directory -Path $bridgeDirectory, $environmentDirectory, $configDirectory, $dataDirectory -Force | Out-Null
+  Copy-Item -Path (Join-Path $sourceBridge '*.py') -Destination $bridgeDirectory
+  Set-Content -LiteralPath $journalSentinel -Value 'journal-preservation-sentinel' -NoNewline -Encoding ascii
+  Set-Content -LiteralPath $backupSentinel -Value 'backup-preservation-sentinel' -NoNewline -Encoding ascii
+  $python = (Get-Command python.exe -ErrorAction Stop).Source
+  & $python -m venv $environmentDirectory
+  if ($LASTEXITCODE -ne 0) { throw 'Isolated service Python environment creation failed.' }
+  $servicePython = Join-Path $environmentDirectory 'Scripts\python.exe'
+  & $servicePython -m pip install --disable-pip-version-check --no-input 'pywin32==306'
+  if ($LASTEXITCODE -ne 0) { throw 'Provisioning-only service dependencies failed to install.' }
+
+  $config = [ordered]@{
+    BRIDGE_STARTUP_MODE = 'provisioning-only'
+    BRIDGE_SERVICE_ACCOUNT = $serviceAccount
+    BRIDGE_PROVISIONING_ONLY_TARGET = $target
+    BRIDGE_MUTATIONS_ENABLED = 'false'
+  }
+  $configPath = Join-Path $configDirectory 'bridge-provisioning-only.json'
+  $config | ConvertTo-Json -Compress | Set-Content -LiteralPath $configPath -Encoding ascii
+
+  $os = Get-CimInstance Win32_OperatingSystem
+  Write-Evidence ("OS: {0} ({1})" -f $os.Caption, $os.Version)
+  Write-Evidence 'Mode: provisioning-only; no broker/server, terminal, TLS listener, journal, or execution settings supplied.'
+  $firewallRuleId = 'VeltrixEyeMT5Bridge-mTLS-allowlist'
+  $firewallBefore = @(Get-NetFirewallRule | Select-Object -ExpandProperty Name | Sort-Object -Unique)
+  if (@($firewallBefore | Where-Object { $_ -eq $firewallRuleId }).Count -ne 0) {
+    throw 'Owned bridge firewall rule unexpectedly existed before installation.'
+  }
+
+  & $installScript -BridgeDirectory $bridgeDirectory -ConfigFile $configPath -PythonExecutable $servicePython -ServiceAccount $serviceAccount
+  $serviceInstalled = $true
+  $rootAcl = Get-Acl -LiteralPath $root
+  $rootRule = [Security.AccessControl.FileSystemAccessRule]::new($serviceAccount, 'ReadAndExecute',
+    [Security.AccessControl.InheritanceFlags]'ContainerInherit, ObjectInherit',
+    [Security.AccessControl.PropagationFlags]::None, [Security.AccessControl.AccessControlType]::Allow)
+  $rootAcl.SetAccessRule($rootRule)
+  Set-Acl -LiteralPath $root -AclObject $rootAcl
+  $service = Get-CimInstance Win32_Service -Filter "Name='$serviceName'"
+  if (-not $service -or $service.StartName -cne $serviceAccount) { throw 'SCM registered service identity did not match the configured virtual service identity.' }
+  Write-Evidence ("Installer registered service identity: {0}" -f $service.StartName)
+  Assert-InstalledAcls
+
+  Start-Service -Name $serviceName
+  $service = Wait-ServiceState 'Running' 30
+  Write-Evidence 'Installed service started; provisioning startup verified service SCM account and process-token SID before creating its pipe.'
+  Assert-PipeAcl
+  Assert-UnprivilegedClientRejected
+
+  $credentialMayExist = $true
+  Invoke-ServicePipe 'store' $syntheticSecret
+  Write-Evidence 'Synthetic credential CredWrite and exact CredRead read-back succeeded inside the installed service process; target and bytes matched (value withheld).'
+
+  $stopWatch = [Diagnostics.Stopwatch]::StartNew()
+  Stop-Service -Name $serviceName -ErrorAction Stop
+  $null = Wait-ServiceState 'Stopped' 20
+  $stopWatch.Stop()
+  if ($stopWatch.Elapsed.TotalSeconds -gt 15) { throw 'Installed provisioning service shutdown exceeded 15 seconds.' }
+  Write-Evidence ("Bounded service stop completed in {0} ms." -f $stopWatch.ElapsedMilliseconds)
+
+  Start-Service -Name $serviceName
+  $service = Wait-ServiceState 'Running' 30
+  Invoke-ServicePipe 'store' $syntheticSecret
+  Write-Evidence 'Controlled service restart recovered the provisioning pipe and repeated service-context Credential Manager read-back.'
+
+  $oldPid = [int]$service.ProcessId
+  if ($oldPid -le 0) { throw 'Running service process ID was unavailable for controlled-failure recovery test.' }
+  Stop-Process -Id $oldPid -Force -ErrorAction Stop
+  $recoveryDeadline = [DateTime]::UtcNow.AddSeconds(45)
+  $recovered = $null
+  do {
+    Start-Sleep -Milliseconds 500
+    $candidate = Get-CimInstance Win32_Service -Filter "Name='$serviceName'" -ErrorAction SilentlyContinue
+    if ($candidate -and $candidate.State -eq 'Running' -and [int]$candidate.ProcessId -gt 0 -and [int]$candidate.ProcessId -ne $oldPid) {
+      $recovered = $candidate
+      break
+    }
+  } while ([DateTime]::UtcNow -lt $recoveryDeadline)
+  if (-not $recovered) { throw 'SCM did not recover the service after controlled process failure within 45 seconds.' }
+  Invoke-ServicePipe 'store' $syntheticSecret
+  Write-Evidence 'SCM recovered the installed service after controlled process termination; new service process passed identity validation and Credential Manager read-back.'
+
+  Invoke-ServicePipe 'delete'
+  $credentialMayExist = $false
+  Write-Evidence 'Synthetic Credential Manager target deleted by the installed service and verified absent with CredRead under the service identity.'
+
+  $firewallAfter = @(Get-NetFirewallRule | Select-Object -ExpandProperty Name | Sort-Object -Unique)
+  $firewallChanges = @(Compare-Object -ReferenceObject $firewallBefore -DifferenceObject $firewallAfter)
+  if ($firewallChanges.Count -ne 0) { throw 'Provisioning-only installer changed the Windows firewall rule set.' }
+  Write-Evidence 'Windows firewall rule set remained unchanged; no bridge firewall rule was created.'
+
+  $leakedFiles = @()
+  foreach ($file in Get-ChildItem -LiteralPath $root -File -Recurse -Force) {
+    $text = [Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes($file.FullName))
+    if ($text.Contains($syntheticSecret)) { $leakedFiles += $file.FullName }
+  }
+  if ($leakedFiles.Count -gt 0) { throw 'Synthetic credential value appeared in a file under the isolated test root.' }
+  foreach ($processInfo in Get-CimInstance Win32_Process) {
+    if ($processInfo.CommandLine -and $processInfo.CommandLine.Contains($syntheticSecret)) {
+      throw 'Synthetic credential value appeared in a process command line.'
+    }
+  }
+  foreach ($entry in [Environment]::GetEnvironmentVariables('Process').GetEnumerator()) {
+    if ([string]$entry.Value -and ([string]$entry.Value).Contains($syntheticSecret)) {
+      throw 'Synthetic credential value appeared in the verification process environment.'
+    }
+  }
+  $loggedSecret = @(Get-WinEvent -FilterHashtable @{ LogName = 'Application'; StartTime = $runStartedAt } -ErrorAction SilentlyContinue |
+    Where-Object { $_.Message -and $_.Message.Contains($syntheticSecret) })
+  if ($loggedSecret.Count -gt 0) { throw 'Synthetic credential value appeared in application event logs.' }
+  Write-Evidence 'Synthetic value absent from test-root files, process command lines, process environment, and Application event logs.'
+
+  Stop-Service -Name $serviceName -ErrorAction Stop
+  $null = Wait-ServiceState 'Stopped' 20
+  & $removeScript -PythonExecutable $servicePython -BridgeDirectory $bridgeDirectory
+  $serviceInstalled = $false
+  if (Get-Service -Name $serviceName -ErrorAction SilentlyContinue) { throw 'Installer removal left the service registered.' }
+  $firewallFinal = @(Get-NetFirewallRule | Select-Object -ExpandProperty Name | Sort-Object -Unique)
+  if (@(Compare-Object -ReferenceObject $firewallBefore -DifferenceObject $firewallFinal).Count -ne 0) {
+    throw 'Installer removal did not restore the original Windows firewall rule set.'
+  }
+  if (-not (Test-Path -LiteralPath $journalSentinel) -or -not (Test-Path -LiteralPath $backupSentinel)) {
+    throw 'Service removal did not preserve journal/backup sentinel data.'
+  }
+  Write-Evidence 'Actual installer removal deleted service registration/configuration and preserved journal and backup sentinel files.'
+} finally {
+  $cleanupComplete = $true
+  $registeredService = Get-Service -Name $serviceName -ErrorAction SilentlyContinue
+  if ($credentialMayExist -and -not $registeredService) { $cleanupComplete = $false }
+  if ($registeredService) {
+    try {
+      if ($credentialMayExist) {
+        if ($registeredService.Status -ne 'Running') {
+          Start-Service -Name $serviceName -ErrorAction Stop
+          $null = Wait-ServiceState 'Running' 20
+        }
+        Invoke-ServicePipe 'delete'
+        $script:credentialMayExist = $false
+      }
+    } catch { $cleanupComplete = $false }
+    try {
+      $registeredService = Get-Service -Name $serviceName -ErrorAction SilentlyContinue
+      if ($registeredService -and $registeredService.Status -ne 'Stopped') {
+        Stop-Service -Name $serviceName -Force -ErrorAction Stop
+        $null = Wait-ServiceState 'Stopped' 20
+      }
+      if (Get-Service -Name $serviceName -ErrorAction SilentlyContinue) {
+        & $removeScript -PythonExecutable (Join-Path $environmentDirectory 'Scripts\python.exe') -BridgeDirectory $bridgeDirectory | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'service removal command failed' }
+      }
+    } catch { $cleanupComplete = $false }
+  }
+  if (Get-Service -Name $serviceName -ErrorAction SilentlyContinue) { $cleanupComplete = $false }
+  if ($probeUserCreated) {
+    Remove-LocalUser -Name $probeUser -ErrorAction SilentlyContinue
+    if (Get-LocalUser -Name $probeUser -ErrorAction SilentlyContinue) { $cleanupComplete = $false }
+  }
+  Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
+  if ($cleanupComplete) {
+    Write-Evidence 'Ephemeral service, local probe account, package, and temporary files cleaned up.'
+  } else {
+    Write-Error 'Ephemeral verification cleanup was incomplete; inspect the disposable runner state before disposal.'
+  }
+}

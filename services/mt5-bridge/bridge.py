@@ -1363,7 +1363,7 @@ SERVICE_CONFIG_KEYS = frozenset({
     "BRIDGE_TLS_KEY", "BRIDGE_CLIENT_CA", "MT5_TERMINAL_PATH", "MT5_CREDENTIAL_TARGET", "MT5_LOGIN",
     "BRIDGE_MUTATIONS_ENABLED", "BRIDGE_PERMIT_CREDENTIAL_TARGET", "BRIDGE_PORT", "BRIDGE_HOST",
     "BRIDGE_ALLOW_PRIVATE_BIND", "BRIDGE_LOG_LEVEL", "BRIDGE_SERVICE_ACCOUNT",
-    "BRIDGE_BACKUP_CREDENTIAL_TARGET",
+    "BRIDGE_BACKUP_CREDENTIAL_TARGET", "BRIDGE_STARTUP_MODE", "BRIDGE_PROVISIONING_ONLY_TARGET",
 })
 
 
@@ -1403,8 +1403,57 @@ def mutation_enablement_allowed(database_path: str, requested: bool) -> bool:
     return requested and not os.path.exists(database_path + ".restore-reconciliation-required")
 
 
-def env_config() -> tuple[BridgeConfig, str, str, str, str, str, int, str, bool, str]:
-    env = _service_environment()
+STARTUP_MODE_EXECUTION = "execution"
+STARTUP_MODE_PROVISIONING_ONLY = "provisioning-only"
+PROVISIONING_TARGET_PREFIX = "VeltrixEye/Verification/"
+
+
+def service_startup_mode(env: dict[str, str]) -> str:
+    mode = env.get("BRIDGE_STARTUP_MODE", STARTUP_MODE_EXECUTION)
+    if mode not in (STARTUP_MODE_EXECUTION, STARTUP_MODE_PROVISIONING_ONLY):
+        raise RuntimeError("BRIDGE_STARTUP_MODE is unsupported")
+    return mode
+
+
+def _registered_config_selects_provisioning_only() -> bool:
+    if os.name != "nt":
+        return True
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
+                            r"SYSTEM\CurrentControlSet\Services\VeltrixEyeMT5Bridge\Parameters") as key:
+            config_path, _kind = winreg.QueryValueEx(key, "ConfigFile")
+        with open(config_path, "r", encoding="utf-8") as config_file:
+            configured = json.load(config_file)
+        return isinstance(configured, dict) and configured.get("BRIDGE_STARTUP_MODE") == STARTUP_MODE_PROVISIONING_ONLY
+    except (OSError, json.JSONDecodeError, TypeError):
+        return False
+
+
+def provisioning_only_settings(env: dict[str, str]) -> tuple[str, str]:
+    allowed_keys = {"BRIDGE_STARTUP_MODE", "BRIDGE_SERVICE_ACCOUNT", "BRIDGE_PROVISIONING_ONLY_TARGET",
+                    "BRIDGE_MUTATIONS_ENABLED"}
+    runtime_keys = {"PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "PROGRAMDATA", "USERPROFILE",
+                    "LOCALAPPDATA", "APPDATA", "BRIDGE_CONFIG_FILE"}
+    normalized_keys = {key.upper() for key in env}
+    if normalized_keys - allowed_keys - runtime_keys or service_startup_mode(env) != STARTUP_MODE_PROVISIONING_ONLY:
+        raise RuntimeError("provisioning-only configuration contains unsupported settings")
+    service_account = env.get("BRIDGE_SERVICE_ACCOUNT", "")
+    if service_account != r"NT SERVICE\VeltrixEyeMT5Bridge" and not re.fullmatch(
+            r"[A-Za-z0-9][A-Za-z0-9._-]*\\[A-Za-z0-9][A-Za-z0-9._-]*\$", service_account):
+        raise RuntimeError("BRIDGE_SERVICE_ACCOUNT must be the bridge virtual identity or a dedicated domain gMSA")
+    target = env.get("BRIDGE_PROVISIONING_ONLY_TARGET", "")
+    if not re.fullmatch(r"VeltrixEye/Verification/[A-Za-z0-9._/-]{1,220}", target):
+        raise RuntimeError("provisioning-only target must use the dedicated verification namespace")
+    if env.get("BRIDGE_MUTATIONS_ENABLED", "false") != "false":
+        raise RuntimeError("provisioning-only mode requires mutations disabled")
+    return service_account, target
+
+
+def env_config(environment: dict[str, str] | None = None) -> tuple[BridgeConfig, str, str, str, str, str, int, str, bool, str]:
+    env = _service_environment() if environment is None else environment
+    if service_startup_mode(env) != STARTUP_MODE_EXECUTION:
+        raise RuntimeError("execution configuration is unavailable in provisioning-only mode")
     required = ("BRIDGE_ACCOUNT_REF", "BRIDGE_BROKER", "BRIDGE_SERVER", "BRIDGE_DATABASE_PATH", "BRIDGE_TLS_CERT",
                 "BRIDGE_TLS_KEY", "BRIDGE_CLIENT_CA", "MT5_TERMINAL_PATH", "MT5_CREDENTIAL_TARGET", "MT5_LOGIN",
                 "BRIDGE_SERVICE_ACCOUNT")
@@ -1466,11 +1515,35 @@ def configure_logging() -> None:
     root.setLevel(os.environ.get("BRIDGE_LOG_LEVEL", "INFO").upper())
 
 
+def run_provisioning_only(stop_event: Any, environment: dict[str, str]) -> None:
+    from credential_provisioning import CredentialProvisioningServer
+
+    service_account, target = provisioning_only_settings(environment)
+    # The dedicated mode exposes only the synthetic verification namespace.
+    # No bridge config, journal, terminal, HTTP server, or mutation service is constructed.
+    provisioner = CredentialProvisioningServer({target: "text"}, service_account,
+                                               deletable_targets=frozenset({target}))
+    provisioner.start()
+    try:
+        LOG.info("provisioning_only_started")
+        while not stop_event.wait(0.25):
+            pass
+    finally:
+        provisioner.stop(timeout_seconds=5.0)
+    LOG.info("provisioning_only_stopped")
+
+
 def run_bridge(stop_event: Any) -> None:
     from service_runtime import BridgeInstanceLock, serve_until_stopped
     from credential_provisioning import CredentialProvisioningServer
 
-    config, terminal_path, credential_target, login, cert, key, port, host, allow_private, client_ca, service_account, permit_target, backup_target = env_config()
+    environment = _service_environment()
+    if service_startup_mode(environment) == STARTUP_MODE_PROVISIONING_ONLY:
+        if not _registered_config_selects_provisioning_only():
+            raise RuntimeError("provisioning-only mode must be selected by the protected installed-service configuration")
+        run_provisioning_only(stop_event, environment)
+        return
+    config, terminal_path, credential_target, login, cert, key, port, host, allow_private, client_ca, service_account, permit_target, backup_target = env_config(environment)
     # Hold the cross-process lock before opening SQLite or initializing MT5.
     terminal_identity = os.path.normcase(os.path.realpath(terminal_path))
     with BridgeInstanceLock(config.database_path, terminal_identity):

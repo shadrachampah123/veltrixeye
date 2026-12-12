@@ -300,6 +300,10 @@ jobs:
             exit $exitCode
           }
 
+      - name: Verify installed provisioning-only Windows service (synthetic credential only)
+        shell: pwsh
+        run: ./scripts/mt5-bridge/Test-InstalledProvisioningService.ps1
+
   report-test-failure:
     name: report test failure
     needs: [test]

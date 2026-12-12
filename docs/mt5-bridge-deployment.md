@@ -190,6 +190,39 @@ For removal, stop and drain the service first, then use
 `scripts/mt5-bridge/Remove-BridgeService.ps1` with the deployed Python and
 bridge directory. Removal preserves the journal and encrypted backups.
 
+### Isolated provisioning-only verification profile
+
+`BRIDGE_STARTUP_MODE` defaults to `execution`. For a disposable Windows
+verification host only, an administrator may explicitly set it to
+`provisioning-only` in the protected registered configuration file. That profile
+accepts only `BRIDGE_SERVICE_ACCOUNT`,
+`BRIDGE_PROVISIONING_ONLY_TARGET` (which must begin
+`VeltrixEye/Verification/`), and optional `BRIDGE_MUTATIONS_ENABLED=false`.
+It requires no broker/server, terminal, TLS, journal, or listener settings and
+cannot initialize order submission. Its pipe can store/delete only that one
+synthetic verification target; execution-mode pipe servers do not enable delete.
+
+Example disposable-only config:
+
+```json
+{
+  "BRIDGE_STARTUP_MODE": "provisioning-only",
+  "BRIDGE_SERVICE_ACCOUNT": "NT SERVICE\\VeltrixEyeMT5Bridge",
+  "BRIDGE_PROVISIONING_ONLY_TARGET": "VeltrixEye/Verification/ci-synthetic-unique-id",
+  "BRIDGE_MUTATIONS_ENABLED": "false"
+}
+```
+
+Install it with `Install-BridgeService.ps1` on a disposable runner using only
+`-BridgeDirectory`, `-ConfigFile`, `-PythonExecutable`, and
+`-ServiceAccount`. The selector is not an environment or pipe-request override;
+the service verifies that the installed SCM registry points to the protected
+configuration that explicitly selected provisioning-only. The workflow
+`Test-InstalledProvisioningService.ps1` uses a unique target, deletes it through
+the pipe, removes the service, and checks journal/backup sentinels are retained.
+This profile is not a way to authorize execution or bypass the empty demo
+allowlist.
+
 ### Bind address, firewall and network
 
 The listener default is now `127.0.0.1:9443`. Wildcards, public IPs, hostnames,
