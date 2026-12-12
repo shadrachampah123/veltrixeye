@@ -124,7 +124,14 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'pywin32 service installation failed.' }
   } finally { Pop-Location }
 
-  $serviceConfigOutput = @(& sc.exe config $serviceName obj= $ServiceAccount password= "" start= delayed-auto 2>&1)
+  $serviceConfigArguments = @('config', $serviceName, 'obj=', $ServiceAccount)
+  # Virtual service identities have no password; sending an explicit empty
+  # password makes SCM reject the valid NT SERVICE\<service> account (1057).
+  if ($ServiceAccount -cne "NT SERVICE\$serviceName") {
+    $serviceConfigArguments += @('password=', '')
+  }
+  $serviceConfigArguments += @('start=', 'delayed-auto')
+  $serviceConfigOutput = @(& sc.exe @serviceConfigArguments 2>&1)
   $serviceConfigExitCode = $LASTEXITCODE
   $serviceConfigOutput | ForEach-Object { Write-Output $_ }
   if ($serviceConfigExitCode -ne 0) {
