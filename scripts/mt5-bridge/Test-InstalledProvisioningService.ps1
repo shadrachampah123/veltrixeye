@@ -2,9 +2,9 @@
 param()
 $ErrorActionPreference = 'Stop'
 $serviceName = 'VeltrixEyeMT5Bridge'
-$installScript = Join-Path $PSScriptRoot 'Install-BridgeService.ps1'
-$removeScript = Join-Path $PSScriptRoot 'Remove-BridgeService.ps1'
-$repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..\..')).Path
+$repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
+$installScript = Join-Path $repoRoot 'scripts\mt5-bridge\Install-BridgeService.ps1'
+$removeScript = Join-Path $repoRoot 'scripts\mt5-bridge\Remove-BridgeService.ps1'
 $sourceBridge = Join-Path $repoRoot 'services\mt5-bridge'
 $root = Join-Path $env:ProgramData ('VeltrixEye\verification-' + [guid]::NewGuid().ToString('N'))
 $bridgeDirectory = Join-Path $root 'bridge'
@@ -209,6 +209,24 @@ try {
 }
 
 try {
+  $stage = 'preflight repository sources'
+  if (-not (Test-Path -LiteralPath $sourceBridge -PathType Container)) {
+    throw "Bridge source directory is missing: $sourceBridge"
+  }
+  foreach ($file in @('bridge.py', 'credential_provisioning.py', 'journal_backup.py',
+      'provision_credential.py', 'service_runtime.py', 'windows_service.py')) {
+    $sourceFile = Join-Path $sourceBridge $file
+    if (-not (Test-Path -LiteralPath $sourceFile -PathType Leaf)) {
+      throw "Required bridge source file is missing: $sourceFile"
+    }
+  }
+  foreach ($script in @($installScript, $removeScript)) {
+    if (-not (Test-Path -LiteralPath $script -PathType Leaf)) {
+      throw "Required installer script is missing from resolved repository root: $script"
+    }
+  }
+  Write-Evidence ("Resolved repository root and validated bridge source files: {0}" -f $repoRoot)
+
   $stage = 'prepare isolated directories and package'
   if (Get-Service -Name $serviceName -ErrorAction SilentlyContinue) { throw 'Ephemeral runner already has a bridge service; refusing to overwrite it.' }
   New-Item -ItemType Directory -Path $bridgeDirectory, $environmentDirectory, $configDirectory, $dataDirectory -Force | Out-Null
