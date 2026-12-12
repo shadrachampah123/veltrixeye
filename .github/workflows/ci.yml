@@ -310,19 +310,14 @@ jobs:
         run: |
           $path = Join-Path $env:RUNNER_TEMP 'veltrixeye-service-startup-telemetry/startup-telemetry.jsonl'
           if (Test-Path -LiteralPath $path) {
-            $chunks = [Collections.Generic.List[string]]::new()
-            $current = [Text.StringBuilder]::new()
-            foreach ($line in Get-Content -LiteralPath $path) {
-              if ($current.Length -gt 0 -and ($current.Length + $line.Length + 1) -gt 18000) {
-                $chunks.Add($current.ToString())
-                $null = $current.Clear()
-              }
-              $null = $current.AppendLine($line)
-            }
-            if ($current.Length -gt 0) { $chunks.Add($current.ToString()) }
-            for ($index = 0; $index -lt $chunks.Count; $index++) {
-              $body = $chunks[$index].Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
-              Write-Output ('::notice title=Windows startup telemetry JSONL ' + ($index + 1) + ' of ' + $chunks.Count + '::' + $body)
+            $content = [IO.File]::ReadAllText($path)
+            $chunkSize = 3000
+            $chunkCount = [int][Math]::Ceiling($content.Length / [double]$chunkSize)
+            for ($index = 0; $index -lt $chunkCount; $index++) {
+              $offset = $index * $chunkSize
+              $length = [Math]::Min($chunkSize, $content.Length - $offset)
+              $body = $content.Substring($offset, $length).Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+              Write-Output ('::notice title=Windows startup telemetry JSONL ' + ($index + 1) + ' of ' + $chunkCount + '::' + $body)
             }
           } else {
             Write-Output '::warning title=Windows startup telemetry::JSONL artifact file was not created.'
