@@ -67,7 +67,7 @@ try {
     Assert-BridgeProvisioningOnlyConfig $config
     $requiredDeploymentPaths = @()
     $deploymentRoots = @($BridgeDirectory, $pythonEnvironmentDirectory)
-    & $PythonExecutable -c 'import win32cred, win32serviceutil; from credential_provisioning import CredentialProvisioningServer'
+    & $PythonExecutable -c 'import sys; sys.path.insert(0, sys.argv[1]); import win32cred, win32serviceutil; from credential_provisioning import CredentialProvisioningServer' $BridgeDirectory
     if ($LASTEXITCODE -ne 0) { throw 'Provisioning-only Windows dependencies failed import preflight.' }
   } elseif ($startupMode -ceq 'execution') {
     Assert-BridgeConfig $config
