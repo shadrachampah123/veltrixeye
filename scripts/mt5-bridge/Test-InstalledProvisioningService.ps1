@@ -396,6 +396,9 @@ try {
           $serviceDiagnostics.State, $serviceDiagnostics.StartName, $serviceDiagnostics.ProcessId,
           $serviceDiagnostics.ExitCode, $serviceDiagnostics.ServiceSpecificExitCode
         Write-Output ('::error title=Installed service SCM state::' + $serviceStatus)
+        $serviceSecurity = @(& sc.exe sdshow $serviceName 2>&1) -join '; '
+        $serviceSecurity = $serviceSecurity.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+        Write-Output ('::error title=Installed service security descriptor::' + $serviceSecurity)
       }
       $eventDetails = @()
       foreach ($logName in @('System', 'Application')) {
