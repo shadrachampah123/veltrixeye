@@ -25,6 +25,31 @@ $stage = 'preflight'
 $script:startupDiagnostics = [Collections.Generic.List[string]]::new()
 
 function Write-Evidence([string]$Message) { Write-Output "[installed-provisioning-service] $Message" }
+function Invoke-PythonCapture([string]$Executable, [string[]]$Arguments) {
+  $start = [Diagnostics.ProcessStartInfo]::new($Executable)
+  $start.UseShellExecute = $false
+  $start.CreateNoWindow = $true
+  $start.RedirectStandardOutput = $true
+  $start.RedirectStandardError = $true
+  foreach ($argument in $Arguments) { $start.ArgumentList.Add($argument) }
+  $process = [Diagnostics.Process]::new()
+  $process.StartInfo = $start
+  if (-not $process.Start()) { throw 'Python diagnostic process could not start.' }
+  $stdoutTask = $process.StandardOutput.ReadToEndAsync()
+  $stderrTask = $process.StandardError.ReadToEndAsync()
+  if (-not $process.WaitForExit(15000)) {
+    try { $process.Kill($true) } catch { }
+    throw 'Python diagnostic process exceeded its bounded deadline.'
+  }
+  $stdout = $stdoutTask.GetAwaiter().GetResult()
+  $stderr = $stderrTask.GetAwaiter().GetResult()
+  if ($process.ExitCode -ne 0) {
+    $detail = (($stdout + ' ' + $stderr).Trim() -replace '[\r\n]+', ' ')
+    if ($detail.Length -gt 300) { $detail = $detail.Substring(0, 300) }
+    throw ("Python diagnostic process failed with exit code {0}: {1}" -f $process.ExitCode, $detail)
+  }
+  return $stdout.Trim()
+}
 function Wait-ServiceState([string]$State, [int]$TimeoutSeconds) {
   $deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSeconds)
   do {
@@ -333,25 +358,27 @@ try {
   } else {
     $script:startupDiagnostics.Add('Service profile before start: no Win32_UserProfile entry exists for the service SID.')
   }
-  $pythonInfo = @(& $servicePython -c 'import sys, win32service; print("python=" + sys.version.split()[0] + "; pywin32=" + str(win32service.__file__) + "; base_prefix=" + sys.base_prefix)')
-  $script:startupDiagnostics.Add(('Python service runtime: ' + (($pythonInfo | ForEach-Object { [string]$_ }) -join '; ').Replace($root, '[TEST_ROOT]')))
-  $openServiceProbe = @'
-import sys
-import win32service
-scm = win32service.OpenSCManager(None, None, win32service.SC_MANAGER_CONNECT)
-svc = None
-try:
-    svc = win32service.OpenService(scm, sys.argv[1], win32service.SERVICE_START | win32service.SERVICE_QUERY_STATUS | win32service.SERVICE_QUERY_CONFIG)
-    print("OpenService SERVICE_START=granted")
-except Exception as exc:
-    print("OpenService SERVICE_START=denied winerror={} type={}".format(getattr(exc, "winerror", None), type(exc).__name__))
-finally:
-    if svc:
-        win32service.CloseServiceHandle(svc)
-    win32service.CloseServiceHandle(scm)
-'@
-  $openServiceOutput = @(& $servicePython -c $openServiceProbe $serviceName)
-  $script:startupDiagnostics.Add(('Current-token OpenService probe: ' + (($openServiceOutput | ForEach-Object { [string]$_ }) -join '; ')))
+  $pythonInfoCode = 'import sys, win32service; print("python=" + sys.version.split()[0] + "; pywin32=" + str(win32service.__file__) + "; base_prefix=" + sys.base_prefix)'
+  $pythonInfo = Invoke-PythonCapture $servicePython @('-c', $pythonInfoCode)
+  $pythonInfo = $pythonInfo.Replace($root, '[TEST_ROOT]')
+  $script:startupDiagnostics.Add(('Python service runtime: ' + $pythonInfo))
+  $openServiceProbe = @(
+    'import sys'
+    'import win32service'
+    'scm = win32service.OpenSCManager(None, None, win32service.SC_MANAGER_CONNECT)'
+    'svc = None'
+    'try:'
+    '    svc = win32service.OpenService(scm, sys.argv[1], win32service.SERVICE_START | win32service.SERVICE_QUERY_STATUS | win32service.SERVICE_QUERY_CONFIG)'
+    '    print("OpenService SERVICE_START=granted")'
+    'except Exception as exc:'
+    '    print("OpenService SERVICE_START=denied winerror={} type={}".format(getattr(exc, "winerror", None), type(exc).__name__))'
+    'finally:'
+    '    if svc:'
+    '        win32service.CloseServiceHandle(svc)'
+    '    win32service.CloseServiceHandle(scm)'
+  ) -join "`n"
+  $openServiceOutput = Invoke-PythonCapture $servicePython @('-c', $openServiceProbe, $serviceName)
+  $script:startupDiagnostics.Add(('Current-token OpenService probe: ' + $openServiceOutput))
   foreach ($item in $script:startupDiagnostics) { Write-Evidence $item }
 
   $stage = 'start installed service'
