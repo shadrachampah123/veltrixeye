@@ -289,6 +289,8 @@ try {
   if ($LASTEXITCODE -ne 0) { throw 'Provisioning-only service dependencies failed to install.' }
   $pythonInfoCode = 'import sys, win32service; print("python=" + sys.version.split()[0] + "; pywin32=" + str(win32service.__file__) + "; base_prefix=" + sys.base_prefix)'
   $pythonRuntimeEvidence = Invoke-PythonCapture $servicePython @('-c', $pythonInfoCode)
+  $pythonBasePrefix = Invoke-PythonCapture $servicePython @('-c', 'import sys; print(sys.base_prefix)')
+  $serviceModulePreflight = Invoke-PythonCapture $servicePython @('-c', 'import windows_service; print("windows_service import succeeded")')
 
   $config = [ordered]@{
     BRIDGE_STARTUP_MODE = 'provisioning-only'
@@ -356,7 +358,7 @@ try {
   $script:startupDiagnostics.Add(("Service SCM fields: type={0}; startMode={1}; startName={2}; imageExists={3}" -f
     $service.ServiceType, $service.StartMode, $service.StartName,
     (Test-Path -LiteralPath $serviceImage -PathType Leaf)))
-  foreach ($filePath in @($root, $bridgeDirectory, $environmentDirectory, $configDirectory, $serviceImage, $servicePython, $configPath)) {
+  foreach ($filePath in @($root, $bridgeDirectory, $environmentDirectory, $configDirectory, $serviceImage, $servicePython, $configPath, $pythonBasePrefix, (Join-Path $pythonBasePrefix 'python311.dll'))) {
     if (Test-Path -LiteralPath $filePath) {
       $fileAcl = Get-Acl -LiteralPath $filePath
       $allFileAces = @($fileAcl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]))
@@ -378,6 +380,13 @@ try {
     Where-Object { $_.IdentityReference.Value -eq $serviceSid -and $_.AccessControlType -eq [Security.AccessControl.AccessControlType]::Allow })
   $registryRights = if ($registryAce.Count -gt 0) { ($registryAce | ForEach-Object { [string]$_.RegistryRights }) -join ',' } else { 'no explicit service-SID allow ACE' }
   $script:startupDiagnostics.Add(("Parameters registry ACL: serviceSID={0}" -f $registryRights))
+  $serviceRegistry = Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Services\VeltrixEyeMT5Bridge' -ErrorAction SilentlyContinue
+  $parameterRegistry = Get-ItemProperty -LiteralPath $registryPath -ErrorAction SilentlyContinue
+  foreach ($name in @('PythonClass', 'PythonPath', 'PythonPathStr', 'PythonHome', 'ConfigFile')) {
+    $value = if ($parameterRegistry -and $parameterRegistry.PSObject.Properties[$name]) { [string]$parameterRegistry.$name } elseif ($serviceRegistry -and $serviceRegistry.PSObject.Properties[$name]) { [string]$serviceRegistry.$name } else { '[missing]' }
+    $value = $value.Replace($root, '[TEST_ROOT]').Replace($syntheticSecret, '[REDACTED]')
+    $script:startupDiagnostics.Add(("Service registry allowlisted value: {0}={1}" -f $name, $value))
+  }
   $profile = Get-CimInstance Win32_UserProfile -ErrorAction SilentlyContinue | Where-Object { $_.SID -eq $serviceSid }
   if ($profile) {
     $script:startupDiagnostics.Add(("Service profile before start: path={0}; loaded={1}; status={2}" -f
@@ -386,6 +395,7 @@ try {
     $script:startupDiagnostics.Add('Service profile before start: no Win32_UserProfile entry exists for the service SID.')
   }
   $script:startupDiagnostics.Add(('Python service runtime before ACL tightening: ' + $pythonRuntimeEvidence.Replace($root, '[TEST_ROOT]')))
+  $script:startupDiagnostics.Add(('Python service module preflight: ' + $serviceModulePreflight))
   Add-Type -TypeDefinition 'using System;using System.Runtime.InteropServices;public static class VeltrixEyeScmProbe{[DllImport("advapi32.dll",CharSet=CharSet.Unicode,SetLastError=true)]static extern IntPtr OpenSCManager(string machine,string database,uint access);[DllImport("advapi32.dll",CharSet=CharSet.Unicode,SetLastError=true)]static extern IntPtr OpenService(IntPtr scm,string name,uint access);[DllImport("advapi32.dll",SetLastError=true)]static extern bool CloseServiceHandle(IntPtr handle);public static int OpenServiceStart(string name){IntPtr scm=OpenSCManager(null,null,1);if(scm==IntPtr.Zero)return Marshal.GetLastWin32Error();IntPtr service=OpenService(scm,name,16);int error=service==IntPtr.Zero?Marshal.GetLastWin32Error():0;if(service!=IntPtr.Zero)CloseServiceHandle(service);CloseServiceHandle(scm);return error;}}'
   $openServiceError = [VeltrixEyeScmProbe]::OpenServiceStart($serviceName)
   $openServiceResult = if ($openServiceError -eq 0) { 'granted' } else { 'denied winerror=' + $openServiceError }
@@ -417,6 +427,7 @@ try {
   } catch {
     $script:startupDiagnostics.Add(('Process-start event subscription unavailable: ' + $_.Exception.GetType().Name))
   }
+  Write-Evidence ('Process-start event observer registered: ' + $script:startEventRegistered)
   $startDeadline = [DateTime]::UtcNow.AddSeconds(135)
   while ($startJob.State -notin @('Completed', 'Failed', 'Stopped') -and [DateTime]::UtcNow -lt $startDeadline) {
     $serviceDuringStart = Get-CimInstance Win32_Service -Filter "Name='$serviceName'" -ErrorAction SilentlyContinue
