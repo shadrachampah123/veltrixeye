@@ -375,6 +375,30 @@ try {
   $failureMessage = ('FAILURE during ' + $stage + ': ' + $_.Exception.GetType().Name + ': ' + $_.Exception.Message)
   $failureMessage = $failureMessage.Replace($syntheticSecret, '[REDACTED]')
   Write-Evidence $failureMessage
+  if ($stage -eq 'start installed service') {
+    try {
+      $eventDetails = @()
+      foreach ($logName in @('System', 'Application')) {
+        $events = @(Get-WinEvent -FilterHashtable @{ LogName = $logName; StartTime = $runStartedAt } -ErrorAction SilentlyContinue |
+          Where-Object { $_.ProviderName -match 'Service Control Manager|Python' -or
+            ($_.Message -and $_.Message.Contains($serviceName)) } |
+          Sort-Object TimeCreated -Descending | Select-Object -First 6)
+        foreach ($event in $events) {
+          $message = ([string]$event.Message).Replace($syntheticSecret, '[REDACTED]')
+          if ($message.Length -gt 500) { $message = $message.Substring(0, 500) }
+          $eventDetails += ('{0} {1} EventID={2}: {3}' -f $logName, $event.ProviderName, $event.Id, $message)
+        }
+      }
+      if ($eventDetails.Count -gt 0) {
+        $eventAnnotation = ($eventDetails -join ' | ').Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+        Write-Output ('::error title=Installed service start event details::' + $eventAnnotation)
+      } else {
+        Write-Evidence 'No matching SCM/Python Application or System events were present for the failed service start.'
+      }
+    } catch {
+      Write-Evidence 'Windows event-log diagnostics could not be read.'
+    }
+  }
   $annotationMessage = $failureMessage.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
   Write-Output ('::error title=Installed provisioning service failure::' + $annotationMessage)
   throw
