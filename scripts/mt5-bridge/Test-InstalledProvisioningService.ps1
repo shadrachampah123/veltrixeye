@@ -27,6 +27,7 @@ $script:startProcessSnapshots = [Collections.Generic.List[string]]::new()
 $script:startEventError = ''
 $script:startEventSource = 'VeltrixEyeBridgeProcessStart-' + [guid]::NewGuid().ToString('N')
 $script:startEventRegistered = $false
+$script:startEventWasRegistered = $false
 
 function Write-Evidence([string]$Message) { Write-Output "[installed-provisioning-service] $Message" }
 function Invoke-PythonCapture([string]$Executable, [string[]]$Arguments) {
@@ -428,6 +429,7 @@ try {
   try {
     Register-WmiEvent -Query "SELECT * FROM Win32_ProcessStartTrace WHERE ProcessName = 'pythonservice.exe' OR ProcessName = 'python.exe'" -SourceIdentifier $script:startEventSource -ErrorAction Stop | Out-Null
     $script:startEventRegistered = $true
+    $script:startEventWasRegistered = $true
   } catch {
     $script:startEventError = $_.Exception.GetType().Name
     $script:startupDiagnostics.Add(('Process-start event subscription unavailable: ' + $script:startEventError))
@@ -608,7 +610,26 @@ try {
         $safeStartupItem = $startupItem.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
         Write-Output ('::notice title=Pre-start SCM evidence::' + $safeStartupItem)
       }
-      $observedProcesses = ('observerRegistered={0}; observerError={1}; {2}' -f $script:startEventRegistered, $script:startEventError,
+      try {
+        $baseDll = Join-Path $pythonBasePrefix 'python311.dll'
+        foreach ($path in @($pythonBasePrefix, $baseDll)) {
+          if (Test-Path -LiteralPath $path) {
+            $acl = Get-Acl -LiteralPath $path
+            $access = @($acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) |
+              Where-Object { $_.IdentityReference.Value -in @($serviceSid, 'S-1-5-18', 'S-1-5-32-544', 'S-1-5-32-545', 'S-1-5-11', 'S-1-1-0') } |
+              ForEach-Object { '{0}:{1}:{2}' -f $_.IdentityReference.Value, $_.AccessControlType, $_.FileSystemRights }) -join ','
+            Write-Output ('::error title=Python base runtime ACL::' + ('path={0}; owner={1}; entries={2}' -f $path, $acl.Owner, $access))
+          }
+        }
+        foreach ($name in @('PythonClass', 'PythonPath', 'PythonPathStr', 'PythonHome', 'ConfigFile')) {
+          $value = if ($parameterRegistry -and $parameterRegistry.PSObject.Properties[$name]) { [string]$parameterRegistry.$name } elseif ($serviceRegistry -and $serviceRegistry.PSObject.Properties[$name]) { [string]$serviceRegistry.$name } else { '[missing]' }
+          $value = $value.Replace($root, '[TEST_ROOT]').Replace($syntheticSecret, '[REDACTED]')
+          Write-Output ('::error title=Service Python registry value::' + ($name + '=' + $value))
+        }
+      } catch {
+        Write-Output ('::error title=Startup ACL and registry details::collection failed: ' + $_.Exception.GetType().Name)
+      }
+      $observedProcesses = ('observerWasRegistered={0}; observerError={1}; {2}' -f $script:startEventWasRegistered, $script:startEventError,
         $(if ($script:startProcessSnapshots.Count -gt 0) { $script:startProcessSnapshots -join ' | ' } else { 'no service-runtime process was observed during the SCM start request' }))
       $observedProcesses = $observedProcesses.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
       Write-Output ('::error title=Service process startup history::' + $observedProcesses)
