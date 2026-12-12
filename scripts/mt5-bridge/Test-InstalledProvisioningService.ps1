@@ -2,6 +2,7 @@
 param()
 $ErrorActionPreference = 'Stop'
 $serviceName = 'VeltrixEyeMT5Bridge'
+$serviceImage = ''
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $installScript = Join-Path $repoRoot 'scripts\mt5-bridge\Install-BridgeService.ps1'
 $removeScript = Join-Path $repoRoot 'scripts\mt5-bridge\Remove-BridgeService.ps1'
@@ -40,8 +41,197 @@ $script:serviceStateSnapshots = [Collections.Generic.List[object]]::new()
 $script:observedProcessRecords = @{}
 $script:observedStartPending = $false
 $script:observedRunning = $false
+$script:telemetryDirectory = Join-Path $env:RUNNER_TEMP 'veltrixeye-service-startup-telemetry'
+$script:telemetryJsonl = Join-Path $script:telemetryDirectory 'startup-telemetry.jsonl'
+$script:processTraceName = $null
+$script:processTracePath = $null
+$script:processTraceActive = $false
+$script:startupEventsCollected = $false
+$script:telemetrySummary = @()
+$script:startRequestTelemetryRecorded = $false
 
 function Write-Evidence([string]$Message) { Write-Output "[installed-provisioning-service] $Message" }
+function Write-TelemetryRecord([hashtable]$Record) {
+  try {
+    if (-not $Record.ContainsKey('recordedAtUtc')) { $Record['recordedAtUtc'] = [DateTimeOffset]::UtcNow.ToString('o') }
+    $json = $Record | ConvertTo-Json -Depth 12 -Compress
+    Add-Content -LiteralPath $script:telemetryJsonl -Value $json -Encoding utf8
+  } catch {
+    Write-Warning ('Startup telemetry record could not be saved: ' + $_.Exception.GetType().Name)
+  }
+}
+function Invoke-TelemetryCommand([string]$Executable, [string[]]$Arguments) {
+  try {
+    $output = @(& $Executable @Arguments 2>&1 | ForEach-Object { [string]$_ })
+    $exitCode = $LASTEXITCODE
+    return [pscustomobject]@{ Executable = $Executable; Arguments = $Arguments; ExitCode = $exitCode; Output = ($output -join "`n") }
+  } catch {
+    return [pscustomobject]@{ Executable = $Executable; Arguments = $Arguments; ExitCode = $null; Output = ('exception=' + $_.Exception.GetType().FullName + '; message=' + $_.Exception.Message) }
+  }
+}
+function Capture-HostTelemetryBaseline {
+  $auditReadStatuses = [Collections.Generic.List[string]]::new()
+  foreach ($query in @(
+    @{ Executable = 'auditpol.exe'; Arguments = @('/get', '/category:*') },
+    @{ Executable = 'auditpol.exe'; Arguments = @('/get', '/subcategory:Logon') },
+    @{ Executable = 'auditpol.exe'; Arguments = @('/get', '/subcategory:Process Creation') },
+    @{ Executable = 'wevtutil.exe'; Arguments = @('gl', 'Security') },
+    @{ Executable = 'wevtutil.exe'; Arguments = @('gl', 'System') },
+    @{ Executable = 'wevtutil.exe'; Arguments = @('gl', 'Application') },
+    @{ Executable = 'wevtutil.exe'; Arguments = @('gl', 'Microsoft-Windows-CodeIntegrity/Operational') },
+    @{ Executable = 'wevtutil.exe'; Arguments = @('gl', 'Microsoft-Windows-AppLocker/EXE and DLL') },
+    @{ Executable = 'wevtutil.exe'; Arguments = @('gl', 'Microsoft-Windows-User Profile Service/Operational') }
+  )) {
+    $result = Invoke-TelemetryCommand $query.Executable $query.Arguments
+    Write-TelemetryRecord @{ kind = 'host-policy-or-channel-baseline'; executable = $result.Executable; arguments = $result.Arguments; exitCode = $result.ExitCode; output = $result.Output }
+    if ($query.Executable -eq 'auditpol.exe') { $auditReadStatuses.Add(($query.Arguments -join ' ') + '=exit:' + $result.ExitCode) }
+  }
+  try {
+    $commandLineAuditPath = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System\Audit'
+    $commandLineAudit = Get-ItemProperty -LiteralPath $commandLineAuditPath -Name ProcessCreationIncludeCmdLine_Enabled -ErrorAction SilentlyContinue
+    $commandLineAuditPresent = [bool]($commandLineAudit -and $commandLineAudit.PSObject.Properties['ProcessCreationIncludeCmdLine_Enabled'])
+    $commandLineAuditValue = if ($commandLineAuditPresent) { [int]$commandLineAudit.ProcessCreationIncludeCmdLine_Enabled } else { $null }
+    Write-TelemetryRecord @{ kind = 'command-line-audit-policy-baseline'; registryPath = $commandLineAuditPath; valueName = 'ProcessCreationIncludeCmdLine_Enabled'; present = $commandLineAuditPresent; value = $commandLineAuditValue; changedByHarness = $false }
+  } catch {
+    Write-TelemetryRecord @{ kind = 'command-line-audit-policy-baseline'; available = $false; exceptionType = $_.Exception.GetType().FullName; message = $_.Exception.Message; changedByHarness = $false }
+  }
+  foreach ($logName in @('Security', 'System', 'Application', 'Microsoft-Windows-CodeIntegrity/Operational',
+      'Microsoft-Windows-AppLocker/EXE and DLL', 'Microsoft-Windows-User Profile Service/Operational')) {
+    try {
+      $log = Get-WinEvent -ListLog $logName -ErrorAction Stop
+      Write-TelemetryRecord @{ kind = 'event-channel-baseline'; logName = $log.LogName; isEnabled = $log.IsEnabled; recordCount = $log.RecordCount; logMode = [string]$log.LogMode; maximumSizeBytes = $log.MaximumSizeInBytes }
+    } catch {
+      Write-TelemetryRecord @{ kind = 'event-channel-baseline'; logName = $logName; available = $false; exceptionType = $_.Exception.GetType().FullName; message = $_.Exception.Message }
+    }
+  }
+  Write-Evidence ('Startup telemetry directory: ' + $script:telemetryDirectory)
+  Write-Evidence 'Captured existing audit policy and event-channel availability; audit policy was not modified.'
+  $auditNotice = (($auditReadStatuses.ToArray()) -join '; ').Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+  Write-Output ('::notice title=Existing Windows audit policy::Read-only baseline captured before testing; no audit setting changed; ' + $auditNotice)
+}
+function Start-IndependentProcessTrace {
+  $script:processTraceName = 'VeltrixEyeProc' + [guid]::NewGuid().ToString('N')
+  $script:processTracePath = Join-Path $script:telemetryDirectory 'kernel-process.etl'
+  $result = Invoke-TelemetryCommand 'logman.exe' @('start', $script:processTraceName, '-p', 'Microsoft-Windows-Kernel-Process', '0x10', '5', '-o', $script:processTracePath, '-ets')
+  $script:processTraceActive = ($result.ExitCode -eq 0)
+  Write-TelemetryRecord @{ kind = 'independent-process-trace-start'; provider = 'Microsoft-Windows-Kernel-Process'; keywordMask = '0x10'; level = 5; session = $script:processTraceName; path = $script:processTracePath; exitCode = $result.ExitCode; output = $result.Output; active = $script:processTraceActive }
+  if ($script:processTraceActive) { Write-Evidence 'Independent Kernel-Process ETW trace started before the SCM start request.' }
+  else { Write-Evidence ('Independent Kernel-Process ETW trace unavailable; logman exit=' + $result.ExitCode) }
+}
+function Stop-IndependentProcessTrace {
+  if (-not $script:processTraceName) { return }
+  if ($script:processTraceActive) {
+    $result = Invoke-TelemetryCommand 'logman.exe' @('stop', $script:processTraceName, '-ets')
+    Write-TelemetryRecord @{ kind = 'independent-process-trace-stop'; session = $script:processTraceName; exitCode = $result.ExitCode; output = $result.Output }
+    if ($result.ExitCode -ne 0) {
+      $retry = Invoke-TelemetryCommand 'logman.exe' @('stop', $script:processTraceName, '-ets')
+      Write-TelemetryRecord @{ kind = 'independent-process-trace-stop-retry'; session = $script:processTraceName; exitCode = $retry.ExitCode; output = $retry.Output }
+      if ($retry.ExitCode -ne 0) {
+        $script:processTraceActive = $true
+        Write-TelemetryRecord @{ kind = 'independent-process-trace-decode'; status = 'unavailable'; reason = 'ETW session stop failed twice; runner disposal is relied upon to end its ephemeral session.' }
+        Remove-Item -LiteralPath $script:processTracePath -Force -ErrorAction SilentlyContinue
+        return
+      }
+    }
+    $script:processTraceActive = $false
+  }
+  if (-not (Test-Path -LiteralPath $script:processTracePath -PathType Leaf)) {
+    Write-TelemetryRecord @{ kind = 'independent-process-trace-decode'; status = 'unavailable'; reason = 'ETL file was not produced.' }
+    return
+  }
+  try {
+    $matchedCount = 0
+    $trackedProcessIds = @{}
+    foreach ($traceEvent in Get-WinEvent -Path $script:processTracePath -ErrorAction Stop) {
+      $xml = [xml]$traceEvent.ToXml()
+      $eventData = @{}
+      foreach ($node in @($xml.Event.EventData.Data)) {
+        if ($node.Name -and [string]$node.Name -notmatch '(?i)command.?line') { $eventData[[string]$node.Name] = [string]$node.InnerText }
+      }
+      $imageValues = @($eventData.GetEnumerator() | Where-Object { $_.Key -match '(?i)image|processname|filename' } | ForEach-Object { [string]$_.Value })
+      $imageText = $imageValues -join ';'
+      $pidValue = @($eventData.GetEnumerator() | Where-Object { $_.Key -match '^(?i:ProcessID|ProcessId|PID)$' } | Select-Object -First 1 | ForEach-Object { $_.Value }) | Select-Object -First 1
+      $parentValue = @($eventData.GetEnumerator() | Where-Object { $_.Key -match '(?i)Parent.*ProcessID|ParentProcessId|CreatorProcessId' } | Select-Object -First 1 | ForEach-Object { $_.Value }) | Select-Object -First 1
+      $matchesServiceImage = ($imageText -match '(?i)pythonservice\.exe|python\.exe' -or $imageText -like ('*' + $root + '*'))
+      if ($matchesServiceImage -and $pidValue) { $trackedProcessIds[[string]$pidValue] = $true }
+      if (-not $matchesServiceImage -and (-not $pidValue -or -not $trackedProcessIds.ContainsKey([string]$pidValue))) { continue }
+      Write-TelemetryRecord @{ kind = 'independent-process-etw-event'; provider = [string]$traceEvent.ProviderName; eventId = [int]$traceEvent.Id; timeCreatedUtc = $traceEvent.TimeCreated.ToUniversalTime().ToString('o'); processId = $pidValue; parentProcessId = $parentValue; image = $imageText; eventData = $eventData }
+      $matchedCount++
+    }
+    Write-TelemetryRecord @{ kind = 'independent-process-trace-decode'; status = 'complete'; matchedProcessEventCount = $matchedCount; path = $script:processTracePath }
+    Write-Evidence ('Independent Kernel-Process ETW decode completed; matching events=' + $matchedCount)
+  } catch {
+    Write-TelemetryRecord @{ kind = 'independent-process-trace-decode'; status = 'unavailable'; path = $script:processTracePath; exceptionType = $_.Exception.GetType().FullName; message = $_.Exception.Message }
+    Write-Evidence ('Independent Kernel-Process ETW decode unavailable: ' + $_.Exception.GetType().Name)
+  } finally {
+    Remove-Item -LiteralPath $script:processTracePath -Force -ErrorAction SilentlyContinue
+  }
+}
+function Collect-WindowsStartupEvents {
+  if ($script:startupEventsCollected) { return }
+  $script:startupEventsCollected = $true
+  Stop-IndependentProcessTrace
+  $collectedAt = Get-Date
+  $querySummary = [Collections.Generic.List[object]]::new()
+  foreach ($logName in @('System', 'Application', 'Security', 'Microsoft-Windows-CodeIntegrity/Operational',
+      'Microsoft-Windows-AppLocker/EXE and DLL', 'Microsoft-Windows-User Profile Service/Operational')) {
+    try {
+      $events = @(Get-WinEvent -FilterHashtable @{ LogName = $logName; StartTime = $runStartedAt; EndTime = $collectedAt } -ErrorAction Stop)
+      $matchingCount = 0
+      foreach ($event in $events) {
+        $xml = [xml]$event.ToXml()
+        $eventData = @{}
+        foreach ($node in @($xml.Event.EventData.Data)) {
+          if ($node.Name) { $eventData[[string]$node.Name] = [string]$node.InnerText }
+        }
+        $dataText = ($eventData.GetEnumerator() | ForEach-Object { [string]$_.Key + '=' + [string]$_.Value }) -join '; '
+        $message = [string]$event.Message
+        $searchText = $message + '; ' + $dataText + '; ' + [string]$event.ProviderName
+        $relevant = $false
+        if ($logName -eq 'System') {
+          $relevant = (($event.ProviderName -match 'Service Control Manager' -and $event.Id -in @(7000,7001,7009,7011,7023,7024,7026,7027,7031,7034,7036,7038,7041,7045)) -or
+            $searchText.Contains($serviceName) -or ($serviceImage -and $searchText.Contains($serviceImage)) -or $searchText.Contains('pythonservice.exe') -or $searchText.Contains('python311.dll'))
+        } elseif ($logName -eq 'Security') {
+          $logonType = [string]$eventData['LogonType']
+          $targetUser = ([string]$eventData['TargetUserName'] + '\' + [string]$eventData['TargetDomainName'] + ';' + [string]$eventData['SubjectUserName'] + '\' + [string]$eventData['SubjectDomainName'])
+          if ($event.Id -in @(4624,4625) -and $logonType -eq '5') { $relevant = $true }
+          if ($event.Id -in @(4634,4647,4648,4672) -and ($targetUser -match '(?i)VeltrixEyeMT5Bridge|NT SERVICE')) { $relevant = $true }
+          if ($event.Id -eq 4688) {
+            $newImage = [string]$eventData['NewProcessName']
+            if ($newImage -match '(?i)pythonservice\.exe|python\.exe' -or $newImage.StartsWith($root, [StringComparison]::OrdinalIgnoreCase)) { $relevant = $true }
+          }
+        } else {
+          $relevant = ($searchText -match '(?i)VeltrixEyeMT5Bridge|pythonservice\.exe|python311\.dll|Application Error|Windows Error Reporting|CodeIntegrity|AppLocker|User Profile Service')
+        }
+        if (-not $relevant) { continue }
+        $message = $message.Replace($syntheticSecret, '[REDACTED]')
+        $record = @{
+          kind = 'windows-event'; logName = $logName; provider = [string]$event.ProviderName
+          eventId = [int]$event.Id; recordId = [long]$event.RecordId
+          timeCreatedUtc = $event.TimeCreated.ToUniversalTime().ToString('o')
+          level = [string]$event.LevelDisplayName; eventProcessId = [string]$xml.Event.System.Execution.ProcessID
+          eventThreadId = [string]$xml.Event.System.Execution.ThreadID
+          processId = [string]$eventData['NewProcessId']; parentProcessId = [string]$eventData['CreatorProcessId']
+          executablePath = [string]$eventData['NewProcessName']; eventData = $eventData; message = $message
+        }
+        Write-TelemetryRecord $record
+        $matchingCount++
+      }
+      $querySummary.Add([pscustomobject]@{ logName = $logName; status = 'queried'; matchedEvents = $matchingCount; totalEventsInWindow = $events.Count })
+    } catch {
+      $status = if ($_.Exception.GetType().Name -match 'NoMatchingEventsFound' -or $_.Exception.Message -match '(?i)no events were found') { 'no-events-in-window' } else { 'query-failed' }
+      $querySummary.Add([pscustomobject]@{ logName = $logName; status = $status; exceptionType = $_.Exception.GetType().FullName; message = $_.Exception.Message })
+      Write-TelemetryRecord @{ kind = 'windows-event-query'; logName = $logName; status = $status; exceptionType = $_.Exception.GetType().FullName; message = $_.Exception.Message }
+    }
+  }
+  Write-TelemetryRecord @{ kind = 'windows-event-query-summary'; collectedAtUtc = $collectedAt.ToUniversalTime().ToString('o'); querySummary = @($querySummary.ToArray()) }
+  $script:telemetrySummary = @($querySummary.ToArray())
+  $queryOutcomeText = (($querySummary | ForEach-Object { $_.logName + ':' + $_.status + ':' + $_.matchedEvents }) -join ', ')
+  Write-Evidence ('Collected related Windows event evidence; see JSONL telemetry artifact. Query outcomes=' + $queryOutcomeText)
+  $traceOutcome = if ($script:processTraceName) { 'decoded/removed or unavailable; see ETW trace status record' } else { 'not started' }
+  $notice = ($queryOutcomeText + '; Kernel-Process ETW=' + $traceOutcome).Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+  Write-Output ('::notice title=Windows startup telemetry collection::' + $notice)
+}
 function Invoke-PythonCapture([string]$Executable, [string[]]$Arguments) {
   $start = [Diagnostics.ProcessStartInfo]::new($Executable)
   $start.UseShellExecute = $false
@@ -137,6 +327,7 @@ function Record-ServiceProcessStartEvent($ProcessStartEvent) {
     Write-Evidence ("Process-start event: createdUTC={0}; observedUTC={1}; name={2}; pid={3}; parentPid={4}; image={5}; identity={6}; aliveAtObservation={7}" -f
       $processCreatedAt, $script:observedProcessRecords[$startedPid].FirstObservedAtUtc,
       $ProcessStartEvent.ProcessName, $startedPid, $ProcessStartEvent.ParentProcessID, $startedImage, $startedUser, [bool]$startedProcess)
+    Write-TelemetryRecord @{ kind = 'wmi-process-start'; provider = 'Win32_ProcessStartTrace'; eventCreatedAtUtc = $processCreatedAt; observedAtUtc = $script:observedProcessRecords[$startedPid].FirstObservedAtUtc; processName = [string]$ProcessStartEvent.ProcessName; processId = $startedPid; parentProcessId = [int]$ProcessStartEvent.ParentProcessID; executablePath = $startedImage; identity = $startedUser; observerRegisteredAtUtc = $script:startEventRegisteredAt; startRequestAtUtc = $script:startRequestIssuedAt }
   }
 }
 function Assert-InstalledAcls {
@@ -303,6 +494,8 @@ try {
   Write-Evidence 'Unprivileged local client was rejected by the pipe DACL or administrator/elevation check.'
 }
 
+New-Item -ItemType Directory -Path $script:telemetryDirectory -Force | Out-Null
+Capture-HostTelemetryBaseline
 try {
   $stage = 'preflight repository sources'
   if (-not (Test-Path -LiteralPath $sourceBridge -PathType Container)) {
@@ -461,6 +654,7 @@ try {
   foreach ($item in $script:startupDiagnostics) { Write-Evidence $item }
 
   $stage = 'register service process observer'
+  Start-IndependentProcessTrace
   # System.Management's synchronous WMI watcher is queried before issuing the
   # SCM request. A successful event or bounded timeout confirms the query is
   # active; unlike a catch-time process snapshot, it retains short-lived starts.
@@ -477,10 +671,12 @@ try {
     Write-Evidence ("Observer pre-start baseline event: name={0}; pid={1}; parentPid={2}; eventTime={3}." -f
       $observerProbeEvent.ProcessName, $observerProbeEvent.ProcessID, $observerProbeEvent.ParentProcessID, $observerProbeEvent.TIME_CREATED)
   }
+  if ($observerProbeEvent) { Write-TelemetryRecord @{ kind = 'wmi-observer-probe-event'; provider = 'Win32_ProcessStartTrace'; processName = [string]$observerProbeEvent.ProcessName; processId = [int]$observerProbeEvent.ProcessID; parentProcessId = [int]$observerProbeEvent.ParentProcessID; eventTime = [string]$observerProbeEvent.TIME_CREATED } }
   $script:startEventRegisteredAt = [DateTimeOffset]::UtcNow.ToString('o')
   $script:startEventSubscriptionId = '[System.Management watcher]'
   Write-Evidence ("WMI process-start observer verified at UTC {0}; probe={1}; query={2}." -f
     $script:startEventRegisteredAt, $script:observerProbeResult, $processQuery.QueryString)
+  Write-TelemetryRecord @{ kind = 'wmi-observer-active'; registeredAtUtc = $script:startEventRegisteredAt; probe = $script:observerProbeResult; query = $processQuery.QueryString }
 
   $captureServiceState = {
     $observedAt = [DateTimeOffset]::UtcNow.ToString('o')
@@ -507,6 +703,7 @@ try {
       Write-Evidence ("SCM state transition observed: UTC={0}; State={1}; StartType={2}; StartName={3}; Type={4}; ServiceSid={5}; PID={6}; Win32ExitCode={7}; ServiceSpecificExitCode={8}; CheckPoint={9}; WaitHint={10}" -f
         $snapshot.ObservedAtUtc, $snapshot.State, $snapshot.StartType, $snapshot.StartName, $snapshot.ServiceType, $snapshot.ServiceSidConfiguration,
         $snapshot.ProcessId, $snapshot.Win32ExitCode, $snapshot.ServiceSpecificExitCode, $snapshot.CheckPoint, $snapshot.WaitHint)
+      Write-TelemetryRecord @{ kind = 'scm-state-transition'; observedAtUtc = $snapshot.ObservedAtUtc; state = $snapshot.State; startMode = $snapshot.StartType; startName = $snapshot.StartName; serviceType = $snapshot.ServiceType; serviceSid = $snapshot.ServiceSidConfiguration; processId = $snapshot.ProcessId; win32ExitCode = $snapshot.Win32ExitCode; serviceSpecificExitCode = $snapshot.ServiceSpecificExitCode; checkPoint = $snapshot.CheckPoint; waitHint = $snapshot.WaitHint }
     }
     return $snapshot
   }
@@ -535,12 +732,17 @@ try {
     }
   }
   $script:startRequestIssuedAt = [DateTimeOffset]::UtcNow.ToString('o')
-  Write-Evidence ("SCM Start-Service job issued at UTC {0}; observer was active beforehand." -f $script:startRequestIssuedAt)
+  Write-Evidence ("SCM Start-Service job created at UTC {0}; observer was active beforehand." -f $script:startRequestIssuedAt)
+  Write-TelemetryRecord @{ kind = 'scm-start-job-launched'; jobCreatedAtUtc = $script:startRequestIssuedAt; observerRegisteredAtUtc = $script:startEventRegisteredAt; observerProbe = $script:observerProbeResult; processTraceActive = $script:processTraceActive }
   $startDeadline = [DateTimeOffset]::UtcNow.AddSeconds(135)
   while ($script:startJob.State -notin @('Completed', 'Failed', 'Stopped') -and [DateTimeOffset]::UtcNow -lt $startDeadline) {
     $null = & $captureServiceState
     foreach ($startNotice in @(Receive-Job -Job $script:startJob -Keep -ErrorAction SilentlyContinue | Where-Object { $_ -is [pscustomobject] -and $_.RecordType -eq 'StartRequest' })) {
       $script:startRequestIssuedAt = [string]$startNotice.StartRequestedAtUtc
+      if (-not $script:startRequestTelemetryRecorded) {
+        Write-TelemetryRecord @{ kind = 'scm-start-request'; requestedAtUtc = $script:startRequestIssuedAt; observerRegisteredAtUtc = $script:startEventRegisteredAt; observerProbe = $script:observerProbeResult }
+        $script:startRequestTelemetryRecorded = $true
+      }
     }
     if ($script:startEventRegistered) {
       $newProcessEvent = Receive-ServiceProcessStartEvent
@@ -611,6 +813,7 @@ try {
     $script:startFailureAt = if ($script:startResult.Succeeded) { $null } else { [string]$script:startResult.CompletedAtUtc }
     Write-Evidence ("Start-Service call entered at UTC {0}; completed at UTC {1}; succeeded={2}." -f
       $script:startResult.StartRequestedAtUtc, $script:startResult.CompletedAtUtc, $script:startResult.Succeeded)
+    Write-TelemetryRecord @{ kind = 'scm-start-result'; requestedAtUtc = $script:startResult.StartRequestedAtUtc; completedAtUtc = $script:startResult.CompletedAtUtc; succeeded = $script:startResult.Succeeded; exceptionType = $script:startResult.Type; exceptionChain = @($script:startResult.Chain) }
     foreach ($exceptionEntry in $script:startResult.Chain) {
       $safeEntry = ([string]$exceptionEntry).Replace($root, '[TEST_ROOT]').Replace($syntheticSecret, '[REDACTED]')
       Write-Evidence ('Start-Service exception: ' + $safeEntry)
@@ -867,6 +1070,7 @@ try {
   Write-Output ('::error title=Installed provisioning service failure::' + $annotationMessage)
   throw
 } finally {
+  try { Collect-WindowsStartupEvents } catch { Write-TelemetryRecord @{ kind = 'windows-event-collection-failure'; exceptionType = $_.Exception.GetType().FullName; message = $_.Exception.Message } }
   if ($script:startJob) {
     if ($script:startJob.State -notin @('Completed', 'Failed', 'Stopped')) { Stop-Job -Job $script:startJob -ErrorAction SilentlyContinue }
     Remove-Job -Job $script:startJob -Force -ErrorAction SilentlyContinue

@@ -304,6 +304,15 @@ jobs:
         shell: pwsh
         run: ./scripts/mt5-bridge/Test-InstalledProvisioningService.ps1
 
+      - name: Upload Windows service startup telemetry
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mt5-bridge-windows-startup-telemetry
+          path: ${{ runner.temp }}/veltrixeye-service-startup-telemetry/
+          if-no-files-found: warn
+          retention-days: 7
+
   report-test-failure:
     name: report test failure
     needs: [test]
