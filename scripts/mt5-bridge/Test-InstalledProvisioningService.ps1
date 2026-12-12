@@ -755,10 +755,7 @@ try {
       } else {
         Write-Output '::error title=Service profile snapshot::no Win32_UserProfile entry for the configured service SID'
       }
-      foreach ($startupItem in $script:startupDiagnostics) {
-        $safeStartupItem = $startupItem.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
-        Write-Output ('::notice title=Pre-start SCM evidence::' + $safeStartupItem)
-      }
+      Write-Evidence ('Pre-start SCM evidence was recorded before the start request; count=' + $script:startupDiagnostics.Count)
       try {
         $baseDll = Join-Path $pythonBasePrefix 'python311.dll'
         foreach ($path in @($pythonBasePrefix, $baseDll)) {
