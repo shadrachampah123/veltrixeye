@@ -158,6 +158,7 @@ class CredentialProvisioningProtocolTests(unittest.TestCase):
             return type("Security", (), {
                 "WinBuiltinAdministratorsSid": 26,
                 "TokenElevation": 20,
+                "ImpersonateNamedPipeClient": staticmethod(lambda _pipe: calls.append("impersonate")),
                 "OpenThreadToken": staticmethod(lambda *_args: token),
                 "CreateWellKnownSid": staticmethod(lambda _sid: "admins"),
                 "CheckTokenMembership": staticmethod(lambda _token, _sid: True),

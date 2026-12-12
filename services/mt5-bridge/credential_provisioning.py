@@ -177,7 +177,7 @@ def _authenticate_administrator(pipe, win32api, win32con, win32pipe, win32securi
     impersonated = False
     token = None
     try:
-        win32pipe.ImpersonateNamedPipeClient(pipe)
+        win32security.ImpersonateNamedPipeClient(pipe)
         impersonated = True
         token = win32security.OpenThreadToken(
             win32api.GetCurrentThread(), win32con.TOKEN_QUERY, True,
