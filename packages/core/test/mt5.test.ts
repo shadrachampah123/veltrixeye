@@ -1,4 +1,5 @@
 import { describe, test } from 'node:test';
+import { canonicalMutationRequestHash } from '../src/execution/provider-mutations.js';
 import assert from 'node:assert/strict';
 import { ExecutionProviderError, type ExecutionSubmitOrderRequest } from '@veltrixeye/contracts';
 import {
@@ -10,7 +11,10 @@ import {
   type MT5OrderRequest,
   type MT5OrderSnapshot,
   type MT5PositionSnapshot,
+  type MT5ProviderOptions,
   type MT5SymbolSnapshot,
+  type MT5SubmitCapabilityContext,
+  type MT5ExpectedMutationIdentity,
   type MT5Transport,
 } from '../src/index.js';
 
@@ -24,6 +28,8 @@ const CLIENT_ORDER_ID = `ve-${'a'.repeat(24)}`;
 class MockTransport implements MT5Transport {
   configured = true;
   submitted: MT5OrderRequest[] = [];
+  capabilityContexts: (MT5SubmitCapabilityContext | undefined)[] = [];
+  lookupIdentities: (MT5ExpectedMutationIdentity | undefined)[] = [];
   existing: MT5OrderSnapshot | null = null;
   submitError: Error | null = null;
   symbolRow: MT5SymbolSnapshot = {
@@ -34,8 +40,8 @@ class MockTransport implements MT5Transport {
   async health() { return { configured: true, authenticated: true, connected: true, healthy: true }; }
   async account(): Promise<MT5AccountSnapshot> { return { login: 'masked-account', broker: 'Example MT5 Broker', server: 'Example-Demo', currency: 'USD', balance: 10000 }; }
   async symbol(symbol: string) { return symbol === this.symbolRow.symbol ? this.symbolRow : null; }
-  async submitOrder(order: MT5OrderRequest) { this.submitted.push(order); if (this.submitError) throw this.submitError; return { ticket: '123', clientOrderId: order.clientOrderId, symbol: order.symbol, status: 'accepted', volume: order.volume, timestampMs: NOW }; }
-  async findOrderByClientId() { return this.existing; }
+  async submitOrder(order: MT5OrderRequest, context?: MT5SubmitCapabilityContext) { this.submitted.push(order); this.capabilityContexts.push(context); if (this.submitError) throw this.submitError; return { ticket: '123', clientOrderId: order.clientOrderId, symbol: order.symbol, status: 'accepted', volume: order.volume, timestampMs: NOW }; }
+  async findOrderByClientId(_clientOrderId: string, expected?: MT5ExpectedMutationIdentity) { this.lookupIdentities.push(expected); return this.existing; }
   async cancelOrder() {}
   async modifyOrder() {}
   async order() { return this.existing; }
@@ -49,10 +55,10 @@ const request = (patch: Partial<ExecutionSubmitOrderRequest> = {}): ExecutionSub
   assetClass: 'commodity', symbol: 'XAUUSD', side: 'buy', orderType: 'market', quantity: 0.1,
   requestedPrice: null, stopLossPrice: 1990, takeProfitPrice: 2020, ...patch,
 });
-const provider = (transport: MT5Transport = new MockTransport(), patch = {}) => createMT5ExecutionProvider(transport, {
+const provider = (transport: MT5Transport = new MockTransport(), patch = {}, options?: MT5ProviderOptions) => createMT5ExecutionProvider(transport, {
   enabled: true, environment: 'demo', broker: 'Example MT5 Broker', server: 'Example-Demo',
   accountRef: 'masked-account', symbols: new Map([['XAUUSD', 'XAUUSDm']]), now: () => NOW, ...patch,
-});
+}, options);
 
 // No real endpoint, credential, broker account, or network operation is used by this suite.
 describe('M8.4 MT5 provider boundary', () => {
@@ -92,7 +98,57 @@ describe('M8.4 MT5 provider boundary', () => {
   test('deterministically translates normalized orders without symbol override', async () => {
     const t = new MockTransport(); const result = await provider(t).submitOrder(request());
     assert.equal(result.providerOrderId, '123'); assert.equal(result.status, 'accepted');
-    assert.deepEqual(t.submitted[0], { clientOrderId: CLIENT_ORDER_ID, symbol: 'XAUUSDm', side: 'buy', orderType: 'market', volume: 0.1, price: null, stopLoss: 1990, takeProfit: 2020 });
+    assert.deepEqual(t.submitted[0], { clientOrderId: CLIENT_ORDER_ID, idempotencyKey: 'a'.repeat(64), symbol: 'XAUUSDm', side: 'buy', orderType: 'market', volume: 0.1, price: null, stopLoss: 1990, takeProfit: 2020 });
+  });
+
+  test('issues bridge capability context only after exact Gate 9 barrier and B1 authorization consumption', async () => {
+    const t = new MockTransport();
+    const submit = request();
+    const requestHash = canonicalMutationRequestHash({ clientOrderId: submit.clientOrderId,
+      idempotencyKey: submit.idempotencyKey, canonicalRequest: submit });
+    const barrier = {
+      intentId: 'gate9-intent-1', clientOrderId: submit.clientOrderId,
+      idempotencyKey: submit.idempotencyKey, requestHash, attempt: 1, stateVersion: 1,
+      userId: 'user-1', executionProfileId: 'profile-1', providerSlug: 'mt5',
+      environment: 'demo', accountRef: 'masked-account', providerCallPermitted: true as const,
+    };
+    const calls: string[] = [];
+    const p = provider(t, {}, {
+      gate9: { consumeAuthorization: async () => { calls.push('gate9'); return barrier; } },
+      authorization: { consumeAuthorization: async () => { calls.push('b1'); } },
+    });
+    await p.submitOrder(submit);
+    assert.deepEqual(calls, ['gate9', 'b1']);
+    assert.deepEqual(t.capabilityContexts, [{ gate9IntentId: 'gate9-intent-1', gate9RequestHash: requestHash, authorizationId: 'server-auth' }]);
+    assert.deepEqual(t.lookupIdentities, [{ gate9IntentId: 'gate9-intent-1', gate9RequestHash: requestHash, idempotencyKey: submit.idempotencyKey }]);
+  });
+
+  test('refuses a mismatched Gate 9 request or failed B1 authorization before transport submit', async () => {
+    const submit = request();
+    const requestHash = canonicalMutationRequestHash({ clientOrderId: submit.clientOrderId,
+      idempotencyKey: submit.idempotencyKey, canonicalRequest: submit });
+    const barrier = {
+      intentId: 'gate9-intent-1', clientOrderId: submit.clientOrderId,
+      idempotencyKey: submit.idempotencyKey, requestHash, attempt: 1, stateVersion: 1,
+      userId: 'user-1', executionProfileId: 'profile-1', providerSlug: 'mt5',
+      environment: 'demo', accountRef: 'masked-account', providerCallPermitted: true as const,
+    };
+    const mismatchTransport = new MockTransport();
+    let b1Calls = 0;
+    await assert.rejects(provider(mismatchTransport, {}, {
+      gate9: { consumeAuthorization: async () => ({ ...barrier, requestHash: 'f'.repeat(64) }) },
+      authorization: { consumeAuthorization: async () => { b1Calls += 1; } },
+    }).submitOrder(submit), /barrier does not match this request/);
+    assert.equal(b1Calls, 0);
+    assert.equal(mismatchTransport.submitted.length, 0);
+
+    const b1Transport = new MockTransport();
+    await assert.rejects(provider(b1Transport, {}, {
+      gate9: { consumeAuthorization: async () => barrier },
+      authorization: { consumeAuthorization: async () => { throw new Error('refused'); } },
+    }).submitOrder(submit), /authorization verification failed/);
+    assert.equal(b1Transport.submitted.length, 0);
+    assert.deepEqual(b1Transport.capabilityContexts, []);
   });
 
   test('rejects missing server authorization and mandatory SL/TP', async () => {

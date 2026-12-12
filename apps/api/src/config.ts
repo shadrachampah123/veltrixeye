@@ -3,6 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 import {
+  ASSET_CLASSES,
   DEFAULT_DATABASE_STARTUP_TIMEOUT_MS,
   DEFAULT_NOTIFICATION_BASE_BACKOFF_MS,
   DEFAULT_NOTIFICATION_BATCH_SIZE,
@@ -56,6 +57,14 @@ function boolEnv(fallback: boolean) {
       .transform((value) => value === 'true'),
   );
 }
+
+const mt5BridgeSymbolMapSchema = z.record(
+  z.string().regex(/^[A-Z0-9][A-Z0-9._:-]{0,31}$/),
+  z.object({
+    brokerSymbol: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,31}$/),
+    assetClass: z.enum(ASSET_CLASSES),
+  }).strict(),
+);
 
 /**
  * Shape rule for the client-IP signing secrets (value already trimmed): empty
@@ -431,6 +440,25 @@ const baseEnvSchema = z.object({
   INGESTION_MIN_INTERVAL_MS: intEnv(0, 86_400_000, DEFAULT_SCHEDULED_MIN_INTERVAL_MS),
 
   /* ---------------------------------------------------------------------- */
+  /* M10 Gate 9 — external Windows MT5 bridge (demo-only; explicit opt-in)   */
+  /* ---------------------------------------------------------------------- */
+
+  /** Read-only bridge health/data is off by default. This does not enable automation. */
+  MT5_BRIDGE_ENABLED: boolEnv(false),
+  /** Submit path has an independent off-by-default pin; all B1/B2 checks still apply. */
+  MT5_BRIDGE_SUBMIT_ENABLED: boolEnv(false),
+  MT5_BRIDGE_URL: z.string().max(2048).default(''),
+  MT5_BRIDGE_CA_PEM: z.string().max(65_536).default(''),
+  MT5_BRIDGE_CLIENT_CERT_PEM: z.string().max(65_536).default(''),
+  MT5_BRIDGE_CLIENT_KEY_PEM: z.string().max(65_536).default(''),
+  MT5_BRIDGE_HMAC_KEY: z.string().max(512).default(''),
+  MT5_BRIDGE_ACCOUNT_REF: z.string().max(128).default(''),
+  MT5_BRIDGE_BROKER: z.string().max(128).default(''),
+  MT5_BRIDGE_SERVER: z.string().max(128).default(''),
+  /** JSON map canonical symbol -> {brokerSymbol, assetClass}; no client symbol mapping accepted. */
+  MT5_BRIDGE_SYMBOLS_JSON: z.string().max(16_384).default('{}'),
+  MT5_BRIDGE_TIMEOUT_MS: intEnv(250, 30_000, 5_000),
+
   /* M8.6 — kill-switch & safety controls                                      */
   /* ---------------------------------------------------------------------- */
 
@@ -524,6 +552,39 @@ const baseEnvSchema = z.object({
  * value); an empty key is always allowed (billing stays disabled/fail-closed).
  */
 const envSchema = baseEnvSchema.superRefine((values, ctx) => {
+  if (values.MT5_BRIDGE_SUBMIT_ENABLED && !values.MT5_BRIDGE_ENABLED) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['MT5_BRIDGE_SUBMIT_ENABLED'], message: 'requires MT5_BRIDGE_ENABLED=true' });
+  }
+  if (values.MT5_BRIDGE_ENABLED) {
+    let validUrl = false;
+    try {
+      const url = new URL(values.MT5_BRIDGE_URL);
+      validUrl = url.protocol === 'https:' && url.username === '' && url.password === ''
+        && url.pathname === '/' && url.search === '' && url.hash === '';
+    } catch { validUrl = false; }
+    if (!validUrl) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['MT5_BRIDGE_URL'], message: 'must be an HTTPS origin without credentials, path, query or fragment' });
+    if (!values.MT5_BRIDGE_CA_PEM.includes('-----BEGIN CERTIFICATE-----')
+      || !values.MT5_BRIDGE_CLIENT_CERT_PEM.includes('-----BEGIN CERTIFICATE-----')
+      || !values.MT5_BRIDGE_CLIENT_KEY_PEM.includes('PRIVATE KEY-----')) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['MT5_BRIDGE_CLIENT_CERT_PEM'], message: 'trusted CA, client certificate and private key PEM are required when the bridge is enabled' });
+    }
+    if (!values.MT5_BRIDGE_ACCOUNT_REF || !values.MT5_BRIDGE_BROKER || !values.MT5_BRIDGE_SERVER) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['MT5_BRIDGE_ACCOUNT_REF'], message: 'demo account, broker and server bindings are required when the bridge is enabled' });
+    } else if (!/exness/i.test(values.MT5_BRIDGE_BROKER)) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['MT5_BRIDGE_BROKER'], message: 'only an Exness demo broker binding is supported' });
+    }
+    let symbols: unknown = null;
+    try { symbols = JSON.parse(values.MT5_BRIDGE_SYMBOLS_JSON); } catch { /* closed below */ }
+    const symbolsParsed = mt5BridgeSymbolMapSchema.safeParse(symbols);
+    if (!symbolsParsed.success || Object.keys(symbolsParsed.data ?? {}).length === 0) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['MT5_BRIDGE_SYMBOLS_JSON'], message: 'must be a non-empty strict canonical-to-broker symbol map when the bridge is enabled' });
+    }
+  }
+  if (values.MT5_BRIDGE_ENABLED
+    && (values.MT5_BRIDGE_HMAC_KEY.length < 32 || !/^[\x21-\x7e]+$/.test(values.MT5_BRIDGE_HMAC_KEY))) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['MT5_BRIDGE_HMAC_KEY'], message: 'must be at least 32 printable non-space ASCII bytes when the bridge is enabled' });
+  }
+
   const key = values.PAYSTACK_SECRET_KEY;
   if (values.PAYSTACK_MODE === 'test' && key.startsWith('sk_live_')) {
     ctx.addIssue({

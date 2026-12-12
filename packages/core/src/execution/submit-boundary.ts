@@ -220,14 +220,17 @@ type BindingMismatch = { status: 'error'; kind: 'provider_binding_mismatch'; mes
  *   - `providerSlug`    must equal the provider's declared `id`;
  *   - `environment`     must equal the provider's declared `environment`;
  *   - `accountRef`      must equal the provider's declared `accountRef`;
- *   - `brokerServerRef` must equal the provider's declared broker `server`.
+ *   - `brokerServerRef` must equal the provider's declared broker `server`;
+ *   - for a configured MT5 binding, the same broker/server/account must also
+ *     be returned by the provider's live terminal-account read before Gate 9
+ *     creates the durable intent.
  *
  * A provider that does not declare a field declares `null` (the paper
  * simulator declares no account and no broker server). A binding that names
  * a value the provider does not declare is a mismatch, and vice versa.
  * Undeclared credentials are never consulted — only references.
  */
-function verifyProviderBinding(input: CanonicalSubmitInput): BindingMismatch | null {
+async function verifyProviderBinding(input: CanonicalSubmitInput): Promise<BindingMismatch | { brokerIdentity: string | null }> {
   const mismatch = (field: string): BindingMismatch => ({
     status: 'error',
     kind: 'provider_binding_mismatch',
@@ -254,7 +257,20 @@ function verifyProviderBinding(input: CanonicalSubmitInput): BindingMismatch | n
   if (declared('environment') !== input.environment) return mismatch('environment');
   if (declared('accountRef') !== (input.accountRef ?? null)) return mismatch('accountRef');
   if (declared('server') !== (input.brokerServerRef ?? null)) return mismatch('brokerServerRef');
-  return null;
+  const brokerIdentity = declared('broker');
+  if ((input.providerSlug === 'mt5' && (declared('server') !== null || declared('accountRef') !== null) && !brokerIdentity)
+    || (brokerIdentity !== null && !declared('server'))) return mismatch('brokerIdentity');
+  if (input.providerSlug === 'mt5' && brokerIdentity !== null) {
+    let actualAccount;
+    try {
+      if (!input.provider.getTrustedAccountBinding) return mismatch('terminalIdentity');
+      actualAccount = await input.provider.getTrustedAccountBinding();
+    } catch { return mismatch('terminalIdentity'); }
+    if (!actualAccount || actualAccount.accountRef !== (input.accountRef ?? null)
+      || actualAccount.broker !== brokerIdentity || actualAccount.server !== (input.brokerServerRef ?? null)
+      || actualAccount.environment !== input.environment) return mismatch('terminalIdentity');
+  }
+  return { brokerIdentity };
 }
 
 /* -------------------------------------------------------------------------- */
@@ -376,8 +392,8 @@ export async function submitOrderThroughGate9(
   // F2 — the provider instance must be the provider the authorization names,
   // before any persistence. Fail closed on any mismatch (or on a provider
   // that cannot describe itself).
-  const bindingError = verifyProviderBinding(input);
-  if (bindingError) return bindingError;
+  const providerBinding = await verifyProviderBinding(input);
+  if ('status' in providerBinding) return providerBinding;
 
   const intentInput: SubmitIntentInput = {
     userId: input.userId,
@@ -391,10 +407,12 @@ export async function submitOrderThroughGate9(
     environment: input.environment,
     accountRef: input.accountRef ?? null,
     brokerServerRef: input.brokerServerRef ?? null,
+    brokerIdentity: providerBinding.brokerIdentity,
     credentialRef: input.credentialRef ?? null,
     credentialFingerprint: input.credentialFingerprint ?? null,
     riskDecisionId: input.riskDecisionId ?? null,
     riskReservationId: input.riskReservationId ?? null,
+    authorizationId: request.authorizationId ?? null,
     symbol: request.symbol,
     direction: request.side === 'buy' ? 'long' : 'short',
     monetaryRisk: input.monetaryRisk ?? '0',

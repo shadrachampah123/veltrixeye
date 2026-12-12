@@ -33,7 +33,7 @@ jobs:
         run: |
           set -eux
           sudo apt-get update
-          sudo apt-get install -y libpq-dev build-essential python3
+          sudo apt-get install -y libpq-dev build-essential python3 python3-venv
           locale -a
           sudo locale-gen C.utf8 en_US.UTF-8 || true
           sudo update-locale || true
@@ -46,6 +46,26 @@ jobs:
           ls -lh node_modules/@embedded-postgres/linux-x64/native/bin/ || true
           node_modules/@embedded-postgres/linux-x64/native/bin/initdb --version || true
 
+      - name: Make bundled embedded-PostgreSQL runtime libraries discoverable
+        run: |
+          set -eux
+          native="$PWD/node_modules/@embedded-postgres/linux-x64/native"
+          # The npm tarball ships these versioned libraries without all SONAME
+          # links expected by initdb/postgres. Add links only inside node_modules.
+          for pair in \
+            "libpq.so.5:libpq.so.5.18" \
+            "libicuuc.so.60:libicuuc.so.60.2" \
+            "libicudata.so.60:libicudata.so.60.2" \
+            "libicui18n.so.60:libicui18n.so.60.2"; do
+            soname="${pair%%:*}"
+            target="${pair#*:}"
+            if [ ! -e "$native/lib/$soname" ] && [ -e "$native/lib/$target" ]; then
+              ln -s "$target" "$native/lib/$soname"
+            fi
+          done
+          echo "LD_LIBRARY_PATH=$native/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
+          "$native/bin/initdb" --version
+
       - name: Verify dev dependencies (tsx, typescript)
         run: |
           set -eux
@@ -53,6 +73,15 @@ jobs:
           npx tsc --version
           node --version
           npm --version
+
+      - name: Install isolated Linux Python test dependencies
+        run: |
+          python3 -m venv .venv-mt5-bridge
+          .venv-mt5-bridge/bin/python -m pip install 'cryptography==51.0.1'
+          echo "$PWD/.venv-mt5-bridge/bin" >> "$GITHUB_PATH"
+
+      - name: Test standalone MT5 bridge against mock terminal (no broker/network)
+        run: python3 -m unittest discover -s services/mt5-bridge -p 'test_*.py' -v
 
       - name: Typecheck (all workspaces)
         run: |
@@ -150,7 +179,7 @@ jobs:
         run: |
           set -eux
           sudo apt-get update
-          sudo apt-get install -y libpq-dev build-essential python3
+          sudo apt-get install -y libpq-dev build-essential python3 python3-venv
           locale -a
           sudo locale-gen C.utf8 en_US.UTF-8 || true
           sudo update-locale || true
@@ -161,6 +190,24 @@ jobs:
           set -eux
           npm ci
           npx tsx --version
+
+      - name: Make bundled embedded-PostgreSQL runtime libraries discoverable
+        run: |
+          set -eux
+          native="$PWD/node_modules/@embedded-postgres/linux-x64/native"
+          for pair in \
+            "libpq.so.5:libpq.so.5.18" \
+            "libicuuc.so.60:libicuuc.so.60.2" \
+            "libicudata.so.60:libicudata.so.60.2" \
+            "libicui18n.so.60:libicui18n.so.60.2"; do
+            soname="${pair%%:*}"
+            target="${pair#*:}"
+            if [ ! -e "$native/lib/$soname" ] && [ -e "$native/lib/$target" ]; then
+              ln -s "$target" "$native/lib/$soname"
+            fi
+          done
+          echo "LD_LIBRARY_PATH=$native/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
+          "$native/bin/initdb" --version
 
       - name: Run the real-process e2e journey (isolated embedded PostgreSQL + synthetic market data)
         run: |
@@ -194,6 +241,68 @@ jobs:
             .test/e2e-journey/stub.log
             .test/e2e-journey/results.json
           retention-days: 7
+
+  mt5-bridge-windows:
+    name: MT5 bridge Windows dependency/mock validation
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7.0.1
+
+      - name: Setup Python 3.11 x64
+        uses: actions/setup-python@v6.0.0
+        with:
+          python-version: '3.11'
+          architecture: x64
+
+      - name: Install pinned Windows terminal and Credential Manager packages
+        run: python -m pip install -r services/mt5-bridge/requirements.txt
+
+      - name: Run bridge mock and Windows dependency checks (no broker connection)
+        shell: pwsh
+        run: |
+          $output = @(& python -m unittest discover -s services/mt5-bridge -p 'test_*.py' -v 2>&1)
+          $exitCode = $LASTEXITCODE
+          $output | ForEach-Object { Write-Output $_ }
+          if ($exitCode -ne 0) {
+            $details = ($output | ForEach-Object { "$($_)" } | Where-Object {
+              $_ -match '^(ERROR:|FAIL:|Traceback \(most recent call last\)|\s+File |[A-Za-z_]+Error:|Ran [0-9]+ tests|FAILED \()'
+            }) -join "`n"
+            $details = $details.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+            Write-Output "::error title=Windows bridge unit-test output::$details"
+            exit $exitCode
+          }
+
+      - name: Parse Windows service and firewall scripts
+        shell: pwsh
+        run: |
+          $failures = @()
+          Get-ChildItem -Path scripts/mt5-bridge -Recurse -File | Where-Object { $_.Extension -in @('.ps1', '.psm1') } | ForEach-Object {
+            $tokens = $null
+            $parseErrors = $null
+            [System.Management.Automation.Language.Parser]::ParseFile($_.FullName, [ref]$tokens, [ref]$parseErrors) | Out-Null
+            if ($parseErrors.Count -gt 0) { $failures += $parseErrors }
+          }
+          if ($failures.Count -gt 0) {
+            $details = ($failures | ForEach-Object { $_.ToString() }) -join '; '
+            $details = $details.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+            Write-Output "::error title=PowerShell parse failures::$details"
+            exit 1
+          }
+          $validation = @(& pwsh -NoProfile -File scripts/mt5-bridge/Test-BridgeValidation.ps1 2>&1)
+          $exitCode = $LASTEXITCODE
+          $validation | ForEach-Object { Write-Output $_ }
+          if ($exitCode -ne 0) {
+            $details = ($validation | Select-Object -Last 30) -join "`n"
+            $details = $details.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+            Write-Output "::error title=PowerShell validation failure::$details"
+            exit $exitCode
+          }
+
+      - name: Verify installed provisioning-only Windows service (synthetic credential only)
+        shell: pwsh
+        run: ./scripts/mt5-bridge/Test-InstalledProvisioningService.ps1
 
   report-test-failure:
     name: report test failure

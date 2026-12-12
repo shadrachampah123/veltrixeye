@@ -1,5 +1,6 @@
 export { loadConfig, loadDotEnv, isProduction, type AppConfig } from './config.js';
 export { buildApp, createAppContext, runStartupScannerRecovery, type AppContext } from './app.js';
+export { createOperatorAuth, type OperatorAuthenticatedRequest } from './operator-auth.js';
 export {
   startScannerWorkerTicker,
   consoleScannerLogger,

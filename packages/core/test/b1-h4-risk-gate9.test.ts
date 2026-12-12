@@ -181,7 +181,7 @@ function scriptedBrokerProvider(scenario: 'accept' | 'reject' | 'timeout', calls
     id: 'mt5',
     configured: true,
     capabilities: { modes: ['demo'], orderTypes: ['market'] },
-    describe: () => ({ id: 'mt5', environment: 'demo', accountRef: 'acct-1', server: 'Exness-MT5' }),
+    describe: () => ({ id: 'mt5', environment: 'demo', broker: 'Exness', accountRef: 'acct-1', server: 'Exness-MT5' }),
     health: async () => ({
       configured: true,
       authenticated: true,
@@ -191,6 +191,7 @@ function scriptedBrokerProvider(scenario: 'accept' | 'reject' | 'timeout', calls
       state: 'healthy',
       checkedAt: new Date().toISOString(),
     }),
+    getTrustedAccountBinding: async () => ({ accountRef: 'acct-1', broker: 'Exness', server: 'Exness-MT5', environment: 'demo' as const }),
     getAccountInfo: async () => null,
     getInstrument: async () => null,
     listInstruments: async () => [],

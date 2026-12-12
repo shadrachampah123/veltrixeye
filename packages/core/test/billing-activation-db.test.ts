@@ -156,13 +156,15 @@ describe('Step 8 — 0034 file conventions and history integrity', () => {
         files.includes('0040_billing_fx_source_approvals.sql') &&
         files.includes('0041_user_notifications.sql') &&
         files.includes('0042_account_email_verification.sql') &&
-        files.includes('0043_legal_consents_and_data_requests.sql'),
+        files.includes('0043_legal_consents_and_data_requests.sql') &&
+        files.includes('0044_operator_authorization.sql') &&
+        files.includes('0045_operator_mt5_reconciliation.sql'),
       'the migrations that legitimately follow 0034 are the recorded ones',
     );
-    assert.equal(
-      files.filter((file) => Number(/^(\d{4})_/.exec(file)?.[1]) > 43).length,
-      0,
-      'nothing is numbered after 0043',
+    assert.deepEqual(
+      files.slice(-4),
+      ['0044_operator_authorization.sql', '0045_operator_mt5_reconciliation.sql', '0046_mt5_receipt_identity_binding.sql', '0047_operator_reconciliation_receipt_binding.sql'],
+      '0044–0047 are the expected additive follow-ups',
     );
   });
 
