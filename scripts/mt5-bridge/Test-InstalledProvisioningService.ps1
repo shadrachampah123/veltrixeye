@@ -388,7 +388,13 @@ try {
   $serviceRegistry = Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Services\VeltrixEyeMT5Bridge' -ErrorAction SilentlyContinue
   $parameterRegistry = Get-ItemProperty -LiteralPath $registryPath -ErrorAction SilentlyContinue
   foreach ($name in @('PythonClass', 'PythonPath', 'PythonPathStr', 'PythonHome', 'ConfigFile')) {
-    $value = if ($parameterRegistry -and $parameterRegistry.PSObject.Properties[$name]) { [string]$parameterRegistry.$name } elseif ($serviceRegistry -and $serviceRegistry.PSObject.Properties[$name]) { [string]$serviceRegistry.$name } else { '[missing]' }
+    if ($name -eq 'PythonClass') {
+      $classKeyPath = 'HKLM:\SYSTEM\CurrentControlSet\Services\VeltrixEyeMT5Bridge\PythonClass'
+      $classKey = Get-Item -LiteralPath $classKeyPath -ErrorAction SilentlyContinue
+      $value = if ($classKey) { [string]$classKey.GetValue('') } else { '[missing PythonClass registry subkey]' }
+    } else {
+      $value = if ($parameterRegistry -and $parameterRegistry.PSObject.Properties[$name]) { [string]$parameterRegistry.$name } elseif ($serviceRegistry -and $serviceRegistry.PSObject.Properties[$name]) { [string]$serviceRegistry.$name } else { '[missing]' }
+    }
     $value = $value.Replace($root, '[TEST_ROOT]').Replace($syntheticSecret, '[REDACTED]')
     $script:startupDiagnostics.Add(("Service registry allowlisted value: {0}={1}" -f $name, $value))
   }
@@ -622,7 +628,13 @@ try {
           }
         }
         foreach ($name in @('PythonClass', 'PythonPath', 'PythonPathStr', 'PythonHome', 'ConfigFile')) {
-          $value = if ($parameterRegistry -and $parameterRegistry.PSObject.Properties[$name]) { [string]$parameterRegistry.$name } elseif ($serviceRegistry -and $serviceRegistry.PSObject.Properties[$name]) { [string]$serviceRegistry.$name } else { '[missing]' }
+          if ($name -eq 'PythonClass') {
+            $classKeyPath = 'HKLM:\SYSTEM\CurrentControlSet\Services\VeltrixEyeMT5Bridge\PythonClass'
+            $classKey = Get-Item -LiteralPath $classKeyPath -ErrorAction SilentlyContinue
+            $value = if ($classKey) { [string]$classKey.GetValue('') } else { '[missing PythonClass registry subkey]' }
+          } else {
+            $value = if ($parameterRegistry -and $parameterRegistry.PSObject.Properties[$name]) { [string]$parameterRegistry.$name } elseif ($serviceRegistry -and $serviceRegistry.PSObject.Properties[$name]) { [string]$serviceRegistry.$name } else { '[missing]' }
+          }
           $value = $value.Replace($root, '[TEST_ROOT]').Replace($syntheticSecret, '[REDACTED]')
           Write-Output ('::error title=Service Python registry value::' + ($name + '=' + $value))
         }
