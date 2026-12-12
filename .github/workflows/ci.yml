@@ -304,6 +304,30 @@ jobs:
         shell: pwsh
         run: ./scripts/mt5-bridge/Test-InstalledProvisioningService.ps1
 
+      - name: Surface Windows startup telemetry in job annotations
+        if: always()
+        shell: pwsh
+        run: |
+          $path = Join-Path $env:RUNNER_TEMP 'veltrixeye-service-startup-telemetry/startup-telemetry.jsonl'
+          if (Test-Path -LiteralPath $path) {
+            $chunks = [Collections.Generic.List[string]]::new()
+            $current = [Text.StringBuilder]::new()
+            foreach ($line in Get-Content -LiteralPath $path) {
+              if ($current.Length -gt 0 -and ($current.Length + $line.Length + 1) -gt 18000) {
+                $chunks.Add($current.ToString())
+                $null = $current.Clear()
+              }
+              $null = $current.AppendLine($line)
+            }
+            if ($current.Length -gt 0) { $chunks.Add($current.ToString()) }
+            for ($index = 0; $index -lt $chunks.Count; $index++) {
+              $body = $chunks[$index].Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+              Write-Output ('::notice title=Windows startup telemetry JSONL ' + ($index + 1) + ' of ' + $chunks.Count + '::' + $body)
+            }
+          } else {
+            Write-Output '::warning title=Windows startup telemetry::JSONL artifact file was not created.'
+          }
+
       - name: Upload Windows service startup telemetry
         if: always()
         uses: actions/upload-artifact@v4
