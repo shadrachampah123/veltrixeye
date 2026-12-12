@@ -362,7 +362,11 @@ try {
   }
   Write-Evidence 'Actual installer removal deleted service registration/configuration and preserved journal and backup sentinel files.'
 } catch {
-  Write-Evidence ('FAILURE during ' + $stage + ': ' + $_.Exception.GetType().Name + ': ' + $_.Exception.Message)
+  $failureMessage = ('FAILURE during ' + $stage + ': ' + $_.Exception.GetType().Name + ': ' + $_.Exception.Message)
+  $failureMessage = $failureMessage.Replace($syntheticSecret, '[REDACTED]')
+  Write-Evidence $failureMessage
+  $annotationMessage = $failureMessage.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+  Write-Output ('::error title=Installed provisioning service failure::' + $annotationMessage)
   throw
 } finally {
   $stage = 'bounded cleanup'
