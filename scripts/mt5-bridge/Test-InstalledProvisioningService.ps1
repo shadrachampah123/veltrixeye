@@ -608,12 +608,10 @@ try {
         $safeStartupItem = $startupItem.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
         Write-Output ('::notice title=Pre-start SCM evidence::' + $safeStartupItem)
       }
-      if ($script:startProcessSnapshots.Count -gt 0) {
-        $observedProcesses = ('observerRegistered={0}; observerError={1}; {2}' -f $script:startEventRegistered, $script:startEventError, ($script:startProcessSnapshots -join ' | ')).Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
-        Write-Output ('::error title=Service process startup history::' + $observedProcesses)
-      } else {
-        Write-Output '::error title=Service process startup history::no service-runtime process was observed during the SCM start request'
-      }
+      $observedProcesses = ('observerRegistered={0}; observerError={1}; {2}' -f $script:startEventRegistered, $script:startEventError,
+        $(if ($script:startProcessSnapshots.Count -gt 0) { $script:startProcessSnapshots -join ' | ' } else { 'no service-runtime process was observed during the SCM start request' }))
+      $observedProcesses = $observedProcesses.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+      Write-Output ('::error title=Service process startup history::' + $observedProcesses)
       $exceptionDetails = @()
       $currentException = $_.Exception
       while ($currentException) {
@@ -643,8 +641,8 @@ try {
         $events = @(Get-WinEvent -FilterHashtable @{ LogName = $logName; StartTime = $runStartedAt } -ErrorAction SilentlyContinue |
           Where-Object {
             ($_.ProviderName -match 'Service Control Manager' -and ($_.Id -in @(7000, 7009, 7011, 7023, 7031, 7034, 7038, 7041) -or ($_.Message -and $_.Message.Contains($serviceName)))) -or
-            ($_.ProviderName -match 'Python|User Profiles|CodeIntegrity|AppLocker' -and ($_.Level -le 3 -or $_.Id -in @(1500, 1509, 1511, 1515, 1530, 1534, 3033, 3077, 8004))) -or
-            ($_.Message -and ($_.Message.Contains($serviceName) -or $_.Message.Contains($serviceImage)))
+            ($_.ProviderName -match 'Python|User Profiles|CodeIntegrity|AppLocker|Application Error|Windows Error Reporting|.NET Runtime' -and ($_.Level -le 3 -or $_.Id -in @(1500, 1509, 1511, 1515, 1530, 1534, 3033, 3077, 8004))) -or
+            ($_.Message -and ($_.Message.Contains($serviceName) -or $_.Message.Contains($serviceImage) -or $_.Message.Contains('pythonservice.exe') -or $_.Message.Contains('python311.dll')))
           } | Sort-Object TimeCreated -Descending | Select-Object -First 20)
         foreach ($event in $events) {
           $message = ([string]$event.Message).Replace($syntheticSecret, '[REDACTED]').Replace($root, '[TEST_ROOT]')
