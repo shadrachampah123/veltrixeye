@@ -333,7 +333,7 @@ try {
   } else {
     $script:startupDiagnostics.Add('Service profile before start: no Win32_UserProfile entry exists for the service SID.')
   }
-  $pythonInfo = @(& $servicePython -c 'import sys, win32service; print("python=" + sys.version.split()[0] + "; pywin32=" + str(win32service.__file__) + "; base_prefix=" + sys.base_prefix))
+  $pythonInfo = @(& $servicePython -c 'import sys, win32service; print("python=" + sys.version.split()[0] + "; pywin32=" + str(win32service.__file__) + "; base_prefix=" + sys.base_prefix)')
   $script:startupDiagnostics.Add(('Python service runtime: ' + (($pythonInfo | ForEach-Object { [string]$_ }) -join '; ').Replace($root, '[TEST_ROOT]')))
   $openServiceProbe = @'
 import sys
