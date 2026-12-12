@@ -377,6 +377,12 @@ try {
   Write-Evidence $failureMessage
   if ($stage -eq 'start installed service') {
     try {
+      $innerFailure = $_.Exception.InnerException
+      if ($innerFailure) {
+        $innerCode = if ($innerFailure -is [System.ComponentModel.Win32Exception]) { $innerFailure.NativeErrorCode } else { $innerFailure.HResult }
+        $innerMessage = ([string]$innerFailure.Message).Replace($syntheticSecret, '[REDACTED]')
+        Write-Output ('::error title=Service start inner exception::' + $innerFailure.GetType().Name + ' code=' + $innerCode + '; ' + $innerMessage)
+      }
       $serviceDiagnostics = Get-CimInstance Win32_Service -Filter "Name='$serviceName'" -ErrorAction SilentlyContinue
       if ($serviceDiagnostics) {
         $serviceStatus = 'SCM snapshot: State={0}; StartName={1}; ProcessId={2}; ExitCode={3}; ServiceSpecificExitCode={4}' -f `
