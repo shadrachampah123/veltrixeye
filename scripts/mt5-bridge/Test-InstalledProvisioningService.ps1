@@ -24,6 +24,7 @@ $syntheticSecret = [guid]::NewGuid().ToString('N') + '-synthetic-only'
 $stage = 'preflight'
 $script:startupDiagnostics = [Collections.Generic.List[string]]::new()
 $script:startProcessSnapshots = [Collections.Generic.List[string]]::new()
+$script:startEventError = ''
 $script:startEventSource = 'VeltrixEyeBridgeProcessStart-' + [guid]::NewGuid().ToString('N')
 $script:startEventRegistered = $false
 
@@ -366,10 +367,13 @@ try {
         $_.IdentityReference.Value -eq $serviceSid -and $_.AccessControlType -eq [Security.AccessControl.AccessControlType]::Allow
       })
       $rights = if ($serviceAce.Count -gt 0) { ($serviceAce | ForEach-Object { '{0};inherited={1}' -f $_.FileSystemRights, $_.IsInherited }) -join ',' } else { 'no service-SID allow ACE' }
-      $otherAces = ($allFileAces | ForEach-Object { '{0}:{1}:{2}:inherited={3}' -f $_.IdentityReference.Value, $_.AccessControlType, $_.FileSystemRights, $_.IsInherited }) -join ','
+      $relevantSids = @($serviceSid, 'S-1-5-18', 'S-1-5-32-544', 'S-1-5-32-545', 'S-1-5-11', 'S-1-1-0')
+      $otherAces = ($allFileAces | Where-Object { $_.IdentityReference.Value -in $relevantSids } |
+        ForEach-Object { '{0}:{1}:{2}:inherited={3}' -f $_.IdentityReference.Value, $_.AccessControlType, $_.FileSystemRights, $_.IsInherited }) -join ','
+      if ($otherAces.Length -gt 600) { $otherAces = $otherAces.Substring(0, 600) + '[TRUNCATED]' }
       $shownPath = $filePath.Replace($root, '[TEST_ROOT]')
       $owner = $fileAcl.Owner
-      $script:startupDiagnostics.Add(("File ACL: {0}; owner={1}; serviceSID={2}; all={3}" -f $shownPath, $owner, $rights, $otherAces))
+      $script:startupDiagnostics.Add(("File ACL: {0}; owner={1}; serviceSID={2}; relevant={3}" -f $shownPath, $owner, $rights, $otherAces))
     } else {
       $script:startupDiagnostics.Add(("File missing before SCM start: {0}" -f $filePath.Replace($root, '[TEST_ROOT]')))
     }
@@ -425,7 +429,8 @@ try {
     Register-WmiEvent -Query "SELECT * FROM Win32_ProcessStartTrace WHERE ProcessName = 'pythonservice.exe' OR ProcessName = 'python.exe'" -SourceIdentifier $script:startEventSource -ErrorAction Stop | Out-Null
     $script:startEventRegistered = $true
   } catch {
-    $script:startupDiagnostics.Add(('Process-start event subscription unavailable: ' + $_.Exception.GetType().Name))
+    $script:startEventError = $_.Exception.GetType().Name
+    $script:startupDiagnostics.Add(('Process-start event subscription unavailable: ' + $script:startEventError))
   }
   Write-Evidence ('Process-start event observer registered: ' + $script:startEventRegistered)
   $startDeadline = [DateTime]::UtcNow.AddSeconds(135)
@@ -599,10 +604,12 @@ try {
       } else {
         Write-Output '::error title=Service profile snapshot::no Win32_UserProfile entry for the configured service SID'
       }
-      $startupText = ($script:startupDiagnostics -join ' | ').Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
-      Write-Output ('::error title=Pre-start SCM and access evidence::' + $startupText)
+      foreach ($startupItem in $script:startupDiagnostics) {
+        $safeStartupItem = $startupItem.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+        Write-Output ('::notice title=Pre-start SCM evidence::' + $safeStartupItem)
+      }
       if ($script:startProcessSnapshots.Count -gt 0) {
-        $observedProcesses = ($script:startProcessSnapshots -join ' | ').Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+        $observedProcesses = ('observerRegistered={0}; observerError={1}; {2}' -f $script:startEventRegistered, $script:startEventError, ($script:startProcessSnapshots -join ' | ')).Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
         Write-Output ('::error title=Service process startup history::' + $observedProcesses)
       } else {
         Write-Output '::error title=Service process startup history::no service-runtime process was observed during the SCM start request'
@@ -631,12 +638,13 @@ try {
         Write-Output ('::error title=Installed service security descriptor::' + $serviceSecurity)
       }
       $eventDetails = @()
-      foreach ($logName in @('System', 'Application')) {
+      foreach ($logName in @('System', 'Application', 'Microsoft-Windows-CodeIntegrity/Operational',
+          'Microsoft-Windows-AppLocker/EXE and DLL', 'Microsoft-Windows-User Profile Service/Operational')) {
         $events = @(Get-WinEvent -FilterHashtable @{ LogName = $logName; StartTime = $runStartedAt } -ErrorAction SilentlyContinue |
           Where-Object {
             ($_.ProviderName -match 'Service Control Manager' -and ($_.Id -in @(7000, 7009, 7011, 7023, 7031, 7034, 7038, 7041) -or ($_.Message -and $_.Message.Contains($serviceName)))) -or
-            ($_.ProviderName -match 'Python|User Profiles' -and ($_.Level -le 3 -or $_.Id -in @(1500, 1509, 1511, 1515, 1530, 1534))) -or
-            ($_.Message -and $_.Message.Contains($serviceName))
+            ($_.ProviderName -match 'Python|User Profiles|CodeIntegrity|AppLocker' -and ($_.Level -le 3 -or $_.Id -in @(1500, 1509, 1511, 1515, 1530, 1534, 3033, 3077, 8004))) -or
+            ($_.Message -and ($_.Message.Contains($serviceName) -or $_.Message.Contains($serviceImage)))
           } | Sort-Object TimeCreated -Descending | Select-Object -First 20)
         foreach ($event in $events) {
           $message = ([string]$event.Message).Replace($syntheticSecret, '[REDACTED]').Replace($root, '[TEST_ROOT]')
