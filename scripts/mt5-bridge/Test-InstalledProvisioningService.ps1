@@ -148,7 +148,7 @@ function Stop-IndependentProcessTrace {
   try {
     $matchedCount = 0
     $trackedProcessIds = @{}
-    foreach ($traceEvent in Get-WinEvent -Path $script:processTracePath -ErrorAction Stop) {
+    foreach ($traceEvent in Get-WinEvent -Path $script:processTracePath -Oldest -ErrorAction Stop) {
       $xml = [xml]$traceEvent.ToXml()
       $eventData = @{}
       foreach ($node in @($xml.Event.EventData.Data)) {

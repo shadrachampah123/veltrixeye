@@ -304,23 +304,69 @@ jobs:
         shell: pwsh
         run: ./scripts/mt5-bridge/Test-InstalledProvisioningService.ps1
 
-      - name: Surface Windows startup telemetry in job annotations
+      - name: Surface SCM and process lifecycle telemetry
         if: always()
         shell: pwsh
         run: |
           $path = Join-Path $env:RUNNER_TEMP 'veltrixeye-service-startup-telemetry/startup-telemetry.jsonl'
           if (Test-Path -LiteralPath $path) {
-            $content = [IO.File]::ReadAllText($path)
-            $chunkSize = 3000
-            $chunkCount = [int][Math]::Ceiling($content.Length / [double]$chunkSize)
-            for ($index = 0; $index -lt $chunkCount; $index++) {
-              $offset = $index * $chunkSize
-              $length = [Math]::Min($chunkSize, $content.Length - $offset)
-              $body = $content.Substring($offset, $length).Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
-              Write-Output ('::notice title=Windows startup telemetry JSONL ' + ($index + 1) + ' of ' + $chunkCount + '::' + $body)
+            foreach ($line in Get-Content -LiteralPath $path) {
+              try { $record = $line | ConvertFrom-Json -ErrorAction Stop } catch { continue }
+              if ($record.kind -notin @('scm-state-transition','scm-start-request','scm-start-result','scm-start-job-launched','independent-process-trace-start','independent-process-trace-stop','independent-process-trace-stop-retry','independent-process-trace-decode','independent-process-etw-event','wmi-observer-active','wmi-process-start')) { continue }
+              $label = [string]$record.kind
+              if ($record.kind -eq 'independent-process-etw-event') { $label += ' PID ' + $record.processId + ' event ' + $record.eventId }
+              $json = $line
+              $partSize = 2800
+              $partCount = [int][Math]::Ceiling($json.Length / [double]$partSize)
+              for ($part = 0; $part -lt $partCount; $part++) {
+                $offset = $part * $partSize
+                $length = [Math]::Min($partSize, $json.Length - $offset)
+                $body = $json.Substring($offset, $length).Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+                Write-Output ('::notice title=Startup timeline ' + $label + ' part ' + ($part + 1) + ' of ' + $partCount + '::' + $body)
+              }
             }
-          } else {
-            Write-Output '::warning title=Windows startup telemetry::JSONL artifact file was not created.'
+          }
+
+      - name: Surface SCM and Security event records
+        if: always()
+        shell: pwsh
+        run: |
+          $path = Join-Path $env:RUNNER_TEMP 'veltrixeye-service-startup-telemetry/startup-telemetry.jsonl'
+          if (Test-Path -LiteralPath $path) {
+            foreach ($line in Get-Content -LiteralPath $path) {
+              try { $record = $line | ConvertFrom-Json -ErrorAction Stop } catch { continue }
+              if ($record.kind -ne 'windows-event' -or $record.logName -notin @('Security','System')) { continue }
+              $label = ($record.logName + ' ' + $record.provider + ' event ' + $record.eventId + ' UTC ' + $record.timeCreatedUtc) -replace '[^A-Za-z0-9 _.-]', '_'
+              $partSize = 2800
+              $partCount = [int][Math]::Ceiling($line.Length / [double]$partSize)
+              for ($part = 0; $part -lt $partCount; $part++) {
+                $offset = $part * $partSize
+                $length = [Math]::Min($partSize, $line.Length - $offset)
+                $body = $line.Substring($offset, $length).Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+                Write-Output ('::notice title=Startup event ' + $label + ' part ' + ($part + 1) + ' of ' + $partCount + '::' + $body)
+              }
+            }
+          }
+
+      - name: Surface Application and operational event records
+        if: always()
+        shell: pwsh
+        run: |
+          $path = Join-Path $env:RUNNER_TEMP 'veltrixeye-service-startup-telemetry/startup-telemetry.jsonl'
+          if (Test-Path -LiteralPath $path) {
+            foreach ($line in Get-Content -LiteralPath $path) {
+              try { $record = $line | ConvertFrom-Json -ErrorAction Stop } catch { continue }
+              if ($record.kind -ne 'windows-event' -or $record.logName -in @('Security','System')) { continue }
+              $label = ($record.logName + ' ' + $record.provider + ' event ' + $record.eventId + ' UTC ' + $record.timeCreatedUtc) -replace '[^A-Za-z0-9 _.-]', '_'
+              $partSize = 2800
+              $partCount = [int][Math]::Ceiling($line.Length / [double]$partSize)
+              for ($part = 0; $part -lt $partCount; $part++) {
+                $offset = $part * $partSize
+                $length = [Math]::Min($partSize, $line.Length - $offset)
+                $body = $line.Substring($offset, $length).Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+                Write-Output ('::notice title=Startup event ' + $label + ' part ' + ($part + 1) + ' of ' + $partCount + '::' + $body)
+              }
+            }
           }
 
       - name: Upload Windows service startup telemetry
