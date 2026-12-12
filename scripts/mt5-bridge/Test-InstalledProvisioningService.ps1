@@ -84,7 +84,12 @@ function Capture-HostTelemetryBaseline {
   )) {
     $result = Invoke-TelemetryCommand $query.Executable $query.Arguments
     Write-TelemetryRecord @{ kind = 'host-policy-or-channel-baseline'; executable = $result.Executable; arguments = $result.Arguments; exitCode = $result.ExitCode; output = $result.Output }
-    if ($query.Executable -eq 'auditpol.exe') { $auditReadStatuses.Add(($query.Arguments -join ' ') + '=exit:' + $result.ExitCode) }
+    if ($query.Executable -eq 'auditpol.exe') {
+      $auditReadStatuses.Add(($query.Arguments -join ' ') + '=exit:' + $result.ExitCode)
+      $auditTitle = ('Existing audit policy ' + ($query.Arguments -join ' ')).Replace('%', '%25').Replace(':', '%3A').Replace(',', '%2C')
+      $auditMessage = ([string]$result.Output).Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+      Write-Output ('::notice title=' + $auditTitle + '::exitCode=' + $result.ExitCode + '; ' + $auditMessage)
+    }
   }
   try {
     $commandLineAuditPath = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System\Audit'
@@ -100,6 +105,7 @@ function Capture-HostTelemetryBaseline {
     try {
       $log = Get-WinEvent -ListLog $logName -ErrorAction Stop
       Write-TelemetryRecord @{ kind = 'event-channel-baseline'; logName = $log.LogName; isEnabled = $log.IsEnabled; recordCount = $log.RecordCount; logMode = [string]$log.LogMode; maximumSizeBytes = $log.MaximumSizeInBytes }
+      Write-Output ('::notice title=Event channel baseline::' + $log.LogName + '; enabled=' + $log.IsEnabled + '; records=' + $log.RecordCount)
     } catch {
       Write-TelemetryRecord @{ kind = 'event-channel-baseline'; logName = $logName; available = $false; exceptionType = $_.Exception.GetType().FullName; message = $_.Exception.Message }
     }
@@ -156,6 +162,8 @@ function Stop-IndependentProcessTrace {
       if ($matchesServiceImage -and $pidValue) { $trackedProcessIds[[string]$pidValue] = $true }
       if (-not $matchesServiceImage -and (-not $pidValue -or -not $trackedProcessIds.ContainsKey([string]$pidValue))) { continue }
       Write-TelemetryRecord @{ kind = 'independent-process-etw-event'; provider = [string]$traceEvent.ProviderName; eventId = [int]$traceEvent.Id; timeCreatedUtc = $traceEvent.TimeCreated.ToUniversalTime().ToString('o'); processId = $pidValue; parentProcessId = $parentValue; image = $imageText; eventData = $eventData }
+      $etwNotice = ('UTC=' + $traceEvent.TimeCreated.ToUniversalTime().ToString('o') + '; eventID=' + $traceEvent.Id + '; PID=' + $pidValue + '; parentPID=' + $parentValue + '; image=' + $imageText).Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+      Write-Output ('::notice title=Kernel process ETW event::' + $etwNotice)
       $matchedCount++
     }
     Write-TelemetryRecord @{ kind = 'independent-process-trace-decode'; status = 'complete'; matchedProcessEventCount = $matchedCount; path = $script:processTracePath }
@@ -215,6 +223,9 @@ function Collect-WindowsStartupEvents {
           executablePath = [string]$eventData['NewProcessName']; eventData = $eventData; message = $message
         }
         Write-TelemetryRecord $record
+        $eventNoticeTitle = ('Windows event ' + $logName + ' ' + $event.ProviderName + ' ID ' + $event.Id + ' UTC ' + $event.TimeCreated.ToUniversalTime().ToString('o')).Replace('%', '%25').Replace(':', '%3A').Replace(',', '%2C')
+        $eventNoticeBody = ('PID=' + $record.processId + '; parentPID=' + $record.parentProcessId + '; image=' + $record.executablePath + "`n" + $message).Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+        Write-Output ('::notice title=' + $eventNoticeTitle + '::' + $eventNoticeBody)
         $matchingCount++
       }
       $querySummary.Add([pscustomobject]@{ logName = $logName; status = 'queried'; matchedEvents = $matchingCount; totalEventsInWindow = $events.Count })
@@ -328,6 +339,8 @@ function Record-ServiceProcessStartEvent($ProcessStartEvent) {
       $processCreatedAt, $script:observedProcessRecords[$startedPid].FirstObservedAtUtc,
       $ProcessStartEvent.ProcessName, $startedPid, $ProcessStartEvent.ParentProcessID, $startedImage, $startedUser, [bool]$startedProcess)
     Write-TelemetryRecord @{ kind = 'wmi-process-start'; provider = 'Win32_ProcessStartTrace'; eventCreatedAtUtc = $processCreatedAt; observedAtUtc = $script:observedProcessRecords[$startedPid].FirstObservedAtUtc; processName = [string]$ProcessStartEvent.ProcessName; processId = $startedPid; parentProcessId = [int]$ProcessStartEvent.ParentProcessID; executablePath = $startedImage; identity = $startedUser; observerRegisteredAtUtc = $script:startEventRegisteredAt; startRequestAtUtc = $script:startRequestIssuedAt }
+    $wmiNotice = ('createdUTC=' + $processCreatedAt + '; observedUTC=' + $script:observedProcessRecords[$startedPid].FirstObservedAtUtc + '; image=' + $startedImage + '; PID=' + $startedPid + '; parentPID=' + $ProcessStartEvent.ParentProcessID + '; identity=' + $startedUser).Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+    Write-Output ('::notice title=WMI process-start event::' + $wmiNotice)
   }
 }
 function Assert-InstalledAcls {
@@ -704,6 +717,8 @@ try {
         $snapshot.ObservedAtUtc, $snapshot.State, $snapshot.StartType, $snapshot.StartName, $snapshot.ServiceType, $snapshot.ServiceSidConfiguration,
         $snapshot.ProcessId, $snapshot.Win32ExitCode, $snapshot.ServiceSpecificExitCode, $snapshot.CheckPoint, $snapshot.WaitHint)
       Write-TelemetryRecord @{ kind = 'scm-state-transition'; observedAtUtc = $snapshot.ObservedAtUtc; state = $snapshot.State; startMode = $snapshot.StartType; startName = $snapshot.StartName; serviceType = $snapshot.ServiceType; serviceSid = $snapshot.ServiceSidConfiguration; processId = $snapshot.ProcessId; win32ExitCode = $snapshot.Win32ExitCode; serviceSpecificExitCode = $snapshot.ServiceSpecificExitCode; checkPoint = $snapshot.CheckPoint; waitHint = $snapshot.WaitHint }
+      $stateNotice = ('UTC=' + $snapshot.ObservedAtUtc + '; state=' + $snapshot.State + '; startMode=' + $snapshot.StartType + '; startName=' + $snapshot.StartName + '; type=' + $snapshot.ServiceType + '; serviceSID=' + $snapshot.ServiceSidConfiguration + '; PID=' + $snapshot.ProcessId + '; Win32ExitCode=' + $snapshot.Win32ExitCode + '; ServiceSpecificExitCode=' + $snapshot.ServiceSpecificExitCode + '; checkpoint=' + $snapshot.CheckPoint + '; waitHint=' + $snapshot.WaitHint).Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+      Write-Output ('::notice title=SCM state transition::' + $stateNotice)
     }
     return $snapshot
   }
@@ -741,6 +756,7 @@ try {
       $script:startRequestIssuedAt = [string]$startNotice.StartRequestedAtUtc
       if (-not $script:startRequestTelemetryRecorded) {
         Write-TelemetryRecord @{ kind = 'scm-start-request'; requestedAtUtc = $script:startRequestIssuedAt; observerRegisteredAtUtc = $script:startEventRegisteredAt; observerProbe = $script:observerProbeResult }
+        Write-Output ('::notice title=SCM start request timestamp::Start-Service call entered at UTC ' + $script:startRequestIssuedAt + '; observer active since ' + $script:startEventRegisteredAt)
         $script:startRequestTelemetryRecorded = $true
       }
     }
@@ -814,6 +830,8 @@ try {
     Write-Evidence ("Start-Service call entered at UTC {0}; completed at UTC {1}; succeeded={2}." -f
       $script:startResult.StartRequestedAtUtc, $script:startResult.CompletedAtUtc, $script:startResult.Succeeded)
     Write-TelemetryRecord @{ kind = 'scm-start-result'; requestedAtUtc = $script:startResult.StartRequestedAtUtc; completedAtUtc = $script:startResult.CompletedAtUtc; succeeded = $script:startResult.Succeeded; exceptionType = $script:startResult.Type; exceptionChain = @($script:startResult.Chain) }
+    $startResultNotice = ('requestedUTC=' + $script:startResult.StartRequestedAtUtc + '; completedUTC=' + $script:startResult.CompletedAtUtc + '; succeeded=' + $script:startResult.Succeeded + '; exceptionType=' + $script:startResult.Type + '; exceptionChain=' + (@($script:startResult.Chain) -join ' -> ')).Replace($syntheticSecret, '[REDACTED]').Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+    Write-Output ('::notice title=SCM start result::' + $startResultNotice)
     foreach ($exceptionEntry in $script:startResult.Chain) {
       $safeEntry = ([string]$exceptionEntry).Replace($root, '[TEST_ROOT]').Replace($syntheticSecret, '[REDACTED]')
       Write-Evidence ('Start-Service exception: ' + $safeEntry)
