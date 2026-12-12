@@ -12,7 +12,7 @@ function Assert-Throws([scriptblock]$Action, [string]$Message) {
 
 Assert-True (Test-BridgeServiceAccount 'NT SERVICE\VeltrixEyeMT5Bridge') 'virtual service identity is accepted'
 Assert-True (Test-BridgeServiceAccount 'EXAMPLE\mt5bridge$') 'standard single-backslash domain gMSA identity is accepted'
-foreach ($account in @('LocalSystem', 'NT AUTHORITY\SYSTEM', 'EXAMPLE\ordinary-user', 'EXAMPLE\user password', 'EXAMPLE\mt5bridge$', '\\EXAMPLE\mt5bridge$', 'EXAMPLE\mt5bridge$$')) {
+foreach ($account in @('LocalSystem', 'NT AUTHORITY\SYSTEM', 'EXAMPLE\ordinary-user', 'EXAMPLE\user password', 'EXAMPLE\\mt5bridge$', '\\EXAMPLE\mt5bridge$', 'EXAMPLE\mt5bridge$$')) {
   Assert-True (-not (Test-BridgeServiceAccount $account)) "unsafe service account rejected: $account"
 }
 
