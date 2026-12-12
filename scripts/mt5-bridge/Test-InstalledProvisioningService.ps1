@@ -266,6 +266,8 @@ try {
   $stage = 'install isolated Windows dependencies'
   & $servicePython -m pip install --disable-pip-version-check --no-input 'pywin32==306'
   if ($LASTEXITCODE -ne 0) { throw 'Provisioning-only service dependencies failed to install.' }
+  $pythonInfoCode = 'import sys, win32service; print("python=" + sys.version.split()[0] + "; pywin32=" + str(win32service.__file__) + "; base_prefix=" + sys.base_prefix)'
+  $pythonRuntimeEvidence = Invoke-PythonCapture $servicePython @('-c', $pythonInfoCode)
 
   $config = [ordered]@{
     BRIDGE_STARTUP_MODE = 'provisioning-only'
@@ -358,27 +360,11 @@ try {
   } else {
     $script:startupDiagnostics.Add('Service profile before start: no Win32_UserProfile entry exists for the service SID.')
   }
-  $pythonInfoCode = 'import sys, win32service; print("python=" + sys.version.split()[0] + "; pywin32=" + str(win32service.__file__) + "; base_prefix=" + sys.base_prefix)'
-  $pythonInfo = Invoke-PythonCapture $servicePython @('-c', $pythonInfoCode)
-  $pythonInfo = $pythonInfo.Replace($root, '[TEST_ROOT]')
-  $script:startupDiagnostics.Add(('Python service runtime: ' + $pythonInfo))
-  $openServiceProbe = @(
-    'import sys'
-    'import win32service'
-    'scm = win32service.OpenSCManager(None, None, win32service.SC_MANAGER_CONNECT)'
-    'svc = None'
-    'try:'
-    '    svc = win32service.OpenService(scm, sys.argv[1], win32service.SERVICE_START | win32service.SERVICE_QUERY_STATUS | win32service.SERVICE_QUERY_CONFIG)'
-    '    print("OpenService SERVICE_START=granted")'
-    'except Exception as exc:'
-    '    print("OpenService SERVICE_START=denied winerror={} type={}".format(getattr(exc, "winerror", None), type(exc).__name__))'
-    'finally:'
-    '    if svc:'
-    '        win32service.CloseServiceHandle(svc)'
-    '    win32service.CloseServiceHandle(scm)'
-  ) -join "`n"
-  $openServiceOutput = Invoke-PythonCapture $servicePython @('-c', $openServiceProbe, $serviceName)
-  $script:startupDiagnostics.Add(('Current-token OpenService probe: ' + $openServiceOutput))
+  $script:startupDiagnostics.Add(('Python service runtime before ACL tightening: ' + $pythonRuntimeEvidence.Replace($root, '[TEST_ROOT]')))
+  Add-Type -TypeDefinition 'using System;using System.Runtime.InteropServices;public static class VeltrixEyeScmProbe{[DllImport("advapi32.dll",CharSet=CharSet.Unicode,SetLastError=true)]static extern IntPtr OpenSCManager(string machine,string database,uint access);[DllImport("advapi32.dll",CharSet=CharSet.Unicode,SetLastError=true)]static extern IntPtr OpenService(IntPtr scm,string name,uint access);[DllImport("advapi32.dll",SetLastError=true)]static extern bool CloseServiceHandle(IntPtr handle);public static int OpenServiceStart(string name){IntPtr scm=OpenSCManager(null,null,1);if(scm==IntPtr.Zero)return Marshal.GetLastWin32Error();IntPtr service=OpenService(scm,name,16);int error=service==IntPtr.Zero?Marshal.GetLastWin32Error():0;if(service!=IntPtr.Zero)CloseServiceHandle(service);CloseServiceHandle(scm);return error;}}'
+  $openServiceError = [VeltrixEyeScmProbe]::OpenServiceStart($serviceName)
+  $openServiceResult = if ($openServiceError -eq 0) { 'granted' } else { 'denied winerror=' + $openServiceError }
+  $script:startupDiagnostics.Add(('Current-token OpenService(SERVICE_START): ' + $openServiceResult))
   foreach ($item in $script:startupDiagnostics) { Write-Evidence $item }
 
   $stage = 'start installed service'
