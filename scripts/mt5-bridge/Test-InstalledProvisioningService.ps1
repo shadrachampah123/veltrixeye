@@ -21,6 +21,7 @@ $probeUser = 'vepipe' + [guid]::NewGuid().ToString('N').Substring(0, 8)
 $probeUserCreated = $false
 $runStartedAt = Get-Date
 $syntheticSecret = [guid]::NewGuid().ToString('N') + '-synthetic-only'
+$stage = 'preflight'
 
 function Write-Evidence([string]$Message) { Write-Output "[installed-provisioning-service] $Message" }
 function Wait-ServiceState([string]$State, [int]$TimeoutSeconds) {
@@ -208,6 +209,7 @@ try {
 }
 
 try {
+  $stage = 'prepare isolated directories and package'
   if (Get-Service -Name $serviceName -ErrorAction SilentlyContinue) { throw 'Ephemeral runner already has a bridge service; refusing to overwrite it.' }
   New-Item -ItemType Directory -Path $bridgeDirectory, $environmentDirectory, $configDirectory, $dataDirectory -Force | Out-Null
   Copy-Item -Path (Join-Path $sourceBridge '*.py') -Destination $bridgeDirectory
@@ -217,6 +219,7 @@ try {
   & $python -m venv $environmentDirectory
   if ($LASTEXITCODE -ne 0) { throw 'Isolated service Python environment creation failed.' }
   $servicePython = Join-Path $environmentDirectory 'Scripts\python.exe'
+  $stage = 'install isolated Windows dependencies'
   & $servicePython -m pip install --disable-pip-version-check --no-input 'pywin32==306'
   if ($LASTEXITCODE -ne 0) { throw 'Provisioning-only service dependencies failed to install.' }
 
@@ -238,6 +241,7 @@ try {
     throw 'Owned bridge firewall rule unexpectedly existed before installation.'
   }
 
+  $stage = 'run project service installer'
   & $installScript -BridgeDirectory $bridgeDirectory -ConfigFile $configPath -PythonExecutable $servicePython -ServiceAccount $serviceAccount
   $serviceInstalled = $true
   $rootAcl = Get-Acl -LiteralPath $root
@@ -251,17 +255,22 @@ try {
   Write-Evidence ("Installer registered service identity: {0}" -f $service.StartName)
   Assert-InstalledAcls
 
+  $stage = 'start installed service'
   Start-Service -Name $serviceName
   $service = Wait-ServiceState 'Running' 30
   Write-Evidence 'Installed service started; provisioning startup verified service SCM account and process-token SID before creating its pipe.'
+  $stage = 'verify named-pipe DACL and remote-client rejection'
   Assert-PipeAcl
+  $stage = 'verify unprivileged local-client rejection'
   Assert-UnprivilegedClientRejected
 
   $credentialMayExist = $true
+  $stage = 'synthetic Credential Manager store and read-back'
   Invoke-ServicePipe 'store' $syntheticSecret
   Write-Evidence 'Synthetic credential CredWrite and exact CredRead read-back succeeded inside the installed service process; target and bytes matched (value withheld).'
 
   $stopWatch = [Diagnostics.Stopwatch]::StartNew()
+  $stage = 'bounded service stop'
   Stop-Service -Name $serviceName -ErrorAction Stop
   $null = Wait-ServiceState 'Stopped' 20
   $stopWatch.Stop()
@@ -290,6 +299,7 @@ try {
   Invoke-ServicePipe 'store' $syntheticSecret
   Write-Evidence 'SCM recovered the installed service after controlled process termination; new service process passed identity validation and Credential Manager read-back.'
 
+  $stage = 'synthetic Credential Manager cleanup'
   Invoke-ServicePipe 'delete'
   $credentialMayExist = $false
   Write-Evidence 'Synthetic Credential Manager target deleted by the installed service and verified absent with CredRead under the service identity.'
@@ -333,7 +343,11 @@ try {
     throw 'Service removal did not preserve journal/backup sentinel data.'
   }
   Write-Evidence 'Actual installer removal deleted service registration/configuration and preserved journal and backup sentinel files.'
+} catch {
+  Write-Evidence ('FAILURE during ' + $stage + ': ' + $_.Exception.GetType().Name + ': ' + $_.Exception.Message)
+  throw
 } finally {
+  $stage = 'bounded cleanup'
   $cleanupComplete = $true
   $registeredService = Get-Service -Name $serviceName -ErrorAction SilentlyContinue
   if ($credentialMayExist -and -not $registeredService) { $cleanupComplete = $false }
