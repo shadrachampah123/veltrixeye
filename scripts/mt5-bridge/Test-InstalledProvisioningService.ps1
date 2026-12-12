@@ -26,6 +26,8 @@ $script:startupDiagnostics = [Collections.Generic.List[string]]::new()
 $script:startEventError = ''
 $script:startEventSource = 'VeltrixEyeBridgeProcessStart-' + [guid]::NewGuid().ToString('N')
 $script:startEventRegistered = $false
+$script:startWatcher = $null
+$script:observerProbeResult = '[not run]'
 $script:serviceSidConfiguration = '[not captured]'
 $script:startEventWasRegistered = $false
 $script:startEventRegisteredAt = $null
@@ -102,6 +104,40 @@ function Invoke-ServicePipe([string]$Operation, [string]$Value = '') {
     throw 'Operator pipe client exceeded its bounded deadline.'
   }
   if ($process.ExitCode -ne 0) { throw 'Operator pipe operation failed; command output is withheld.' }
+}
+function Receive-ServiceProcessStartEvent {
+  try {
+    return $script:startWatcher.WaitForNextEvent()
+  } catch [System.Management.ManagementException] {
+    $statusName = [string]$_.Exception.ErrorCode
+    if ($statusName -match '(?i)timed.?out|timeout') { return $null }
+    throw
+  }
+}
+function Record-ServiceProcessStartEvent($ProcessStartEvent) {
+  $startedPid = [int]$ProcessStartEvent.ProcessID
+  $processCreatedAt = '[WMI timestamp unavailable]'
+  if ($ProcessStartEvent.TIME_CREATED) {
+    try { $processCreatedAt = [DateTime]::FromFileTimeUtc([long]$ProcessStartEvent.TIME_CREATED).ToString('o') } catch { }
+  }
+  $startedProcess = Get-CimInstance Win32_Process -Filter ("ProcessId={0}" -f $startedPid) -ErrorAction SilentlyContinue
+  $startedOwner = if ($startedProcess) { Invoke-CimMethod -InputObject $startedProcess -MethodName GetOwner -ErrorAction SilentlyContinue } else { $null }
+  $startedUser = if ($startedOwner -and $startedOwner.Domain) { $startedOwner.Domain + '\' + $startedOwner.User } elseif ($startedOwner) { $startedOwner.User } else { '[process exited before identity query]' }
+  $startedImage = if ($startedProcess -and $startedProcess.ExecutablePath) { ([string]$startedProcess.ExecutablePath).Replace($root, '[TEST_ROOT]') } else { '[process exited before image query]' }
+  if (-not $script:observedProcessRecords.ContainsKey($startedPid)) {
+    $script:observedProcessRecords[$startedPid] = [pscustomobject]@{
+      ProcessName = [string]$ProcessStartEvent.ProcessName; ProcessId = $startedPid
+      IdentityMatchesServiceAccount = $(if ($startedUser -like '*\*') { $startedUser -ieq $serviceAccount } else { $null })
+      ParentProcessId = [int]$ProcessStartEvent.ParentProcessID; ProcessCreatedAtUtc = $processCreatedAt
+      FirstObservedAtUtc = [DateTimeOffset]::UtcNow.ToString('o'); ExecutablePath = $startedImage
+      Identity = $startedUser; AliveAtFirstObservation = [bool]$startedProcess
+      LastSeenAtUtc = $(if ($startedProcess) { [DateTimeOffset]::UtcNow.ToString('o') } else { $null })
+      ExitedAtUtc = $null
+    }
+    Write-Evidence ("Process-start event: createdUTC={0}; observedUTC={1}; name={2}; pid={3}; parentPid={4}; image={5}; identity={6}; aliveAtObservation={7}" -f
+      $processCreatedAt, $script:observedProcessRecords[$startedPid].FirstObservedAtUtc,
+      $ProcessStartEvent.ProcessName, $startedPid, $ProcessStartEvent.ParentProcessID, $startedImage, $startedUser, [bool]$startedProcess)
+  }
 }
 function Assert-InstalledAcls {
   $serviceSid = ([Security.Principal.NTAccount]::new($serviceAccount)).Translate([Security.Principal.SecurityIdentifier]).Value
@@ -425,26 +461,26 @@ try {
   foreach ($item in $script:startupDiagnostics) { Write-Evidence $item }
 
   $stage = 'register service process observer'
-  # Subscribe before creating the asynchronous SCM-start request: WMI process
-  # creation events are edge-triggered and cannot be recovered after the fact.
-  $observerRegistration = Register-WmiEvent -Query "SELECT * FROM Win32_ProcessStartTrace WHERE ProcessName = 'pythonservice.exe' OR ProcessName = 'python.exe'" `
-    -SourceIdentifier $script:startEventSource -ErrorAction Stop
+  # System.Management's synchronous WMI watcher is queried before issuing the
+  # SCM request. A successful event or bounded timeout confirms the query is
+  # active; unlike a catch-time process snapshot, it retains short-lived starts.
+  Add-Type -AssemblyName System.Management -ErrorAction Stop
+  $processQuery = [System.Management.WqlEventQuery]::new(
+    "SELECT * FROM Win32_ProcessStartTrace WHERE ProcessName = 'pythonservice.exe' OR ProcessName = 'python.exe'")
+  $script:startWatcher = [System.Management.ManagementEventWatcher]::new($processQuery)
+  $script:startWatcher.Options.Timeout = [TimeSpan]::FromMilliseconds(100)
+  $observerProbeEvent = Receive-ServiceProcessStartEvent
   $script:startEventRegistered = $true
   $script:startEventWasRegistered = $true
-  $subscriberProperty = $observerRegistration.PSObject.Properties['SourceIdentifier']
-  if (-not $subscriberProperty -or [string]$subscriberProperty.Value -cne $script:startEventSource) {
-    throw 'Register-WmiEvent did not return an active subscriber for the requested source; refusing an unobserved SCM start.'
-  }
-  $subscribers = @(Get-EventSubscriber -ErrorAction SilentlyContinue | Where-Object { $_.SourceIdentifier -ceq $script:startEventSource })
-  if ($subscribers.Count -gt 1) {
-    throw ("WMI process-start observer source was not unique (matching subscriber count={0}); refusing an ambiguous SCM start." -f $subscribers.Count)
+  $script:observerProbeResult = if ($observerProbeEvent) { 'event delivered during active-subscription probe' } else { 'WMI query accepted; bounded wait timed out normally' }
+  if ($observerProbeEvent) {
+    Write-Evidence ("Observer pre-start baseline event: name={0}; pid={1}; parentPid={2}; eventTime={3}." -f
+      $observerProbeEvent.ProcessName, $observerProbeEvent.ProcessID, $observerProbeEvent.ParentProcessID, $observerProbeEvent.TIME_CREATED)
   }
   $script:startEventRegisteredAt = [DateTimeOffset]::UtcNow.ToString('o')
-  $subscriptionIdProperty = $observerRegistration.PSObject.Properties['SubscriptionId']
-  $script:startEventSubscriptionId = if ($subscriptionIdProperty -and $subscriptionIdProperty.Value) { [string]$subscriptionIdProperty.Value } else { '[not exposed by this PowerShell provider]' }
-  Write-Evidence ("Process-start observer active at UTC {0}; returnedSubscriberType={1}; sourceIdentifier={2}; listedSubscriberCount={3}; subscriptionId={4}." -f
-    $script:startEventRegisteredAt, $observerRegistration.GetType().FullName, $observerRegistration.SourceIdentifier,
-    $subscribers.Count, $script:startEventSubscriptionId)
+  $script:startEventSubscriptionId = '[System.Management watcher]'
+  Write-Evidence ("WMI process-start observer verified at UTC {0}; probe={1}; query={2}." -f
+    $script:startEventRegisteredAt, $script:observerProbeResult, $processQuery.QueryString)
 
   $captureServiceState = {
     $observedAt = [DateTimeOffset]::UtcNow.ToString('o')
@@ -507,35 +543,8 @@ try {
       $script:startRequestIssuedAt = [string]$startNotice.StartRequestedAtUtc
     }
     if ($script:startEventRegistered) {
-      $startEvents = @(Get-Event -SourceIdentifier $script:startEventSource -ErrorAction SilentlyContinue)
-      foreach ($startEvent in $startEvents) {
-        $newProcessEvent = $startEvent.SourceEventArgs.NewEvent
-        $startedPid = [int]$newProcessEvent.ProcessID
-        $processCreatedAt = ''
-        if ($newProcessEvent.TIME_CREATED) {
-          try { $processCreatedAt = [DateTime]::FromFileTimeUtc([long]$newProcessEvent.TIME_CREATED).ToString('o') } catch { }
-        }
-        if (-not $processCreatedAt) { $processCreatedAt = '[WMI timestamp unavailable]' }
-        $startedProcess = Get-CimInstance Win32_Process -Filter ("ProcessId={0}" -f $startedPid) -ErrorAction SilentlyContinue
-        $startedOwner = if ($startedProcess) { Invoke-CimMethod -InputObject $startedProcess -MethodName GetOwner -ErrorAction SilentlyContinue } else { $null }
-        $startedUser = if ($startedOwner -and $startedOwner.Domain) { $startedOwner.Domain + '\' + $startedOwner.User } elseif ($startedOwner) { $startedOwner.User } else { '[process exited before identity query]' }
-        $startedImage = if ($startedProcess -and $startedProcess.ExecutablePath) { ([string]$startedProcess.ExecutablePath).Replace($root, '[TEST_ROOT]') } else { '[process exited before image query]' }
-        if (-not $script:observedProcessRecords.ContainsKey($startedPid)) {
-          $script:observedProcessRecords[$startedPid] = [pscustomobject]@{
-            ProcessName = [string]$newProcessEvent.ProcessName; ProcessId = $startedPid
-            IdentityMatchesServiceAccount = $(if ($startedUser -like '*\*') { $startedUser -ieq $serviceAccount } else { $null })
-            ParentProcessId = [int]$newProcessEvent.ParentProcessID; ProcessCreatedAtUtc = $processCreatedAt
-            FirstObservedAtUtc = [DateTimeOffset]::UtcNow.ToString('o'); ExecutablePath = $startedImage
-            Identity = $startedUser; AliveAtFirstObservation = [bool]$startedProcess
-            LastSeenAtUtc = $(if ($startedProcess) { [DateTimeOffset]::UtcNow.ToString('o') } else { $null })
-            ExitedAtUtc = $null
-          }
-          Write-Evidence ("Process-start event: createdUTC={0}; observedUTC={1}; name={2}; pid={3}; parentPid={4}; image={5}; identity={6}; aliveAtObservation={7}" -f
-            $processCreatedAt, $script:observedProcessRecords[$startedPid].FirstObservedAtUtc,
-            $newProcessEvent.ProcessName, $startedPid, $newProcessEvent.ParentProcessID, $startedImage, $startedUser, [bool]$startedProcess)
-        }
-        Remove-Event -EventIdentifier $startEvent.EventIdentifier -ErrorAction SilentlyContinue
-      }
+      $newProcessEvent = Receive-ServiceProcessStartEvent
+      if ($newProcessEvent) { Record-ServiceProcessStartEvent $newProcessEvent }
     }
     $processInventoryAvailable = $false
     $allPythonProcesses = @()
@@ -589,30 +598,12 @@ try {
   if ($startNotice) { $script:startRequestIssuedAt = [string]$startNotice.StartRequestedAtUtc }
   Remove-Job -Job $script:startJob -Force -ErrorAction SilentlyContinue
   $script:startJob = $null
-  # Drain queued process-start notifications before unregistering the observer.
+  # Drain events already queued by WMI before stopping the watcher.
   if ($script:startEventRegistered) {
-    foreach ($startEvent in @(Get-Event -SourceIdentifier $script:startEventSource -ErrorAction SilentlyContinue)) {
-      $newProcessEvent = $startEvent.SourceEventArgs.NewEvent
-      $startedPid = [int]$newProcessEvent.ProcessID
-      $startedProcess = Get-CimInstance Win32_Process -Filter ("ProcessId={0}" -f $startedPid) -ErrorAction SilentlyContinue
-      $startedOwner = if ($startedProcess) { Invoke-CimMethod -InputObject $startedProcess -MethodName GetOwner -ErrorAction SilentlyContinue } else { $null }
-      $startedUser = if ($startedOwner -and $startedOwner.Domain) { $startedOwner.Domain + '\' + $startedOwner.User } elseif ($startedOwner) { $startedOwner.User } else { '[process exited before identity query]' }
-      $startedImage = if ($startedProcess -and $startedProcess.ExecutablePath) { ([string]$startedProcess.ExecutablePath).Replace($root, '[TEST_ROOT]') } else { '[process exited before image query]' }
-      if (-not $script:observedProcessRecords.ContainsKey($startedPid)) {
-        $finalProcessCreatedAt = '[WMI timestamp unavailable]'
-        if ($newProcessEvent.TIME_CREATED) {
-          try { $finalProcessCreatedAt = [DateTime]::FromFileTimeUtc([long]$newProcessEvent.TIME_CREATED).ToString('o') } catch { }
-        }
-        $script:observedProcessRecords[$startedPid] = [pscustomobject]@{
-          ProcessName = [string]$newProcessEvent.ProcessName; ProcessId = $startedPid
-          IdentityMatchesServiceAccount = $(if ($startedUser -like '*\*') { $startedUser -ieq $serviceAccount } else { $null })
-          ParentProcessId = [int]$newProcessEvent.ParentProcessID
-          ProcessCreatedAtUtc = $finalProcessCreatedAt; FirstObservedAtUtc = [DateTimeOffset]::UtcNow.ToString('o')
-          ExecutablePath = $startedImage; Identity = $startedUser; AliveAtFirstObservation = [bool]$startedProcess
-          LastSeenAtUtc = $(if ($startedProcess) { [DateTimeOffset]::UtcNow.ToString('o') } else { $null }); ExitedAtUtc = $null
-        }
-      }
-      Remove-Event -EventIdentifier $startEvent.EventIdentifier -ErrorAction SilentlyContinue
+    while ($true) {
+      $queuedProcessEvent = Receive-ServiceProcessStartEvent
+      if (-not $queuedProcessEvent) { break }
+      Record-ServiceProcessStartEvent $queuedProcessEvent
     }
   }
   if ($script:startResult) {
@@ -626,8 +617,6 @@ try {
     }
   }
   $null = & $captureServiceState
-  Unregister-Event -SourceIdentifier $script:startEventSource -ErrorAction SilentlyContinue
-  foreach ($queuedEvent in @(Get-Event -SourceIdentifier $script:startEventSource -ErrorAction SilentlyContinue)) { Remove-Event -EventIdentifier $queuedEvent.EventIdentifier -ErrorAction SilentlyContinue }
   $script:startEventRegistered = $false
   if (-not $script:startResult -or -not $script:startResult.Succeeded) {
     $script:startFailureAt = if ($script:startFailureAt) { $script:startFailureAt } else { [DateTimeOffset]::UtcNow.ToString('o') }
@@ -886,11 +875,12 @@ try {
     Remove-Job -Job $script:startJob -Force -ErrorAction SilentlyContinue
     $script:startJob = $null
   }
-  if ($script:startEventRegistered) {
-    Unregister-Event -SourceIdentifier $script:startEventSource -ErrorAction SilentlyContinue
-    foreach ($queuedEvent in @(Get-Event -SourceIdentifier $script:startEventSource -ErrorAction SilentlyContinue)) { Remove-Event -EventIdentifier $queuedEvent.EventIdentifier -ErrorAction SilentlyContinue }
-    $script:startEventRegistered = $false
+  if ($script:startWatcher) {
+    try { $script:startWatcher.Stop() } catch { }
+    try { $script:startWatcher.Dispose() } catch { }
+    $script:startWatcher = $null
   }
+  $script:startEventRegistered = $false
   $stage = 'bounded cleanup'
   $cleanupComplete = $true
   $registeredService = Get-Service -Name $serviceName -ErrorAction SilentlyContinue
