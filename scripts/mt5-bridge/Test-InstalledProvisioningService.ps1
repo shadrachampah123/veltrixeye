@@ -284,6 +284,7 @@ try {
   Write-Evidence ("Installer registered service identity: {0}" -f $service.StartName)
   Assert-InstalledAcls
 
+  $stage = 'collect pre-start SCM diagnostics'
   # Capture non-secret configuration and access facts immediately before SCM
   # start, so a Win32 error can be separated into caller ACL, launch, logon,
   # file access, registry access, or profile initialization failures.
@@ -332,7 +333,7 @@ try {
   } else {
     $script:startupDiagnostics.Add('Service profile before start: no Win32_UserProfile entry exists for the service SID.')
   }
-  $pythonInfo = @(& $servicePython -c 'import sys, win32service; print("python=" + sys.version.split()[0] + "; pywin32=" + str(win32service.__file__) + "; base_prefix=" + sys.base_prefix)' 2>&1)
+  $pythonInfo = @(& $servicePython -c 'import sys, win32service; print("python=" + sys.version.split()[0] + "; pywin32=" + str(win32service.__file__) + "; base_prefix=" + sys.base_prefix))
   $script:startupDiagnostics.Add(('Python service runtime: ' + (($pythonInfo | ForEach-Object { [string]$_ }) -join '; ').Replace($root, '[TEST_ROOT]')))
   $openServiceProbe = @'
 import sys
@@ -349,7 +350,7 @@ finally:
         win32service.CloseServiceHandle(svc)
     win32service.CloseServiceHandle(scm)
 '@
-  $openServiceOutput = @(& $servicePython -c $openServiceProbe $serviceName 2>&1)
+  $openServiceOutput = @(& $servicePython -c $openServiceProbe $serviceName)
   $script:startupDiagnostics.Add(('Current-token OpenService probe: ' + (($openServiceOutput | ForEach-Object { [string]$_ }) -join '; ')))
   foreach ($item in $script:startupDiagnostics) { Write-Evidence $item }
 
@@ -456,7 +457,7 @@ finally:
     $stackAnnotation = $stackMessage.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
     Write-Output ('::error title=Installed service PowerShell stack::' + $stackAnnotation)
   }
-  if ($stage -eq 'start installed service') {
+  if ($stage -in @('start installed service', 'collect pre-start SCM diagnostics')) {
     try {
       $processDetails = @()
       $matchingProcesses = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
