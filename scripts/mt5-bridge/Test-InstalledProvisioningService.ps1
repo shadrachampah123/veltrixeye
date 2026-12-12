@@ -432,11 +432,12 @@ try {
   $script:startEventRegistered = $true
   $script:startEventWasRegistered = $true
   $subscribers = @(Get-EventSubscriber -SourceIdentifier $script:startEventSource -ErrorAction SilentlyContinue)
-  if ($subscribers.Count -ne 1 -or -not $subscribers[0].SubscriptionId) {
-    throw 'WMI process-start observer could not be verified as active; refusing an unobserved SCM start.'
+  if ($subscribers.Count -ne 1 -or $subscribers[0].SourceIdentifier -cne $script:startEventSource) {
+    throw ("WMI process-start observer could not be verified as active (matching subscriber count={0}); refusing an unobserved SCM start." -f $subscribers.Count)
   }
   $script:startEventRegisteredAt = [DateTimeOffset]::UtcNow.ToString('o')
-  $script:startEventSubscriptionId = [string]$subscribers[0].SubscriptionId
+  $subscriptionIdProperty = $subscribers[0].PSObject.Properties['SubscriptionId']
+  $script:startEventSubscriptionId = if ($subscriptionIdProperty -and $subscriptionIdProperty.Value) { [string]$subscriptionIdProperty.Value } else { '[not exposed by this PowerShell provider]' }
   Write-Evidence ("Process-start observer active at UTC {0}; subscriptionId={1}." -f
     $script:startEventRegisteredAt, $script:startEventSubscriptionId)
 
