@@ -260,7 +260,17 @@ try {
   }
 
   $stage = 'run project service installer'
-  & $installScript -BridgeDirectory $bridgeDirectory -ConfigFile $configPath -PythonExecutable $servicePython -ServiceAccount $serviceAccount
+  $previousInstallerDiagnostics = $env:VELTRIXEYE_INSTALLER_DIAGNOSTICS
+  $env:VELTRIXEYE_INSTALLER_DIAGNOSTICS = '1'
+  try {
+    & $installScript -BridgeDirectory $bridgeDirectory -ConfigFile $configPath -PythonExecutable $servicePython -ServiceAccount $serviceAccount
+  } finally {
+    if ($null -eq $previousInstallerDiagnostics) {
+      Remove-Item Env:VELTRIXEYE_INSTALLER_DIAGNOSTICS -ErrorAction SilentlyContinue
+    } else {
+      $env:VELTRIXEYE_INSTALLER_DIAGNOSTICS = $previousInstallerDiagnostics
+    }
+  }
   $serviceInstalled = $true
   $rootAcl = Get-Acl -LiteralPath $root
   $rootRule = [Security.AccessControl.FileSystemAccessRule]::new($serviceAccount, 'ReadAndExecute',

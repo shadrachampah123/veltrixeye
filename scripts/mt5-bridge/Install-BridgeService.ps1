@@ -156,6 +156,15 @@ try {
     Invoke-Icacls $CertificateDirectory @('/inheritance:r', '/grant:r', '*S-1-5-32-544:(OI)(CI)F', '*S-1-5-18:(OI)(CI)F', "${serviceSid}:(OI)(CI)RX", '/T')
   }
 } catch {
+  if ($env:VELTRIXEYE_INSTALLER_DIAGNOSTICS -eq '1') {
+    $failedRecord = $_
+    $failedLine = [string]$failedRecord.InvocationInfo.Line
+    $failedLine = $failedLine.Trim().Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+    $diagnostic = 'Install rollback began after ' + $failedRecord.Exception.GetType().Name +
+      ' at Install-BridgeService.ps1:' + $failedRecord.InvocationInfo.ScriptLineNumber +
+      '; source line: ' + $failedLine
+    Write-Output ('::error title=Bridge installer rollback diagnostic::' + $diagnostic)
+  }
   $aclRollbackFailures = Restore-DeploymentAcls
   # This service name was confirmed absent before installation. If pywin32
   # partially registered it before failing, remove that partial registration.
