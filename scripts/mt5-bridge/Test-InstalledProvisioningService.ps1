@@ -2,6 +2,7 @@
 param()
 $ErrorActionPreference = 'Stop'
 $serviceName = 'VeltrixEyeMT5Bridge'
+$serviceDisplayName = 'VeltrixEye MT5 Bridge'
 $serviceImage = ''
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $installScript = Join-Path $repoRoot 'scripts\mt5-bridge\Install-BridgeService.ps1'
@@ -197,8 +198,8 @@ function Collect-WindowsStartupEvents {
         $searchText = $message + '; ' + $dataText + '; ' + [string]$event.ProviderName
         $relevant = $false
         if ($logName -eq 'System') {
-          $relevant = (($event.ProviderName -match 'Service Control Manager' -and $event.Id -in @(7000,7001,7009,7011,7023,7024,7026,7027,7031,7034,7036,7038,7041,7045)) -or
-            $searchText.Contains($serviceName) -or ($serviceImage -and $searchText.Contains($serviceImage)) -or $searchText.Contains('pythonservice.exe') -or $searchText.Contains('python311.dll'))
+          $relevant = (($event.ProviderName -match 'Service Control Manager' -and $event.Id -in @(7000,7001,7009,7011,7023,7024,7026,7027,7031,7034,7036,7038,7041,7045) -and ($searchText.Contains($serviceName) -or $searchText.Contains($serviceDisplayName))) -or
+            $searchText.Contains($serviceName) -or $searchText.Contains($serviceDisplayName) -or ($serviceImage -and $searchText.Contains($serviceImage)) -or $searchText.Contains('pythonservice.exe') -or $searchText.Contains('python311.dll'))
         } elseif ($logName -eq 'Security') {
           $logonType = [string]$eventData['LogonType']
           $targetUser = ([string]$eventData['TargetUserName'] + '\' + [string]$eventData['TargetDomainName'] + ';' + [string]$eventData['SubjectUserName'] + '\' + [string]$eventData['SubjectDomainName'])

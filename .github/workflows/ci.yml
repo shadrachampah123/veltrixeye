@@ -312,7 +312,7 @@ jobs:
           if (Test-Path -LiteralPath $path) {
             foreach ($line in Get-Content -LiteralPath $path) {
               try { $record = $line | ConvertFrom-Json -ErrorAction Stop } catch { continue }
-              if ($record.kind -notin @('scm-state-transition','scm-start-request','scm-start-result','scm-start-job-launched','independent-process-trace-start','independent-process-trace-stop','independent-process-trace-stop-retry','independent-process-trace-decode','independent-process-etw-event','wmi-observer-active','wmi-process-start')) { continue }
+              if ($record.kind -notin @('scm-state-transition','scm-start-request','scm-start-result','independent-process-trace-start','independent-process-trace-decode','independent-process-etw-event','wmi-process-start')) { continue }
               $label = [string]$record.kind
               if ($record.kind -eq 'independent-process-etw-event') { $label += ' PID ' + $record.processId + ' event ' + $record.eventId }
               $json = $line
