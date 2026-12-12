@@ -248,6 +248,7 @@ class WindowsServiceRuntimeTests(unittest.TestCase):
             def stop(self, timeout_seconds): events.append(("pipe-stop", timeout_seconds))
 
         with patch("bridge._service_environment", return_value=environment), \
+             patch("bridge._registered_config_selects_provisioning_only", return_value=True), \
              patch("credential_provisioning.CredentialProvisioningServer", Provisioner), \
              patch("bridge.env_config", side_effect=AssertionError("execution config was evaluated")), \
              patch("bridge.MetaTrader5Terminal", side_effect=AssertionError("MT5 was initialized")), \
