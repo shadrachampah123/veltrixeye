@@ -316,7 +316,7 @@ try {
   # start, so a Win32 error can be separated into caller ACL, launch, logon,
   # file access, registry access, or profile initialization failures.
   $serviceSid = ([Security.Principal.NTAccount]::new($serviceAccount)).Translate([Security.Principal.SecurityIdentifier]).Value
-  foreach ($verb in @('qc', 'qsidtype', 'sdshow')) {
+  foreach ($verb in @('qc', 'qsidtype', 'sdshow', 'qfailure')) {
     $lines = @(& sc.exe $verb $serviceName 2>&1)
     $status = $LASTEXITCODE
     $text = ($lines | ForEach-Object { [string]$_ }) -join '; '
@@ -338,11 +338,15 @@ try {
   foreach ($filePath in @($root, $bridgeDirectory, $environmentDirectory, $configDirectory, $serviceImage, $servicePython, $configPath)) {
     if (Test-Path -LiteralPath $filePath) {
       $fileAcl = Get-Acl -LiteralPath $filePath
-      $serviceAce = @($fileAcl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) |
-        Where-Object { $_.IdentityReference.Value -eq $serviceSid -and $_.AccessControlType -eq [Security.AccessControl.AccessControlType]::Allow })
-      $rights = if ($serviceAce.Count -gt 0) { ($serviceAce | ForEach-Object { [string]$_.FileSystemRights }) -join ',' } else { 'no explicit service-SID allow ACE' }
+      $allFileAces = @($fileAcl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]))
+      $serviceAce = @($allFileAces | Where-Object {
+        $_.IdentityReference.Value -eq $serviceSid -and $_.AccessControlType -eq [Security.AccessControl.AccessControlType]::Allow
+      })
+      $rights = if ($serviceAce.Count -gt 0) { ($serviceAce | ForEach-Object { '{0};inherited={1}' -f $_.FileSystemRights, $_.IsInherited }) -join ',' } else { 'no service-SID allow ACE' }
+      $otherAces = ($allFileAces | ForEach-Object { '{0}:{1}:{2}:inherited={3}' -f $_.IdentityReference.Value, $_.AccessControlType, $_.FileSystemRights, $_.IsInherited }) -join ','
       $shownPath = $filePath.Replace($root, '[TEST_ROOT]')
-      $script:startupDiagnostics.Add(("File ACL: {0}; serviceSID={1}" -f $shownPath, $rights))
+      $owner = $fileAcl.Owner
+      $script:startupDiagnostics.Add(("File ACL: {0}; owner={1}; serviceSID={2}; all={3}" -f $shownPath, $owner, $rights, $otherAces))
     } else {
       $script:startupDiagnostics.Add(("File missing before SCM start: {0}" -f $filePath.Replace($root, '[TEST_ROOT]')))
     }
@@ -520,12 +524,12 @@ try {
       foreach ($logName in @('System', 'Application')) {
         $events = @(Get-WinEvent -FilterHashtable @{ LogName = $logName; StartTime = $runStartedAt } -ErrorAction SilentlyContinue |
           Where-Object {
-            ($_.ProviderName -match 'Service Control Manager' -and $_.Message -and $_.Message.Contains($serviceName)) -or
-            ($_.ProviderName -match 'Python|User Profiles' -and $_.Level -le 3) -or
+            ($_.ProviderName -match 'Service Control Manager' -and ($_.Id -in @(7000, 7009, 7011, 7023, 7031, 7034, 7038, 7041) -or ($_.Message -and $_.Message.Contains($serviceName)))) -or
+            ($_.ProviderName -match 'Python|User Profiles' -and ($_.Level -le 3 -or $_.Id -in @(1500, 1509, 1511, 1515, 1530, 1534))) -or
             ($_.Message -and $_.Message.Contains($serviceName))
-          } | Sort-Object TimeCreated -Descending | Select-Object -First 10)
+          } | Sort-Object TimeCreated -Descending | Select-Object -First 20)
         foreach ($event in $events) {
-          $message = ([string]$event.Message).Replace($syntheticSecret, '[REDACTED]')
+          $message = ([string]$event.Message).Replace($syntheticSecret, '[REDACTED]').Replace($root, '[TEST_ROOT]')
           if ($message.Length -gt 500) { $message = $message.Substring(0, 500) }
           $eventDetails += ('{0} {1} EventID={2}: {3}' -f $logName, $event.ProviderName, $event.Id, $message)
         }
