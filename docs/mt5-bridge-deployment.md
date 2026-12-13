@@ -128,28 +128,6 @@ that service SID least-privilege filesystem ACLs, sets delayed automatic start,
 and configures bounded SCM restart backoff (5s, 15s, 60s). It does not start
 the service or enable broker mutations.
 
-#### Python service-host DLL resolution
-
-The disposable Windows startup trace found that pywin32 306's `pythonservice.exe`
-imports both `python311.dll` and `pywintypes311.dll` before its service entry point.
-The isolated venv's interpreter DLL is under its base Python prefix, while the
-pywin32 DLL is under `site-packages\pywin32_system32`; neither directory was in
-the SCM process's loader search path. Process Monitor recorded `NAME NOT FOUND`
-for those DLL names in the service process immediately before its
-`STATUS_DLL_NOT_FOUND` exit. The misses were `NAME NOT FOUND`, not
-`ACCESS DENIED`; both files were present at their source locations. This was a
-loader search-path/layout failure before Python initialization, not evidence that
-a missing registry `PythonHome` value caused startup.
-
-The installer now derives both version-matched source paths from the selected
-interpreter and stages hash-verified copies beside `pythonservice.exe` inside
-the dedicated virtual-environment root. That directory remains protected by the
-existing ACL policy (the service SID receives read/execute only); no machine
-PATH, system directory, service identity, registry Python-home setting, or
-provisioning/execution behavior is changed. A conflicting or reparse-point
-source/destination fails closed, and rollback removes only copies created by
-that installation attempt.
-
 The service holds exclusive OS-level locks for both the canonical SQLite
 journal path and the canonical terminal executable (under a shared
 `ProgramData\VeltrixEye\locks` directory) before opening the journal or

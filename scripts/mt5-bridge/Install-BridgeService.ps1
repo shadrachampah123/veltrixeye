@@ -11,8 +11,6 @@ param(
 $ErrorActionPreference = 'Stop'
 $serviceName = 'VeltrixEyeMT5Bridge'
 $script:AclSnapshots = [Collections.Generic.List[object]]::new()
-$script:StagedRuntimeDllPaths = [Collections.Generic.List[string]]::new()
-$script:RequiredRuntimeDllNames = @()
 Import-Module (Join-Path $PSScriptRoot 'BridgeValidation.psm1') -Force
 
 function Assert-Administrator {
@@ -44,81 +42,6 @@ function Restore-DeploymentAcls {
     catch { $failures += $script:AclSnapshots[$index].Path }
   }
   return ,$failures
-}
-function Assert-NoReparsePointInPathChain([string]$Path) {
-  $currentPath = [IO.Path]::GetFullPath($Path)
-  while ($currentPath) {
-    $item = Get-Item -LiteralPath $currentPath -Force -ErrorAction Stop
-    if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
-      throw 'Native service-loader dependency destination may not traverse reparse points.'
-    }
-    $parentPath = Split-Path -Parent $currentPath
-    if (-not $parentPath -or $parentPath -ieq $currentPath) { break }
-    $currentPath = $parentPath
-  }
-}
-function Stage-PythonServiceLoaderDlls([string]$Interpreter, [string]$EnvironmentDirectory) {
-  Assert-NoReparsePointInPathChain $EnvironmentDirectory
-  $probeCode = @'
-import json, pathlib, sys, sysconfig
-version = f"{sys.version_info.major}{sys.version_info.minor}"
-purelib = pathlib.Path(sysconfig.get_paths()["purelib"])
-print(json.dumps({
-    "pythonDll": str(pathlib.Path(sys.base_prefix) / f"python{version}.dll"),
-    "pywintypesDll": str(purelib / "pywin32_system32" / f"pywintypes{version}.dll"),
-    "pythonDllName": f"python{version}.dll",
-    "pywintypesDllName": f"pywintypes{version}.dll",
-}))
-'@
-  $probeOutput = @(& $Interpreter -c $probeCode 2>&1 | ForEach-Object { [string]$_ })
-  $probeExitCode = $LASTEXITCODE
-  if ($probeExitCode -ne 0 -or $probeOutput.Count -eq 0) {
-    throw 'Could not determine the selected Python and pywin32 loader dependency paths.'
-  }
-  try { $runtimeLayout = ($probeOutput | Select-Object -Last 1) | ConvertFrom-Json -ErrorAction Stop }
-  catch { throw 'Python loader dependency path probe returned invalid JSON.' }
-  $sources = @(
-    [pscustomobject]@{ Name = [string]$runtimeLayout.pythonDllName; Path = [string]$runtimeLayout.pythonDll },
-    [pscustomobject]@{ Name = [string]$runtimeLayout.pywintypesDllName; Path = [string]$runtimeLayout.pywintypesDll }
-  )
-  $script:RequiredRuntimeDllNames = @($sources | ForEach-Object { [string]$_.Name })
-  foreach ($source in $sources) {
-    if (-not $source.Name -or -not $source.Path -or (Split-Path -Leaf $source.Path) -ine $source.Name) {
-      throw 'Python service-loader dependency path did not match the selected interpreter ABI.'
-    }
-    if (-not (Test-Path -LiteralPath $source.Path -PathType Leaf)) {
-      throw ('Required native service-loader dependency is missing from the selected Python installation: ' + $source.Name)
-    }
-    $sourceItem = Get-Item -LiteralPath $source.Path -Force -ErrorAction Stop
-    if (($sourceItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
-      throw ('Native service-loader dependency source may not be a reparse point: ' + $source.Name)
-    }
-    $destination = Join-Path $EnvironmentDirectory $source.Name
-    $sourceHash = (Get-FileHash -LiteralPath $source.Path -Algorithm SHA256 -ErrorAction Stop).Hash
-    if (Test-Path -LiteralPath $destination) {
-      $destinationItem = Get-Item -LiteralPath $destination -Force -ErrorAction Stop
-      if ($destinationItem.PSIsContainer) {
-        throw ('App-local native service-loader dependency path is not a file: ' + $source.Name)
-      }
-      if (($destinationItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
-        throw ('App-local native service-loader dependency may not be a reparse point: ' + $source.Name)
-      }
-      $destinationHash = (Get-FileHash -LiteralPath $destination -Algorithm SHA256 -ErrorAction Stop).Hash
-      if ($destinationHash -ine $sourceHash) {
-        throw ('Conflicting app-local native service-loader dependency already exists: ' + $source.Name)
-      }
-    } else {
-      $script:StagedRuntimeDllPaths.Add($destination)
-      Copy-Item -LiteralPath $source.Path -Destination $destination -ErrorAction Stop
-      $destinationHash = (Get-FileHash -LiteralPath $destination -Algorithm SHA256 -ErrorAction Stop).Hash
-      if ($destinationHash -ine $sourceHash) {
-        Remove-Item -LiteralPath $destination -Force -ErrorAction SilentlyContinue
-        $script:StagedRuntimeDllPaths.Remove($destination) | Out-Null
-        throw ('App-local native service-loader dependency hash verification failed: ' + $source.Name)
-      }
-    }
-    Write-Output ('Staged verified app-local service-loader dependency: ' + $source.Name + '; SHA256=' + $sourceHash)
-  }
 }
 
 Assert-Administrator
@@ -195,8 +118,6 @@ if ($existing) { throw 'Service already exists; stop/remove it explicitly before
 $parametersPath = 'HKLM:\SYSTEM\CurrentControlSet\Services\VeltrixEyeMT5Bridge\Parameters'
 
 try {
-  $script:StagedRuntimeDllPaths.Clear()
-  Stage-PythonServiceLoaderDlls -Interpreter $PythonExecutable -EnvironmentDirectory $pythonEnvironmentDirectory
   Push-Location $BridgeDirectory
   try {
     & $PythonExecutable windows_service.py --startup auto install
@@ -232,17 +153,6 @@ try {
   New-ItemProperty -Path $parametersPath -Name ConfigFile -Value (Resolve-Path -LiteralPath $ConfigFile).Path `
     -PropertyType String -Force | Out-Null
   $serviceSid = "NT SERVICE\$serviceName"
-  $installedService = Get-CimInstance Win32_Service -Filter "Name='$serviceName'" -ErrorAction Stop
-  $installedServiceImage = ([string]$installedService.PathName).Trim('"')
-  if ((Split-Path -Leaf $installedServiceImage) -ine 'pythonservice.exe' -or
-      [IO.Path]::GetFullPath((Split-Path -Parent $installedServiceImage)).TrimEnd('\') -ine [IO.Path]::GetFullPath($pythonEnvironmentDirectory).TrimEnd('\')) {
-    throw 'SCM service image is not located beside the protected app-local Python runtime dependencies.'
-  }
-  foreach ($runtimeDll in $script:RequiredRuntimeDllNames) {
-    if (-not (Test-Path -LiteralPath (Join-Path $pythonEnvironmentDirectory $runtimeDll) -PathType Leaf)) {
-      throw ('App-local service-loader dependency was not staged: ' + $runtimeDll)
-    }
-  }
   $protectedDirectories = @($BridgeDirectory, $pythonEnvironmentDirectory)
   if ($startupMode -ceq 'execution') {
     $terminalLockDirectory = Join-Path $env:ProgramData 'VeltrixEye\locks'
@@ -302,9 +212,6 @@ try {
     }
   }
   if (-not $registered) {
-    foreach ($stagedRuntimeDll in $script:StagedRuntimeDllPaths) {
-      Remove-Item -LiteralPath $stagedRuntimeDll -Force -ErrorAction SilentlyContinue
-    }
     Remove-Item -Path $parametersPath -Recurse -Force -ErrorAction SilentlyContinue
   } else {
     $rollbackFailed = $true
