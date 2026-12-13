@@ -19,8 +19,9 @@ class FilterProcmonProcessTreeTests(unittest.TestCase):
             fields = ["Time of Day", "Process Name", "PID", "Operation", "Path", "Result", "Detail"]
             rows = [
                 ["1", "powershell.exe", "100", "CreateFile", sentinel, "SUCCESS", "Open"],
-                ["2", "pythonservice.exe", "501", "Process Create", expected_image, "SUCCESS", "Parent PID: 100"],
-                ["3", "pythonservice.exe", "501", "Load Image", r"C:\Windows\System32\python311.dll", "SUCCESS", "Image Base"],
+                ["2", "pwsh.exe", "100", "Process Create", expected_image, "SUCCESS", "New process"],
+                ["3", "pythonservice.exe", "501", "Process Start", "", "SUCCESS", "Parent PID: 100, Command line: \"" + expected_image + "\""],
+                ["4", "pythonservice.exe", "501", "Load Image", r"C:\Windows\System32\python311.dll", "SUCCESS", "Image Base"],
                 ["4", "child.exe", "502", "Process Start", r"C:\Program Files\child.exe", "SUCCESS", "Parent PID: 501; Environment: SECRET=value"],
                 ["5", "child.exe", "502", "CreateFile", r"C:\missing\dependency.dll", "NAME NOT FOUND", "Open"],
                 ["6", "unrelated.exe", "900", "Load Image", r"C:\Windows\System32\unrelated.dll", "SUCCESS", "Image Base"],

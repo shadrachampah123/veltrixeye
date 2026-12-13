@@ -316,6 +316,7 @@ jobs:
         run: |
           $directory = Join-Path $env:RUNNER_TEMP 'veltrixeye-service-startup-telemetry'
           $tracePath = Join-Path $directory 'process-monitor-service-process-tree.csv'
+          $summaryPath = Join-Path $directory 'process-monitor-summary.json'
           $pmlPath = Join-Path $directory 'process-monitor-full.pml'
           $telemetryPath = Join-Path $directory 'startup-telemetry.jsonl'
           if (Test-Path -LiteralPath $telemetryPath) {
@@ -351,33 +352,47 @@ jobs:
             Write-Output ('::error title=Native DLL-loader trace inconclusive::Target PID trace verification failed; status=' + [string]$traceResult.status + '; sentinel=' + [string]$traceResult.captureSentinelObserved + '; rootPids=' + (@($traceResult.rootPids) -join ',') + '; targetEvents=' + [string]$traceResult.targetEventCount + '; raw PML retained.')
             exit 1
           }
+          if (-not (Test-Path -LiteralPath $summaryPath -PathType Leaf)) {
+            Write-Output '::error title=Native DLL-loader trace unavailable::PID-verified summary JSON is missing while the raw PML is retained.'
+            exit 1
+          }
+          $traceSummary = Get-Content -LiteralPath $summaryPath -Raw | ConvertFrom-Json
           $rows = @(Import-Csv -LiteralPath $tracePath)
-          $failed = @($rows | Where-Object { $_.Result -match '(?i)NOT FOUND|PATH NOT FOUND|ACCESS DENIED|BAD IMAGE|INVALID IMAGE|NAME COLLISION' })
+          $failed = @($rows | Where-Object { $_.Result -match '(?i)NOT FOUND|PATH NOT FOUND|ACCESS DENIED|BAD IMAGE|INVALID IMAGE|NAME COLLISION|SHARING VIOLATION' })
           $loads = @($rows | Where-Object { $_.Operation -match '(?i)^Load Image$' })
           $lifecycle = @($rows | Where-Object { $_.Operation -match '(?i)^Process Start$|^Process Create$|^Process Exit$' })
           Write-Output ('::notice title=Native DLL-loader trace counts::serviceProcessTreeEvents=' + $rows.Count + '; rootPids=' + (@($traceResult.rootPids) -join ',') + '; childPids=' + (@($traceResult.processTreePids | Where-Object { $_ -notin $traceResult.rootPids }) -join ',') + '; failedFileEvents=' + $failed.Count + '; loadedImageEvents=' + $loads.Count + '; lifecycleEvents=' + $lifecycle.Count + '; unfiltered PML and PID-filtered evidence are retained in the telemetry artifact')
-          $failedDlls = @($rows | Where-Object {
-            $_.Operation -match '(?i)^CreateFile$' -and
-            $_.Path -match '(?i)\.(dll|pyd|exe)(\\|$)' -and
-            $_.Result -match '(?i)NOT FOUND|ACCESS DENIED|BAD IMAGE|INVALID IMAGE|NAME COLLISION'
-          } | Select-Object -Last 12)
-          if ($failedDlls.Count -gt 0) {
-            $lines = @($failedDlls | ForEach-Object { 'time=' + $_.'Time of Day' + '; pid=' + $_.PID + '; path=' + $_.Path + '; result=' + $_.Result })
-            $body = ($lines -join "`n").Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
-            Write-Output ('::warning title=Recent failed DLL and extension lookups::' + $body)
-          } else {
-            Write-Output '::notice title=Recent failed DLL lookups::No failed DLL, Pyd, or EXE CreateFile lookups were present in the filtered trace.'
+          foreach ($rootPid in @($traceResult.rootPids)) {
+            $rootEvents = @($traceSummary.processEvents | Where-Object { $_.pid -eq [string]$rootPid })
+            foreach ($event in $rootEvents) {
+              $detail = [string]$event.detail
+              if ($detail.Length -gt 900) { $detail = $detail.Substring(0, 900) + '[TRUNCATED]' }
+              $body = ('time=' + $event.time + '; pid=' + $event.pid + '; name=' + $event.processName + '; event=' + $event.operation + '; parentPid=' + $event.parentPid + '; image=' + $event.path + '; result=' + $event.result + '; detail=' + $detail).Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+              Write-Output ('::notice title=Native process lifecycle PID ' + $rootPid + '::' + $body)
+            }
+            $lookupProperty = $traceSummary.failedDllLookupSummary.PSObject.Properties[[string]$rootPid]
+            $unloadedLookups = if ($lookupProperty) { @($lookupProperty.Value | Where-Object { -not $_.loadedInSameProcess } | Sort-Object count -Descending | Select-Object -First 10) } else { @() }
+            $lookupLines = @($unloadedLookups | ForEach-Object {
+              $paths = @($_.paths | Select-Object -First 2) -join ' || '
+              $_.name + '; count=' + $_.count + '; results=' + (($_.results | ConvertTo-Json -Compress) -replace '[\r\n]', '') + '; samplePaths=' + $paths
+            })
+            $lookupBody = if ($lookupLines.Count) { $lookupLines -join "`n" } else { 'No failed DLL/PYD/EXE basename remained without a matching Load Image event for this PID.' }
+            if ($lookupBody.Length -gt 2400) { $lookupBody = $lookupBody.Substring(0, 2400) + '[TRUNCATED; full PID-filtered CSV and summary JSON retained]' }
+            $lookupBody = ('pid=' + $rootPid + '; failed DLL/PYD/EXE probes with no same-PID Load Image match (candidate only, not causal by itself):' + "`n" + $lookupBody).Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+            Write-Output ('::notice title=Native loader unresolved-name candidates PID ' + $rootPid + '::' + $lookupBody)
+            $loadedProperty = $traceSummary.loadedImages.PSObject.Properties[[string]$rootPid]
+            $loadedNames = if ($loadedProperty) { @($loadedProperty.Value) } else { @() }
+            Write-Output ('::notice title=Loaded images for service-host PID ' + $rootPid + '::loadedImageCount=' + $loadedNames.Count + '; modules=' + (($loadedNames | Where-Object { $_ -match '(?i)python|pywintypes|win32|ucrt|vcruntime' } | Select-Object -First 40) -join ','))
           }
-          $loadedImages = @($loads | ForEach-Object { 'time=' + $_.'Time of Day' + '; pid=' + $_.PID + '; image=' + $_.Path + '; result=' + $_.Result })
-          if ($loadedImages.Count -gt 0) {
-            $body = ($loadedImages -join "`n").Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
-            Write-Output ('::notice title=Successfully loaded native images::' + $body)
-          }
-          $processLifetime = @($lifecycle | ForEach-Object { 'time=' + $_.'Time of Day' + '; pid=' + $_.PID + '; event=' + $_.Operation + '; image=' + $_.Path + '; result=' + $_.Result + '; detail=' + $_.Detail })
-          if ($processLifetime.Count -gt 0) {
-            $body = ($processLifetime -join "`n").Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
-            Write-Output ('::notice title=Procmon process start and exit::' + $body)
-          }
+          $otherPidSummaries = @($traceSummary.processTreePids | Where-Object { $_ -notin $traceResult.rootPids } | ForEach-Object {
+            $pidValue = [string]$_
+            $moduleProperty = $traceSummary.loadedImages.PSObject.Properties[$pidValue]
+            $lookupProperty = $traceSummary.failedDllLookupSummary.PSObject.Properties[$pidValue]
+            $moduleCount = if ($moduleProperty) { @($moduleProperty.Value).Count } else { 0 }
+            $failedNameCount = if ($lookupProperty) { @($lookupProperty.Value).Count } else { 0 }
+            'pid=' + $pidValue + '; loadedImages=' + $moduleCount + '; failedImageNames=' + $failedNameCount
+          })
+          Write-Output ('::notice title=Child process native-loader summary::' + (($otherPidSummaries -join '; ').Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')))
 
       - name: Surface SCM and process lifecycle telemetry
         if: always()
