@@ -642,7 +642,8 @@ try {
   $pythonRuntimeEvidence = Invoke-PythonCapture $servicePython @('-c', $pythonInfoCode)
   $pythonBasePrefix = Invoke-PythonCapture $servicePython @('-c', 'import sys; print(sys.base_prefix)')
   $basePythonDll = Join-Path $pythonBasePrefix 'python311.dll'
-  Write-TelemetryRecord @{ kind = 'python-runtime-layout'; selectedInterpreter = $servicePython; venvRoot = $environmentDirectory; basePrefix = $pythonBasePrefix; basePythonDll = $basePythonDll; basePythonDllExists = (Test-Path -LiteralPath $basePythonDll -PathType Leaf); pythonRuntimeEvidence = $pythonRuntimeEvidence }
+  $pywintypesDll = Invoke-PythonCapture $servicePython @('-c', 'import pathlib, sys, sysconfig; print(str(pathlib.Path(sysconfig.get_paths()["purelib"]) / "pywin32_system32" / ("pywintypes%d%d.dll" % sys.version_info[:2])))')
+  Write-TelemetryRecord @{ kind = 'python-runtime-layout'; selectedInterpreter = $servicePython; venvRoot = $environmentDirectory; basePrefix = $pythonBasePrefix; basePythonDll = $basePythonDll; basePythonDllExists = (Test-Path -LiteralPath $basePythonDll -PathType Leaf); pywintypesDll = $pywintypesDll; pywintypesDllExists = (Test-Path -LiteralPath $pywintypesDll -PathType Leaf); pythonRuntimeEvidence = $pythonRuntimeEvidence }
   $serviceModulePreflight = Invoke-PythonCapture $servicePython @('-c', 'import sys; sys.path.insert(0, sys.argv[1]); import windows_service; print("windows_service import succeeded")', $bridgeDirectory)
 
   $config = [ordered]@{
@@ -679,6 +680,19 @@ try {
     }
   }
   $serviceInstalled = $true
+  foreach ($runtimeDependency in @(
+    @{ Source = $basePythonDll; Name = 'python311.dll' },
+    @{ Source = $pywintypesDll; Name = 'pywintypes311.dll' }
+  )) {
+    $appLocalPath = Join-Path $environmentDirectory $runtimeDependency.Name
+    if (-not (Test-Path -LiteralPath $appLocalPath -PathType Leaf)) {
+      throw ('Installer did not stage the verified app-local service dependency: ' + $runtimeDependency.Name)
+    }
+    $sourceHash = (Get-FileHash -LiteralPath $runtimeDependency.Source -Algorithm SHA256).Hash
+    $appLocalHash = (Get-FileHash -LiteralPath $appLocalPath -Algorithm SHA256).Hash
+    if ($sourceHash -ine $appLocalHash) { throw ('App-local service dependency hash mismatch: ' + $runtimeDependency.Name) }
+    Write-Evidence ('Verified app-local service dependency hash: ' + $runtimeDependency.Name + '; SHA256=' + $appLocalHash)
+  }
   $rootAcl = Get-Acl -LiteralPath $root
   $rootRule = [Security.AccessControl.FileSystemAccessRule]::new($serviceAccount, 'ReadAndExecute',
     [Security.AccessControl.InheritanceFlags]'ContainerInherit, ObjectInherit',
