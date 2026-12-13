@@ -84,9 +84,9 @@ def filter_csv(
         if item["pid"]
         and ntpath.basename(normalize_windows_path(item["path"]) or item["name"]).casefold()
         == "pythonservice.exe"
+        and item["pid"] in pid_hints
         and (
-            item["pid"] in pid_hints
-            or expected in (item["detail"] or "").replace("/", "\\").casefold()
+            expected in (item["detail"] or "").replace("/", "\\").casefold()
             or normalize_windows_path(item["path"]) == expected
         )
     }
