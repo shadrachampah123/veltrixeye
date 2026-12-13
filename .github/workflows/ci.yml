@@ -83,6 +83,9 @@ jobs:
       - name: Test standalone MT5 bridge against mock terminal (no broker/network)
         run: python3 -m unittest discover -s services/mt5-bridge -p 'test_*.py' -v
 
+      - name: Test Procmon PID-tree evidence filter
+        run: python3 -m unittest discover -s scripts/mt5-bridge -p 'test_*.py' -v
+
       - name: Typecheck (all workspaces)
         run: |
           set -eux
@@ -274,6 +277,9 @@ jobs:
             exit $exitCode
           }
 
+      - name: Test Procmon PID-tree evidence filter on Windows
+        run: python -m unittest discover -s scripts/mt5-bridge -p 'test_*.py' -v
+
       - name: Parse Windows service and firewall scripts
         shell: pwsh
         run: |
@@ -309,7 +315,8 @@ jobs:
         shell: pwsh
         run: |
           $directory = Join-Path $env:RUNNER_TEMP 'veltrixeye-service-startup-telemetry'
-          $tracePath = Join-Path $directory 'process-monitor-pythonservice.csv'
+          $tracePath = Join-Path $directory 'process-monitor-service-process-tree.csv'
+          $pmlPath = Join-Path $directory 'process-monitor-full.pml'
           $telemetryPath = Join-Path $directory 'startup-telemetry.jsonl'
           if (Test-Path -LiteralPath $telemetryPath) {
             foreach ($line in Get-Content -LiteralPath $telemetryPath) {
@@ -324,15 +331,31 @@ jobs:
               }
             }
           }
+          if (-not (Test-Path -LiteralPath $pmlPath -PathType Leaf) -or (Get-Item -LiteralPath $pmlPath).Length -le 0) {
+            Write-Output '::error title=Native DLL-loader trace unavailable::The unfiltered Process Monitor PML backing file is missing or empty.'
+            exit 1
+          }
           if (-not (Test-Path -LiteralPath $tracePath -PathType Leaf)) {
-            Write-Output '::error title=Native DLL-loader trace unavailable::No filtered pythonservice Process Monitor CSV was produced; inspect diagnostic telemetry for the exact tool limitation.'
-            exit 0
+            Write-Output '::error title=Native DLL-loader trace unavailable::No PID-filtered process-tree CSV was produced; the raw PML is retained for inspection.'
+            exit 1
+          }
+          $traceResult = $null
+          if (Test-Path -LiteralPath $telemetryPath) {
+            foreach ($line in Get-Content -LiteralPath $telemetryPath) {
+              try { $record = $line | ConvertFrom-Json -ErrorAction Stop } catch { continue }
+              if ($record.kind -eq 'native-dll-loader-trace-result') { $traceResult = $record }
+            }
+          }
+          if (-not $traceResult -or $traceResult.status -ne 'complete-target-pid-verified' -or
+              -not $traceResult.captureSentinelObserved -or @($traceResult.rootPids).Count -eq 0 -or [int]$traceResult.targetEventCount -le 0) {
+            Write-Output ('::error title=Native DLL-loader trace inconclusive::Target PID trace verification failed; status=' + [string]$traceResult.status + '; sentinel=' + [string]$traceResult.captureSentinelObserved + '; rootPids=' + (@($traceResult.rootPids) -join ',') + '; targetEvents=' + [string]$traceResult.targetEventCount + '; raw PML retained.')
+            exit 1
           }
           $rows = @(Import-Csv -LiteralPath $tracePath)
-          $failed = @($rows | Where-Object { $_.Result -match '(?i)NOT FOUND|ACCESS DENIED|BAD IMAGE|INVALID IMAGE|NAME COLLISION' })
+          $failed = @($rows | Where-Object { $_.Result -match '(?i)NOT FOUND|PATH NOT FOUND|ACCESS DENIED|BAD IMAGE|INVALID IMAGE|NAME COLLISION' })
           $loads = @($rows | Where-Object { $_.Operation -match '(?i)^Load Image$' })
-          $lifecycle = @($rows | Where-Object { $_.Operation -match '(?i)^Process Start$|^Process Exit$' })
-          Write-Output ('::notice title=Native DLL-loader trace counts::pythonserviceEvents=' + $rows.Count + '; failedFileEvents=' + $failed.Count + '; loadedImageEvents=' + $loads.Count + '; lifecycleEvents=' + $lifecycle.Count + '; complete sanitized trace is in mt5-bridge-windows-startup-telemetry artifact')
+          $lifecycle = @($rows | Where-Object { $_.Operation -match '(?i)^Process Start$|^Process Create$|^Process Exit$' })
+          Write-Output ('::notice title=Native DLL-loader trace counts::serviceProcessTreeEvents=' + $rows.Count + '; rootPids=' + (@($traceResult.rootPids) -join ',') + '; childPids=' + (@($traceResult.processTreePids | Where-Object { $_ -notin $traceResult.rootPids }) -join ',') + '; failedFileEvents=' + $failed.Count + '; loadedImageEvents=' + $loads.Count + '; lifecycleEvents=' + $lifecycle.Count + '; unfiltered PML and PID-filtered evidence are retained in the telemetry artifact')
           $failedDlls = @($rows | Where-Object {
             $_.Operation -match '(?i)^CreateFile$' -and
             $_.Path -match '(?i)\.(dll|pyd|exe)(\\|$)' -and
@@ -364,7 +387,7 @@ jobs:
           if (Test-Path -LiteralPath $path) {
             foreach ($line in Get-Content -LiteralPath $path) {
               try { $record = $line | ConvertFrom-Json -ErrorAction Stop } catch { continue }
-              if ($record.kind -notin @('scm-state-transition','scm-start-request','scm-start-result','independent-process-trace-start','independent-process-trace-decode','independent-process-etw-event','wmi-process-start')) { continue }
+              if ($record.kind -notin @('diagnostic-host','service-install-sequence','interactive-pythonservice-comparison','minimal-pywin32-service-comparison','scm-state-transition','scm-start-request','scm-start-result','independent-process-trace-start','independent-process-trace-decode','independent-process-etw-event','wmi-process-start')) { continue }
               $label = [string]$record.kind
               if ($record.kind -eq 'independent-process-etw-event') { $label += ' PID ' + $record.processId + ' event ' + $record.eventId }
               $json = $line

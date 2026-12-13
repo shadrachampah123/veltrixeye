@@ -52,6 +52,13 @@ $script:nativeLoaderProcess = $null
 $script:nativeLoaderPmlPath = $null
 $script:nativeLoaderCaptureActive = $false
 $script:nativeLoaderStopped = $false
+$script:nativeLoaderExpectedImage = $null
+$script:nativeLoaderSentinelPath = $null
+$script:nativeLoaderCaptureStartedAtUtc = $null
+$script:nativeLoaderCaptureVerifiedAtUtc = $null
+$script:probeServiceName = $null
+$script:probeServiceScript = $null
+$script:probeServiceInstalled = $false
 $script:startupEventsCollected = $false
 $script:telemetrySummary = @()
 $script:startRequestTelemetryRecorded = $false
@@ -125,6 +132,7 @@ function Start-NativeDllLoaderTrace {
   $archivePath = Join-Path $script:telemetryDirectory 'ProcessMonitor.zip'
   $toolDirectory = Join-Path $script:telemetryDirectory 'procmon-tool'
   $script:nativeLoaderPmlPath = Join-Path $script:telemetryDirectory 'process-monitor-full.pml'
+  $script:nativeLoaderSentinelPath = Join-Path $script:telemetryDirectory ('capture-probe-' + [guid]::NewGuid().ToString('N') + '.tmp')
   $downloadUri = 'https://download.sysinternals.com/files/ProcessMonitor.zip'
   try {
     Invoke-WebRequest -Uri $downloadUri -OutFile $archivePath -UseBasicParsing -ErrorAction Stop
@@ -138,22 +146,32 @@ function Start-NativeDllLoaderTrace {
       throw 'Process Monitor Authenticode signature was not valid for Microsoft Corporation.'
     }
     $version = (Get-Item -LiteralPath $script:nativeLoaderExecutable).VersionInfo.FileVersion
+    # Capture unfiltered to a backing PML. PID selection happens only after the
+    # service process has been observed and the complete PML has been exported.
+    $arguments = @('/AcceptEula', '/Quiet', '/Minimized', '/NoFilter', '/BackingFile', $script:nativeLoaderPmlPath)
+    $script:nativeLoaderCaptureStartedAtUtc = [DateTimeOffset]::UtcNow.ToString('o')
     $script:nativeLoaderProcess = Start-Process -FilePath $script:nativeLoaderExecutable `
-      -ArgumentList @('/AcceptEula', '/Quiet', '/Minimized', '/BackingFile', $script:nativeLoaderPmlPath) `
-      -WindowStyle Hidden -PassThru
+      -ArgumentList $arguments -WindowStyle Hidden -PassThru
     $ready = $false
-    for ($attempt = 0; $attempt -lt 30; $attempt++) {
-      Start-Sleep -Milliseconds 500
-      if (Test-Path -LiteralPath $script:nativeLoaderPmlPath -PathType Leaf) { $ready = $true; break }
+    for ($attempt = 0; $attempt -lt 60; $attempt++) {
+      Start-Sleep -Milliseconds 250
+      if (Test-Path -LiteralPath $script:nativeLoaderPmlPath -PathType Leaf) {
+        $pml = Get-Item -LiteralPath $script:nativeLoaderPmlPath -ErrorAction Stop
+        if ($pml.Length -gt 0) { $ready = $true; break }
+      }
       if ($script:nativeLoaderProcess.HasExited) { throw ('Procmon exited before capture started; exitCode=' + $script:nativeLoaderProcess.ExitCode) }
     }
-    if (-not $ready) { throw 'Procmon did not create its backing trace within 15 seconds.' }
+    if (-not $ready) { throw 'Procmon did not create a non-empty backing trace within 15 seconds.' }
     $script:nativeLoaderCaptureActive = $true
-    Write-TelemetryRecord @{ kind = 'native-dll-loader-trace-start'; tool = 'Sysinternals Process Monitor'; version = $version; signer = $signature.SignerCertificate.Subject; signatureStatus = [string]$signature.Status; captureStartedAtUtc = [DateTimeOffset]::UtcNow.ToString('o'); pmlPath = $script:nativeLoaderPmlPath; active = $true; commandLineAuditChanged = $false }
-    Write-Evidence ('Native Process Monitor capture started before service installation; version=' + $version + '; Microsoft signature verified.')
+    $script:nativeLoaderExpectedImage = [string]$serviceImage
+    Set-Content -LiteralPath $script:nativeLoaderSentinelPath -Value 'capture-active-probe' -NoNewline -Encoding ascii
+    Remove-Item -LiteralPath $script:nativeLoaderSentinelPath -Force
+    $script:nativeLoaderCaptureVerifiedAtUtc = [DateTimeOffset]::UtcNow.ToString('o')
+    Write-TelemetryRecord @{ kind = 'native-dll-loader-trace-start'; tool = 'Sysinternals Process Monitor'; version = $version; signer = $signature.SignerCertificate.Subject; signatureStatus = [string]$signature.Status; captureStartedAtUtc = $script:nativeLoaderCaptureStartedAtUtc; captureVerifiedAtUtc = $script:nativeLoaderCaptureVerifiedAtUtc; pmlPath = $script:nativeLoaderPmlPath; pmlBytesAtStart = (Get-Item -LiteralPath $script:nativeLoaderPmlPath).Length; sentinelPath = $script:nativeLoaderSentinelPath; expectedServiceImage = $script:nativeLoaderExpectedImage; active = $true; captureFilter = 'none; PID tree is selected after process creation'; commandLineAuditChanged = $false }
+    Write-Evidence ('Unfiltered native Process Monitor backing-file capture is active before SCM start; signature verified; sentinel probe emitted; version=' + $version)
   } catch {
-    Write-TelemetryRecord @{ kind = 'native-dll-loader-trace-start'; tool = 'Sysinternals Process Monitor'; active = $false; failureType = $_.Exception.GetType().FullName; failureMessage = [string]$_.Exception.Message; downloadUri = $downloadUri; commandLineAuditChanged = $false }
-    throw ('Native DLL-loader diagnostics unavailable before service installation: ' + $_.Exception.Message)
+    Write-TelemetryRecord @{ kind = 'native-dll-loader-trace-start'; tool = 'Sysinternals Process Monitor'; active = $false; failureType = $_.Exception.GetType().FullName; failureMessage = [string]$_.Exception.Message; downloadUri = $downloadUri; pmlPath = $script:nativeLoaderPmlPath; commandLineAuditChanged = $false }
+    throw ('Native DLL-loader diagnostics unavailable before service startup: ' + $_.Exception.Message)
   } finally {
     Remove-Item -LiteralPath $archivePath -Force -ErrorAction SilentlyContinue
   }
@@ -162,6 +180,8 @@ function Stop-NativeDllLoaderTrace {
   if ($script:nativeLoaderStopped -or -not $script:nativeLoaderExecutable) { return }
   $script:nativeLoaderStopped = $true
   $stoppedAt = [DateTimeOffset]::UtcNow.ToString('o')
+  $fullCsv = Join-Path $script:telemetryDirectory 'process-monitor-export-full.csv'
+  $filteredCsv = Join-Path $script:telemetryDirectory 'process-monitor-service-process-tree.csv'
   try {
     if ($script:nativeLoaderCaptureActive) {
       $stopOutput = @(& $script:nativeLoaderExecutable '/Terminate' 2>&1 | ForEach-Object { [string]$_ })
@@ -169,44 +189,34 @@ function Stop-NativeDllLoaderTrace {
       $script:nativeLoaderCaptureActive = $false
       if ($stopExitCode -ne 0) { throw ('Procmon terminate failed with exit code ' + $stopExitCode + ': ' + ($stopOutput -join '; ')) }
     }
-    if (-not (Test-Path -LiteralPath $script:nativeLoaderPmlPath -PathType Leaf)) {
-      throw 'Procmon backing trace is missing after capture stopped.'
+    if (-not (Test-Path -LiteralPath $script:nativeLoaderPmlPath -PathType Leaf) -or (Get-Item -LiteralPath $script:nativeLoaderPmlPath).Length -le 0) {
+      throw 'Procmon backing trace is missing or empty after capture stopped.'
     }
-    $fullCsv = Join-Path $script:telemetryDirectory 'process-monitor-export-full.csv'
-    $filteredCsv = Join-Path $script:telemetryDirectory 'process-monitor-pythonservice.csv'
     $exportArguments = '/AcceptEula /Quiet /OpenLog "' + $script:nativeLoaderPmlPath + '" /SaveAs "' + $fullCsv + '"'
     $export = Start-Process -FilePath $script:nativeLoaderExecutable -ArgumentList $exportArguments -WindowStyle Hidden -Wait -PassThru
     if ($export.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $fullCsv -PathType Leaf)) {
       throw ('Procmon CSV export failed; exitCode=' + $export.ExitCode)
     }
-    $rows = @(Import-Csv -LiteralPath $fullCsv)
-    if ($rows.Count -gt 0 -and -not ($rows[0].PSObject.Properties.Name -contains 'Process Name')) {
-      throw ('Unexpected Procmon CSV schema: ' + ($rows[0].PSObject.Properties.Name -join ','))
-    }
-    $serviceRows = @($rows | Where-Object { $_.'Process Name' -ieq 'pythonservice.exe' })
-    foreach ($row in $serviceRows) {
-      if ($row.Operation -ieq 'Process Start') {
-        $detail = [string]$row.Detail
-        $environmentIndex = $detail.IndexOf('Environment:', [StringComparison]::OrdinalIgnoreCase)
-        if ($environmentIndex -ge 0) {
-          $row.Detail = $detail.Substring(0, $environmentIndex) + 'Environment: [REDACTED]'
-        } else {
-          $row.Detail = '[REDACTED: Process Start detail may contain environment values]'
-        }
-      }
-    }
-    if ($serviceRows.Count -gt 0) { $serviceRows | Export-Csv -LiteralPath $filteredCsv -NoTypeInformation -Encoding utf8 }
-    $failedRows = @($serviceRows | Where-Object { $_.Result -match '(?i)NOT FOUND|ACCESS DENIED|BAD IMAGE|INVALID IMAGE|NAME COLLISION' })
-    $loadRows = @($serviceRows | Where-Object { $_.Operation -match '(?i)^Load Image$|^Process Start$|^Process Exit$' })
-    Write-TelemetryRecord @{ kind = 'native-dll-loader-trace-result'; status = 'complete'; tool = 'Sysinternals Process Monitor'; stoppedAtUtc = $stoppedAt; sourceEventCount = $rows.Count; processEventCount = $serviceRows.Count; failedFileEventCount = $failedRows.Count; loadAndLifecycleEventCount = $loadRows.Count; csvPath = $filteredCsv; csvColumns = $(if ($rows.Count -gt 0) { @($rows[0].PSObject.Properties.Name) } else { @() }); captureStartBeforeInstall = $true }
-    Write-Evidence ('Native Process Monitor trace exported; pythonservice events=' + $serviceRows.Count + '; failed file events=' + $failedRows.Count + '; image/lifecycle events=' + $loadRows.Count)
-    if ($serviceRows.Count -eq 0) { Write-Evidence 'No pythonservice.exe rows were present in the Process Monitor export.' }
-    Remove-Item -LiteralPath $fullCsv, $script:nativeLoaderPmlPath -Force -ErrorAction SilentlyContinue
+    $pidHintsPath = Join-Path $script:telemetryDirectory 'service-process-pid-hints.json'
+    $pidHints = @($script:observedProcessRecords.Values | Where-Object {
+      $_.ProcessName -ieq 'pythonservice.exe' -or $_.ExecutablePath -match '(?i)pythonservice\.exe$'
+    } | ForEach-Object { [int]$_.ProcessId } | Sort-Object -Unique)
+    $pidHintsJson = ConvertTo-Json -InputObject ([int[]]$pidHints) -Compress
+    Set-Content -LiteralPath $pidHintsPath -Value $pidHintsJson -Encoding ascii
+    $filterScript = Join-Path $repoRoot 'scripts\mt5-bridge\filter_procmon_process_tree.py'
+    $filterOutput = @(& $python $filterScript $fullCsv $filteredCsv $script:nativeLoaderExpectedImage $script:nativeLoaderSentinelPath $pidHintsPath 2>&1 | ForEach-Object { [string]$_ })
+    $filterExitCode = $LASTEXITCODE
+    if ($filterExitCode -ne 0 -or $filterOutput.Count -eq 0) { throw ('PID-based Procmon evidence filtering failed; exitCode=' + $filterExitCode + '; ' + ($filterOutput -join '; ')) }
+    $summary = ($filterOutput | Select-Object -Last 1) | ConvertFrom-Json -ErrorAction Stop
+    $verified = ($summary.captureSentinelObserved -eq $true -and @($summary.rootPids).Count -gt 0 -and [int]$summary.targetEventCount -gt 0 -and (Test-Path -LiteralPath $filteredCsv -PathType Leaf))
+    $status = if ($verified) { 'complete-target-pid-verified' } else { 'inconclusive-capture-or-target-process-not-observed' }
+    Write-TelemetryRecord @{ kind = 'native-dll-loader-trace-result'; status = $status; tool = 'Sysinternals Process Monitor'; stoppedAtUtc = $stoppedAt; captureStartedAtUtc = $script:nativeLoaderCaptureStartedAtUtc; pmlPath = $script:nativeLoaderPmlPath; pmlBytes = (Get-Item -LiteralPath $script:nativeLoaderPmlPath).Length; pmlSha256 = (Get-FileHash -LiteralPath $script:nativeLoaderPmlPath -Algorithm SHA256).Hash; unfilteredSourceEventCount = [int]$summary.sourceEventCount; rootPids = @($summary.rootPids); processTreePids = @($summary.processTreePids); targetEventCount = [int]$summary.targetEventCount; operationCounts = $summary.operationCounts; captureSentinelObserved = [bool]$summary.captureSentinelObserved; csvPath = $filteredCsv; csvColumns = @($summary.csvColumns); pidSelection = 'resolved after process creation from exact service image and independent WMI PID hints; child PIDs followed by Procmon Parent PID'; pmlPreserved = $true }
+    Write-Evidence ('Process Monitor export analyzed by actual PID tree; root PIDs=' + (@($summary.rootPids) -join ',') + '; family events=' + $summary.targetEventCount + '; sentinel=' + $summary.captureSentinelObserved + '; PML preserved=' + $script:nativeLoaderPmlPath)
+    Remove-Item -LiteralPath $fullCsv, $pidHintsPath -Force -ErrorAction SilentlyContinue
   } catch {
-    Write-TelemetryRecord @{ kind = 'native-dll-loader-trace-result'; status = 'unavailable'; tool = 'Sysinternals Process Monitor'; stoppedAtUtc = $stoppedAt; exceptionType = $_.Exception.GetType().FullName; message = [string]$_.Exception.Message; pmlPath = $script:nativeLoaderPmlPath }
-    Write-Evidence ('Native Process Monitor trace could not be exported: ' + $_.Exception.GetType().Name + '; ' + $_.Exception.Message)
-    Remove-Item -LiteralPath (Join-Path $script:telemetryDirectory 'process-monitor-export-full.csv') -Force -ErrorAction SilentlyContinue
-    Remove-Item -LiteralPath $script:nativeLoaderPmlPath -Force -ErrorAction SilentlyContinue
+    Write-TelemetryRecord @{ kind = 'native-dll-loader-trace-result'; status = 'unavailable-or-unverified'; tool = 'Sysinternals Process Monitor'; stoppedAtUtc = $stoppedAt; exceptionType = $_.Exception.GetType().FullName; message = [string]$_.Exception.Message; pmlPath = $script:nativeLoaderPmlPath; pmlPreserved = [bool](Test-Path -LiteralPath $script:nativeLoaderPmlPath); filteredCsvPath = $filteredCsv }
+    Write-Evidence ('Native Process Monitor PID-tree evidence could not be verified: ' + $_.Exception.GetType().Name + '; PML=' + $script:nativeLoaderPmlPath)
+    Remove-Item -LiteralPath $fullCsv -Force -ErrorAction SilentlyContinue
   } finally {
     Remove-Item -LiteralPath (Join-Path $script:telemetryDirectory 'procmon-tool') -Recurse -Force -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath (Join-Path $script:telemetryDirectory 'ProcessMonitor.zip') -Force -ErrorAction SilentlyContinue
@@ -373,6 +383,87 @@ function Wait-ServiceState([string]$State, [int]$TimeoutSeconds) {
     Start-Sleep -Milliseconds 250
   } while ([DateTime]::UtcNow -lt $deadline)
   throw "Installed service did not reach expected state: $State"
+}
+function Invoke-InteractiveServiceHostDiagnostic {
+  $interactiveIdentity = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+  $startedAt = [DateTimeOffset]::UtcNow.ToString('o')
+  $process = Start-Process -FilePath $serviceImage -WorkingDirectory (Join-Path $env:SystemRoot 'System32') -PassThru
+  $interactivePid = [int]$process.Id
+  $ownerName = '[process exited before identity query]'
+  $processInfo = Get-CimInstance Win32_Process -Filter ("ProcessId={0}" -f $interactivePid) -ErrorAction SilentlyContinue
+  if ($processInfo) {
+    $owner = Invoke-CimMethod -InputObject $processInfo -MethodName GetOwner -ErrorAction SilentlyContinue
+    if ($owner) { $ownerName = if ($owner.Domain) { $owner.Domain + '\' + $owner.User } else { [string]$owner.User } }
+  }
+  $exited = $process.WaitForExit(15000)
+  if (-not $exited) {
+    Stop-Process -Id $interactivePid -Force -ErrorAction SilentlyContinue
+    $process.WaitForExit(5000) | Out-Null
+  }
+  $exitCode = if ($process.HasExited) { [int]$process.ExitCode } else { $null }
+  Write-TelemetryRecord @{ kind = 'interactive-pythonservice-comparison'; startedAtUtc = $startedAt; completedAtUtc = [DateTimeOffset]::UtcNow.ToString('o'); image = $serviceImage; arguments = @(); workingDirectory = (Join-Path $env:SystemRoot 'System32'); registryServiceName = $serviceName; registryRuntimeConfigurationSame = $true; identity = $interactiveIdentity; processOwner = $ownerName; processId = $interactivePid; completedWithinTimeout = [bool]$exited; exitCode = $exitCode; forcedTermination = (-not $exited); note = 'Same installed service-host image and service registry configuration; launched directly outside SCM under the administrator test identity.' }
+  Write-Evidence ('Interactive same-image host comparison: PID=' + $interactivePid + '; owner=' + $ownerName + '; exited=' + $exited + '; exitCode=' + $exitCode + '; image=' + $serviceImage + '; config uses the installed service registry values.')
+}
+function Invoke-MinimalPywin32ServiceDiagnostic {
+  $script:probeServiceName = 'VxPywinProbe' + [guid]::NewGuid().ToString('N').Substring(0, 8)
+  $script:probeServiceScript = Join-Path $bridgeDirectory ($script:probeServiceName + '.py')
+  if (Get-Service -Name $script:probeServiceName -ErrorAction SilentlyContinue) { throw 'Random minimal pywin32 probe service name unexpectedly exists.' }
+  $probeCode = @"
+import servicemanager
+import win32event
+import win32service
+import win32serviceutil
+class MinimalPywin32Probe(win32serviceutil.ServiceFramework):
+    _svc_name_ = '$($script:probeServiceName)'
+    _svc_display_name_ = '$($script:probeServiceName)'
+    def __init__(self, args):
+        super().__init__(args)
+        self._stop_event = win32event.CreateEvent(None, 1, 0, None)
+    def SvcStop(self):
+        self.ReportServiceStatus(win32service.SERVICE_STOP_PENDING)
+        win32event.SetEvent(self._stop_event)
+    def SvcDoRun(self):
+        servicemanager.LogInfoMsg('VeltrixEye minimal pywin32 diagnostic service started')
+        win32event.WaitForSingleObject(self._stop_event, win32event.INFINITE)
+if __name__ == '__main__':
+    win32serviceutil.HandleCommandLine(MinimalPywin32Probe)
+"@
+  Set-Content -LiteralPath $script:probeServiceScript -Value $probeCode -Encoding ascii
+  $probeInstallOutput = @(& $servicePython $script:probeServiceScript install 2>&1 | ForEach-Object { [string]$_ })
+  $probeInstallExit = $LASTEXITCODE
+  $probeService = Get-CimInstance Win32_Service -Filter "Name='$($script:probeServiceName)'" -ErrorAction SilentlyContinue
+  $script:probeServiceInstalled = [bool]$probeService
+  Write-TelemetryRecord @{ kind = 'minimal-pywin32-service-comparison'; phase = 'registered'; serviceName = $script:probeServiceName; installExitCode = $probeInstallExit; installOutput = ($probeInstallOutput -join '; '); image = [string]$probeService.PathName; interpreter = $servicePython; accountRequested = $serviceAccount; targetServiceIdentityPreserved = $serviceAccount }
+  if ($probeInstallExit -ne 0 -or -not $probeService) { throw 'Minimal pywin32 diagnostic service did not register.' }
+  $configOutput = @(& sc.exe config $script:probeServiceName 'obj=' $serviceAccount 'start=' 'demand' 2>&1 | ForEach-Object { [string]$_ })
+  $configExit = $LASTEXITCODE
+  if ($configExit -ne 0) { throw ('Minimal pywin32 service account configuration failed: ' + ($configOutput -join '; ')) }
+  $sidOutput = @(& sc.exe sidtype $script:probeServiceName unrestricted 2>&1 | ForEach-Object { [string]$_ })
+  $sidExit = $LASTEXITCODE
+  if ($sidExit -ne 0) { throw ('Minimal pywin32 service SID configuration failed: ' + ($sidOutput -join '; ')) }
+  Start-Service -Name $script:probeServiceName -ErrorAction Stop
+  $deadline = [DateTime]::UtcNow.AddSeconds(30)
+  do {
+    $probeService = Get-CimInstance Win32_Service -Filter "Name='$($script:probeServiceName)'" -ErrorAction SilentlyContinue
+    if ($probeService -and $probeService.State -eq 'Running') { break }
+    Start-Sleep -Milliseconds 250
+  } while ([DateTime]::UtcNow -lt $deadline)
+  if (-not $probeService -or $probeService.State -ne 'Running') { throw 'Minimal pywin32 service did not reach SCM Running.' }
+  $probeProcess = Get-CimInstance Win32_Process -Filter ("ProcessId={0}" -f [int]$probeService.ProcessId) -ErrorAction Stop
+  $probeOwner = Invoke-CimMethod -InputObject $probeProcess -MethodName GetOwner -ErrorAction Stop
+  $probeOwnerName = if ($probeOwner.Domain) { $probeOwner.Domain + '\' + $probeOwner.User } else { [string]$probeOwner.User }
+  Write-TelemetryRecord @{ kind = 'minimal-pywin32-service-comparison'; phase = 'running'; serviceName = $script:probeServiceName; processId = [int]$probeService.ProcessId; processImage = [string]$probeProcess.ExecutablePath; serviceIdentity = [string]$probeService.StartName; processIdentity = $probeOwnerName; interpreter = $servicePython; pywin32Version = $pythonRuntimeEvidence }
+  if ($probeService.StartName -cne $serviceAccount -or $probeOwnerName -cne $serviceAccount) { throw 'Minimal pywin32 service did not run under the intended virtual service identity.' }
+  Write-Evidence ('Minimal isolated pywin32 service reached SCM Running; PID=' + $probeService.ProcessId + '; owner=' + $probeOwnerName + '; image=' + $probeProcess.ExecutablePath + '; app and MT5 modules are not imported.')
+  Stop-Service -Name $script:probeServiceName -ErrorAction Stop
+  $stopDeadline = [DateTime]::UtcNow.AddSeconds(20)
+  do {
+    $probeService = Get-CimInstance Win32_Service -Filter "Name='$($script:probeServiceName)'" -ErrorAction SilentlyContinue
+    if ($probeService -and $probeService.State -eq 'Stopped') { break }
+    Start-Sleep -Milliseconds 250
+  } while ([DateTime]::UtcNow -lt $stopDeadline)
+  if (-not $probeService -or $probeService.State -ne 'Stopped') { throw 'Minimal pywin32 service did not stop cleanly.' }
+  Write-TelemetryRecord @{ kind = 'minimal-pywin32-service-comparison'; phase = 'stopped'; serviceName = $script:probeServiceName; completedAtUtc = [DateTimeOffset]::UtcNow.ToString('o'); state = [string]$probeService.State }
 }
 function Invoke-ServicePipe([string]$Operation, [string]$Value = '') {
   $python = Join-Path $environmentDirectory 'Scripts\python.exe'
@@ -638,7 +729,7 @@ try {
   $stage = 'install isolated Windows dependencies'
   & $servicePython -m pip install --disable-pip-version-check --no-input 'pywin32==306'
   if ($LASTEXITCODE -ne 0) { throw 'Provisioning-only service dependencies failed to install.' }
-  $pythonInfoCode = 'import sys, win32service; print("python=" + sys.version.split()[0] + "; pywin32=" + str(win32service.__file__) + "; base_prefix=" + sys.base_prefix)'
+  $pythonInfoCode = 'import importlib.metadata, sys, win32service; print("python=" + sys.version.split()[0] + "; pywin32_version=" + importlib.metadata.version("pywin32") + "; pywin32_path=" + str(win32service.__file__) + "; base_prefix=" + sys.base_prefix)'
   $pythonRuntimeEvidence = Invoke-PythonCapture $servicePython @('-c', $pythonInfoCode)
   $pythonBasePrefix = Invoke-PythonCapture $servicePython @('-c', 'import sys; print(sys.base_prefix)')
   $basePythonDll = Join-Path $pythonBasePrefix 'python311.dll'
@@ -655,7 +746,12 @@ try {
   $config | ConvertTo-Json -Compress | Set-Content -LiteralPath $configPath -Encoding ascii
 
   $os = Get-CimInstance Win32_OperatingSystem
-  Write-Evidence ("OS: {0} ({1})" -f $os.Caption, $os.Version)
+  $hostIdentity = [Security.Principal.WindowsIdentity]::GetCurrent()
+  $hostPrincipal = [Security.Principal.WindowsPrincipal]::new($hostIdentity)
+  $hostIsAdministrator = $hostPrincipal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+  Write-TelemetryRecord @{ kind = 'diagnostic-host'; runnerImageOS = $env:ImageOS; runnerImageVersion = $env:ImageVersion; windowsCaption = $os.Caption; windowsVersion = $os.Version; windowsBuild = $os.BuildNumber; osArchitecture = $os.OSArchitecture; computerName = $env:COMPUTERNAME; currentIdentity = $hostIdentity.Name; administrator = $hostIsAdministrator; githubRunId = $env:GITHUB_RUN_ID; githubSha = $env:GITHUB_SHA; environment = 'fresh per-job windows-2022 hosted runner; disposable job VM' }
+  Write-Evidence ("Diagnostic VM: {0} ({1}, build {2}, {3}); identity={4}; administrator={5}; runnerImage={6}/{7}" -f $os.Caption, $os.Version, $os.BuildNumber, $os.OSArchitecture, $hostIdentity.Name, $hostIsAdministrator, $env:ImageOS, $env:ImageVersion)
+  if (-not $hostIsAdministrator) { throw 'Fresh Windows diagnostic runner does not have administrator access.' }
   Write-Evidence 'Mode: provisioning-only; no broker/server, terminal, TLS listener, journal, or execution settings supplied.'
   $firewallRuleId = 'VeltrixEyeMT5Bridge-mTLS-allowlist'
   $firewallBefore = @(Get-NetFirewallRule | Select-Object -ExpandProperty Name | Sort-Object -Unique)
@@ -663,10 +759,9 @@ try {
     throw 'Owned bridge firewall rule unexpectedly existed before installation.'
   }
 
-  $stage = 'start native loader diagnostics'
-  Start-NativeDllLoaderTrace
-
   $stage = 'run project service installer'
+  $installStartedAtUtc = [DateTimeOffset]::UtcNow.ToString('o')
+  Write-TelemetryRecord @{ kind = 'service-install-sequence'; phase = 'begin'; startedAtUtc = $installStartedAtUtc; sourceRevision = $env:GITHUB_SHA; installer = $installScript; serviceIdentity = $serviceAccount; mode = 'provisioning-only'; interpreter = $servicePython; bridgeDirectory = $bridgeDirectory; environmentDirectory = $environmentDirectory; configPath = $configPath }
   $previousInstallerDiagnostics = $env:VELTRIXEYE_INSTALLER_DIAGNOSTICS
   $env:VELTRIXEYE_INSTALLER_DIAGNOSTICS = '1'
   try {
@@ -679,6 +774,8 @@ try {
     }
   }
   $serviceInstalled = $true
+  $service = Get-CimInstance Win32_Service -Filter "Name='$serviceName'"
+  Write-TelemetryRecord @{ kind = 'service-install-sequence'; phase = 'registered'; completedAtUtc = [DateTimeOffset]::UtcNow.ToString('o'); startedAtUtc = $installStartedAtUtc; serviceImage = [string]$service.PathName; serviceIdentity = [string]$service.StartName; serviceState = [string]$service.State; serviceType = [string]$service.ServiceType }
   $rootAcl = Get-Acl -LiteralPath $root
   $rootRule = [Security.AccessControl.FileSystemAccessRule]::new($serviceAccount, 'ReadAndExecute',
     [Security.AccessControl.InheritanceFlags]'ContainerInherit, ObjectInherit',
@@ -826,6 +923,8 @@ try {
   }
   $null = & $captureServiceState
 
+  $stage = 'start native loader diagnostics immediately before SCM start'
+  Start-NativeDllLoaderTrace
   $stage = 'start installed service'
   $script:startJob = Start-Job -ArgumentList $serviceName -ScriptBlock {
     param($name)
@@ -905,12 +1004,8 @@ try {
         Write-Evidence ("Observed service process exited: UTC={0}; pid={1}; lastSeenUTC={2}." -f $record.ExitedAtUtc, $record.ProcessId, $record.LastSeenAtUtc)
       }
     }
-    if (@($script:observedProcessRecords.Values | Where-Object { $_.ExitedAtUtc }).Count -gt 0) {
-      Stop-NativeDllLoaderTrace
-    }
     Start-Sleep -Milliseconds 200
   }
-  Stop-NativeDllLoaderTrace
   if ($script:startJob.State -notin @('Completed', 'Failed', 'Stopped')) {
     Stop-Job -Job $script:startJob -ErrorAction SilentlyContinue
     $script:startFailureAt = [DateTimeOffset]::UtcNow.ToString('o')
@@ -958,6 +1053,8 @@ try {
   if (-not $startResult -or -not $startResult.Succeeded) {
     $chainText = if ($startResult -and $startResult.Chain) { @($startResult.Chain) -join ' -> ' } else { 'no structured exception details returned' }
     $startFailure = if ($startResult) { ($startResult.Type + ': ' + $chainText).Replace($root, '[TEST_ROOT]').Replace($syntheticSecret, '[REDACTED]') } else { 'SCM start job returned no structured result.' }
+    try { Invoke-InteractiveServiceHostDiagnostic } catch { Write-TelemetryRecord @{ kind = 'interactive-pythonservice-comparison'; status = 'unavailable'; exceptionType = $_.Exception.GetType().FullName; message = [string]$_.Exception.Message } }
+    try { Invoke-MinimalPywin32ServiceDiagnostic } catch { Write-TelemetryRecord @{ kind = 'minimal-pywin32-service-comparison'; status = 'failed-or-unavailable'; serviceName = $script:probeServiceName; exceptionType = $_.Exception.GetType().FullName; message = [string]$_.Exception.Message } }
     throw $startFailure
   }
   $service = Wait-ServiceState 'Running' 30
@@ -1194,7 +1291,6 @@ try {
   Write-Output ('::error title=Installed provisioning service failure::' + $annotationMessage)
   throw
 } finally {
-  try { Stop-NativeDllLoaderTrace } catch { Write-TelemetryRecord @{ kind = 'native-dll-loader-trace-finally-failure'; exceptionType = $_.Exception.GetType().FullName; message = $_.Exception.Message } }
   try { Collect-WindowsStartupEvents } catch { Write-TelemetryRecord @{ kind = 'windows-event-collection-failure'; exceptionType = $_.Exception.GetType().FullName; message = $_.Exception.Message } }
   if ($script:startJob) {
     if ($script:startJob.State -notin @('Completed', 'Failed', 'Stopped')) { Stop-Job -Job $script:startJob -ErrorAction SilentlyContinue }
@@ -1235,6 +1331,38 @@ try {
     } catch { $cleanupComplete = $false }
   }
   if (Get-Service -Name $serviceName -ErrorAction SilentlyContinue) { $cleanupComplete = $false }
+  if ($script:probeServiceName) {
+    try {
+      $probeRegistered = Get-Service -Name $script:probeServiceName -ErrorAction SilentlyContinue
+      if ($probeRegistered -and $probeRegistered.Status -ne 'Stopped') {
+        Stop-Service -Name $script:probeServiceName -Force -ErrorAction Stop
+        $probeStopDeadline = [DateTime]::UtcNow.AddSeconds(20)
+        do {
+          $probeRegistered = Get-Service -Name $script:probeServiceName -ErrorAction SilentlyContinue
+          if (-not $probeRegistered -or $probeRegistered.Status -eq 'Stopped') { break }
+          Start-Sleep -Milliseconds 250
+        } while ([DateTime]::UtcNow -lt $probeStopDeadline)
+      }
+      if (Get-Service -Name $script:probeServiceName -ErrorAction SilentlyContinue) {
+        if ($script:probeServiceScript -and (Test-Path -LiteralPath $script:probeServiceScript -PathType Leaf)) {
+          & $servicePython $script:probeServiceScript remove | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw 'Minimal pywin32 diagnostic service removal failed.' }
+        }
+        if (Get-Service -Name $script:probeServiceName -ErrorAction SilentlyContinue) {
+          & sc.exe delete $script:probeServiceName | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw 'Minimal pywin32 diagnostic service deletion failed.' }
+        }
+      }
+      if (Get-Service -Name $script:probeServiceName -ErrorAction SilentlyContinue) { throw 'Minimal pywin32 diagnostic service remains registered.' }
+      $script:probeServiceInstalled = $false
+      Write-TelemetryRecord @{ kind = 'minimal-pywin32-service-comparison'; phase = 'cleanup'; serviceName = $script:probeServiceName; completedAtUtc = [DateTimeOffset]::UtcNow.ToString('o'); removed = $true }
+    } catch {
+      $cleanupComplete = $false
+      Write-TelemetryRecord @{ kind = 'minimal-pywin32-service-comparison'; phase = 'cleanup'; serviceName = $script:probeServiceName; removed = $false; exceptionType = $_.Exception.GetType().FullName; message = [string]$_.Exception.Message }
+    }
+  }
+  if ($script:probeServiceScript) { Remove-Item -LiteralPath $script:probeServiceScript -Force -ErrorAction SilentlyContinue }
+  try { Stop-NativeDllLoaderTrace } catch { Write-TelemetryRecord @{ kind = 'native-dll-loader-trace-finally-failure'; exceptionType = $_.Exception.GetType().FullName; message = $_.Exception.Message } }
   if ($probeUserCreated) {
     Remove-LocalUser -Name $probeUser -ErrorAction SilentlyContinue
     if (Get-LocalUser -Name $probeUser -ErrorAction SilentlyContinue) { $cleanupComplete = $false }
