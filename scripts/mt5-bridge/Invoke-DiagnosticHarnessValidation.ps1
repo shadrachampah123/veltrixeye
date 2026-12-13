@@ -288,7 +288,8 @@ try {
   Invoke-Test 'manual-dispatch-and-branch-guard' {
     if ($env:GITHUB_EVENT_NAME -ne 'workflow_dispatch') { throw 'Only workflow_dispatch is permitted.' }
     if ($env:HARNESS_SOURCE_REF -ne 'refs/heads/arena/de61c393-veltrixeye') { throw 'Harness checkout is restricted to the current PR branch.' }
-    if (-not $env:HARNESS_SOURCE_SHA -or $env:HARNESS_SOURCE_SHA -notmatch '^[0-9a-f]{40}
+    if (-not $env:HARNESS_SOURCE_SHA -or $env:HARNESS_SOURCE_SHA -notmatch '^[0-9a-f]{40}$') { throw 'Harness source commit SHA is missing or invalid.' }
+    if (Get-Service -Name 'VeltrixEyeMT5Bridge' -ErrorAction SilentlyContinue) { throw 'Bridge service exists on runner; refusing to touch it.' }
     if (Test-Path -LiteralPath (Join-Path $env:GITHUB_WORKSPACE 'scripts\mt5-bridge\Install-BridgeService.ps1')) {
       if (Select-String -LiteralPath $PSCommandPath -Pattern 'Install-BridgeService\.ps1\s+-|Test-InstalledProvisioningService\.ps1\s*$' -Quiet) {
         throw 'Independent harness contains a forbidden actual bridge invocation.'
