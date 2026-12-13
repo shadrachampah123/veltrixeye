@@ -288,7 +288,1867 @@ try {
   Invoke-Test 'manual-dispatch-and-branch-guard' {
     if ($env:GITHUB_EVENT_NAME -ne 'workflow_dispatch') { throw 'Only workflow_dispatch is permitted.' }
     if ($env:HARNESS_SOURCE_REF -ne 'refs/heads/arena/de61c393-veltrixeye') { throw 'Harness checkout is restricted to the current PR branch.' }
-    if (-not $env:HARNESS_SOURCE_SHA -or $env:HARNESS_SOURCE_SHA -notmatch '^[0-9a-f]{40}    if (Get-Service -Name 'VeltrixEyeMT5Bridge' -ErrorAction SilentlyContinue) { throw 'Bridge service exists on runner; refusing to touch it.' }
+    if (-not $env:HARNESS_SOURCE_SHA -or $env:HARNESS_SOURCE_SHA -notmatch '^[0-9a-f]{40}
+    if (Test-Path -LiteralPath (Join-Path $env:GITHUB_WORKSPACE 'scripts\mt5-bridge\Install-BridgeService.ps1')) {
+      if (Select-String -LiteralPath $PSCommandPath -Pattern 'Install-BridgeService\.ps1\s+-|Test-InstalledProvisioningService\.ps1\s*$' -Quiet) {
+        throw 'Independent harness contains a forbidden actual bridge invocation.'
+      }
+    }
+    'manual workflow_dispatch only; current branch; bridge service absent; no bridge installer/probe invocation'
+  }
+  $osInfo = Get-CimInstance Win32_OperatingSystem -ErrorAction Stop
+  $report.runner.os = [string]$osInfo.Caption
+  $report.runner.osVersion = [string]$osInfo.Version
+  Invoke-Test 'fresh-windows-server-2022-runner' {
+    if ([string]$osInfo.Caption -notmatch 'Windows Server 2022') { throw ('Unexpected OS: ' + $osInfo.Caption) }
+    if ($env:ImageOS -notmatch '(?i)windows2022|win22') { throw ('Unexpected hosted runner image: ' + $env:ImageOS) }
+    $osInfo.Caption + '; build=' + $osInfo.BuildNumber + '; image=' + $env:ImageOS + '; imageVersion=' + $env:ImageVersion
+  }
+  $pyInfo = & $script:pythonExe -c 'import importlib.metadata,json,platform,sys; print(json.dumps({"version":platform.python_version(),"sys_version":sys.version,"pywin32":importlib.metadata.version("pywin32")}))'
+  $pythonMetadata = $pyInfo | ConvertFrom-Json -ErrorAction Stop
+  $report.python.version = [string]$pythonMetadata.sys_version
+  $report.python.pywin32Version = [string]$pythonMetadata.pywin32
+  $report.python.basePrefix = [string](& $script:pythonExe -c 'import sys; print(sys.base_prefix)')
+  Invoke-Test 'pinned-python-and-pywin32' {
+    if ($pythonMetadata.version -ne '3.11.9') { throw ('Expected Python 3.11.9, got ' + $pythonMetadata.version) }
+    if ($pythonMetadata.pywin32 -ne '306') { throw ('Expected pywin32 306, got ' + $pythonMetadata.pywin32) }
+    'Python ' + $pythonMetadata.sys_version + '; pywin32=' + $pythonMetadata.pywin32
+  }
+  $pythonServiceCandidate = & $script:pythonExe -c 'import pathlib,win32; root=pathlib.Path(win32.__file__).resolve().parent; matches=[p for p in root.rglob("*") if p.is_file() and p.name.lower()=="pythonservice.exe"]; print(matches[0] if matches else "")'
+  $script:pythonServiceExe = ([string]$pythonServiceCandidate).Trim()
+  $report.python.pythonServiceExe = $script:pythonServiceExe
+  Invoke-Test 'pythonservice-exe-resource-discovery' {
+    if (-not $script:pythonServiceExe -or -not (Test-Path -LiteralPath $script:pythonServiceExe -PathType Leaf)) { throw 'pywin32 wheel did not provide pythonservice.exe.' }
+    'exact resource image=' + $script:pythonServiceExe
+  }
+  if (-not $script:pythonServiceExe) { throw 'Cannot proceed without the exact pywin32 pythonservice.exe resource.' }
+  $script:eventMarker = 'VX-DIAG-HARNESS-' + [guid]::NewGuid().ToString('N')
+  $eventPath = $script:sourcePath
+  if (Test-Path -LiteralPath $eventPath) {
+    $existing = Get-ItemProperty -LiteralPath $eventPath -ErrorAction Stop
+    if ([string]$existing.EventMessageFile -ine $script:pythonServiceExe -or [int]$existing.TypesSupported -ne 7) {
+      throw 'Pre-existing Python Service Event Log source does not match exact test resource; refusing modification.'
+    }
+    $report.eventLog.preexistingSourcePreserved = $true
+  } else {
+    New-Item -Path $eventPath -ErrorAction Stop | Out-Null
+    $script:sourceCreatedByTest = $true
+    New-ItemProperty -Path $eventPath -Name EventMessageFile -Value $script:pythonServiceExe -PropertyType String -ErrorAction Stop | Out-Null
+    New-ItemProperty -Path $eventPath -Name TypesSupported -Value 7 -PropertyType DWord -ErrorAction Stop | Out-Null
+  }
+  $report.eventLog.messageFile = $script:pythonServiceExe
+  $report.eventLog.createdByTest = $script:sourceCreatedByTest
+  Invoke-Test 'event-log-source-registration' {
+    $current = Get-ItemProperty -LiteralPath $eventPath -ErrorAction Stop
+    if ([string]$current.EventMessageFile -ine $script:pythonServiceExe -or [int]$current.TypesSupported -ne 7) { throw 'Python Service Event Log source values mismatch.' }
+    'EventMessageFile=' + $current.EventMessageFile + '; TypesSupported=' + $current.TypesSupported + '; createdByTest=' + $script:sourceCreatedByTest
+  }
+  $uniqueSourceName = 'VxDiagHarness' + [guid]::NewGuid().ToString('N').Substring(0, 12)
+  $uniqueSourcePath = 'HKLM:\SYSTEM\CurrentControlSet\Services\EventLog\Application\' + $uniqueSourceName
+  $uniqueSourceOwned = $false
+  Invoke-Test 'event-log-owned-source-create-remove-and-preserve' {
+    Set-EventSource $uniqueSourcePath $script:pythonServiceExe $uniqueSourceName
+    $uniqueSourceOwned = $true
+    $preexistingSentinelName = 'VxDiagPreserve' + [guid]::NewGuid().ToString('N').Substring(0, 12)
+    $sentinelRegistryPath = 'HKLM:\SYSTEM\CurrentControlSet\Services\EventLog\Application\' + $preexistingSentinelName
+    Set-EventSource $sentinelRegistryPath $script:pythonServiceExe $preexistingSentinelName
+    $sentinelOwned = $true
+    $removed = Remove-OwnedEventSource $uniqueSourcePath $script:pythonServiceExe $uniqueSourceName $uniqueSourceOwned
+    if (-not $removed -or (Test-Path -LiteralPath $uniqueSourcePath)) { throw 'Harness-owned source was not removed.' }
+    $preserved = Remove-OwnedEventSource $sentinelRegistryPath $script:pythonServiceExe $preexistingSentinelName $false
+    if ($preserved -or -not (Test-Path -LiteralPath $sentinelRegistryPath)) { throw 'Cleanup removed a source not owned by that cleanup scope.' }
+    $null = Remove-OwnedEventSource $sentinelRegistryPath $script:pythonServiceExe $preexistingSentinelName $sentinelOwned
+    'owned test source removed; source outside owner scope remained until its separate cleanup'
+  }
+  $script:eventSourceOwnedForCleanup = $script:sourceCreatedByTest
+  New-Item -ItemType Directory -Path $script:diagPath -ErrorAction Stop | Out-Null
+  $script:probeUserPassword = ([guid]::NewGuid().ToString('N') + '!aA9')
+  $script:probeUserSecurePassword = ConvertTo-SecureString $script:probeUserPassword -AsPlainText -Force
+  $existingProbeUser = Get-LocalUser -Name $script:probeUser -ErrorAction SilentlyContinue
+  if ($existingProbeUser) { throw 'Random unauthorized-write test user already exists; refusing to modify it.' }
+  $null = New-LocalUser -Name $script:probeUser -Password $script:probeUserSecurePassword -Description 'Disposable diagnostic harness ACL test identity' -AccountNeverExpires -PasswordNeverExpires -ErrorAction Stop
+  $script:probeUserCreatedByTest = $true
+  $probeSid = (Get-LocalUser -Name $script:probeUser).SID.Value
+  $script:serviceName = 'VxDiagHarness' + [guid]::NewGuid().ToString('N').Substring(0, 10)
+  if (Get-Service -Name $script:serviceName -ErrorAction SilentlyContinue) { throw 'Random harmless service name already exists; refusing to modify it.' }
+  Start-HarmlessServiceFixture
+  $script:serviceInstallAttempted = $true
+  $installOutput = @(& $script:pythonExe $script:serviceScript install 2>&1 | ForEach-Object { [string]$_ })
+  $installExit = $LASTEXITCODE
+  $serviceInfo = Get-CimInstance Win32_Service -Filter ("Name='{0}'" -f $script:serviceName) -ErrorAction SilentlyContinue
+  Invoke-Test 'harmless-service-register-and-account' {
+    if ($installExit -ne 0 -or -not $serviceInfo) { throw ('pywin32 test service install failed; exit=' + $installExit + '; output=' + ($installOutput -join ' ')) }
+    if ([string]$serviceInfo.PathName -notmatch [regex]::Escape($script:pythonServiceExe)) { throw 'New service image does not match the exact selected pywin32 service host.' }
+    $serviceRegistryPath = 'HKLM:\SYSTEM\CurrentControlSet\Services\' + $script:serviceName
+    New-ItemProperty -Path $serviceRegistryPath -Name VxDiagnosticHarnessOwner -Value $script:serviceOwnershipMarker -PropertyType String -ErrorAction Stop | Out-Null
+    $script:serviceInstalledByTest = $true
+    $virtualAccount = 'NT SERVICE\' + $script:serviceName
+    $configOutput = @(& sc.exe config $script:serviceName 'obj=' $virtualAccount 'password=' '' 'start=' 'demand' 2>&1 | ForEach-Object { [string]$_ })
+    if ($LASTEXITCODE -ne 0) { throw ('Could not assign only the newly-created test service its own virtual identity: ' + ($configOutput -join ' ')) }
+    $script:serviceSid = ([Security.Principal.NTAccount]::new($virtualAccount)).Translate([Security.Principal.SecurityIdentifier]).Value
+    $serviceRegistryPath = 'HKLM:\SYSTEM\CurrentControlSet\Services\' + $script:serviceName
+    New-ItemProperty -Path $serviceRegistryPath -Name Environment -Value @('PATH=' + $report.python.basePrefix) -PropertyType MultiString -Force -ErrorAction Stop | Out-Null
+    $script:cleanup.serviceAccount = $virtualAccount
+    $script:cleanup.serviceSid = $script:serviceSid
+    $script:cleanup.serviceSpecificPath = $report.python.basePrefix
+    $serviceInfo = Get-CimInstance Win32_Service -Filter ("Name='{0}'" -f $script:serviceName) -ErrorAction Stop
+    if ([string]$serviceInfo.StartName -ine $virtualAccount) { throw 'SCM account does not match the dedicated test virtual identity.' }
+    'service=' + $script:serviceName + '; account=' + $serviceInfo.StartName + '; SID=' + $script:serviceSid
+  }
+  if (-not $script:serviceSid) { throw 'Cannot continue ACL test without the disposable service SID.' }
+  $allowedSids = @('S-1-5-18', 'S-1-5-32-544', $script:serviceSid) | Sort-Object -Unique
+  $report.diagnosticDirectory.allowedSids = $allowedSids
+  Set-ExactDiagnosticAcl $script:diagPath $true $allowedSids
+  $report.diagnosticDirectory.aclVerified = $true
+  Invoke-Test 'diagnostic-directory-exact-acl' {
+    Assert-ExactDiagnosticAcl $script:diagPath $allowedSids $true
+    $rules = @( (Get-Acl -LiteralPath $script:diagPath).GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) )
+    $required = @('S-1-5-18', 'S-1-5-32-544', $script:serviceSid) | Sort-Object -Unique
+    $actual = @($rules | ForEach-Object { $_.IdentityReference.Value } | Sort-Object -Unique)
+    if (($actual -join ',') -cne ($required -join ',')) { throw 'Directory permissions differ from the exact SYSTEM, Administrators and test service SID allowlist.' }
+    'exact protected DACL verified; no broad Users/Everyone ACEs'
+  }
+  Invoke-Test 'procmon-same-image-unrelated-pid-exclusion-fixture' { Test-ProcmonSameImagePidExclusion }
+  $servicePathName = [string]$serviceInfo.PathName
+  if ($servicePathName -match '^\s*"([^"]+)"') { $serviceImage = [IO.Path]::GetFullPath($Matches[1]) }
+  elseif ($servicePathName -match '^\s*(\S+\.exe)(?:\s|$)') { $serviceImage = [IO.Path]::GetFullPath($Matches[1]) }
+  else { throw 'SCM test service ImagePath is ambiguous.' }
+  if ($serviceImage -ine $script:pythonServiceExe) { throw ('SCM did not register the exact selected pythonservice.exe: ' + $serviceImage) }
+  $report.service.image = $serviceImage
+  Invoke-Test 'service-file-write-through-restricted-acl' {
+    $startTime = [DateTimeOffset]::UtcNow.ToString('o')
+    $script:wmiSourceId = 'VxDiagnosticHarness-' + [guid]::NewGuid().ToString('N')
+    Register-WmiEvent -Query "SELECT * FROM Win32_ProcessStartTrace WHERE ProcessName = 'pythonservice.exe' OR ProcessName = 'python.exe'" -SourceIdentifier $script:wmiSourceId -ErrorAction Stop | Out-Null
+    $procmonZip = Join-Path $script:diagPath 'ProcessMonitor.zip'
+    $procmonTool = Join-Path $script:diagPath 'procmon-tool'
+    Invoke-WebRequest -Uri 'https://download.sysinternals.com/files/ProcessMonitor.zip' -OutFile $procmonZip -UseBasicParsing -ErrorAction Stop
+    Expand-Archive -LiteralPath $procmonZip -DestinationPath $procmonTool -Force
+    $script:procmonExe = Join-Path $procmonTool 'Procmon64.exe'
+    if (-not (Test-Path -LiteralPath $script:procmonExe -PathType Leaf)) { throw 'Sysinternals archive did not contain Procmon64.exe.' }
+    $signature = Get-AuthenticodeSignature -FilePath $script:procmonExe
+    if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch '(?i)Microsoft Corporation') { throw 'Procmon Authenticode signature was not verified.' }
+    if (Get-Process -Name Procmon64 -ErrorAction SilentlyContinue) { throw 'An unexpected pre-existing Procmon64 process is present; refusing to terminate it.' }
+    $script:procmonStarted = $true
+    $procmonProcess = Start-Process -FilePath $script:procmonExe -ArgumentList @('/AcceptEula', '/Quiet', '/Minimized', '/NoFilter', '/BackingFile', ('"' + $script:pmlPath + '"')) -WindowStyle Hidden -PassThru
+    $readyDeadline = [DateTime]::UtcNow.AddSeconds(30)
+    while ([DateTime]::UtcNow -lt $readyDeadline -and (-not (Test-Path -LiteralPath $script:pmlPath) -or (Get-Item -LiteralPath $script:pmlPath).Length -le 0)) {
+      if ($procmonProcess.HasExited) { throw ('Procmon exited before creating its backing trace; exit=' + $procmonProcess.ExitCode) }
+      Start-Sleep -Milliseconds 250
+    }
+    if (-not (Test-Path -LiteralPath $script:pmlPath) -or (Get-Item -LiteralPath $script:pmlPath).Length -le 0) { throw 'Procmon backing file did not become ready.' }
+    Write-DurableText $script:sentinelPath 'capture-active-sentinel'
+    Remove-Item -LiteralPath $script:sentinelPath -Force
+    Start-Service -Name $script:serviceName -ErrorAction Stop
+    $deadline = [DateTime]::UtcNow.AddSeconds(30)
+    do {
+      $currentService = Get-CimInstance Win32_Service -Filter ("Name='{0}'" -f $script:serviceName) -ErrorAction SilentlyContinue
+      if ($currentService -and $currentService.State -eq 'Running' -and [int]$currentService.ProcessId -gt 0) { break }
+      Start-Sleep -Milliseconds 250
+    } while ([DateTime]::UtcNow -lt $deadline)
+    if (-not $currentService -or $currentService.State -ne 'Running' -or [int]$currentService.ProcessId -le 0) { throw 'Harmless test service did not reach Running with an SCM PID.' }
+    $script:scmPid = [int]$currentService.ProcessId
+    $report.service.processId = $script:scmPid
+    $deadline = [DateTime]::UtcNow.AddSeconds(20)
+    $serviceReadyPath = Join-Path $script:diagPath 'service-started.json'
+    $childReadyPath = Join-Path $script:diagPath 'child-started.json'
+    while ([DateTime]::UtcNow -lt $deadline -and (-not (Test-Path $serviceReadyPath) -or -not (Test-Path $childReadyPath))) { Start-Sleep -Milliseconds 200 }
+    if (-not (Test-Path $serviceReadyPath) -or -not (Test-Path $childReadyPath)) { throw 'Test service did not write readiness evidence or spawn its harmless child.' }
+    $servicePayload = Get-Content -LiteralPath $serviceReadyPath -Raw | ConvertFrom-Json
+    $childPayload = Get-Content -LiteralPath $childReadyPath -Raw | ConvertFrom-Json
+    $script:childPid = [int]$childPayload.pid
+    $report.service.childProcessId = $script:childPid
+    $proc = Get-CimInstance Win32_Process -Filter ("ProcessId={0}" -f $script:scmPid) -ErrorAction Stop
+    $ownerResult = Invoke-CimMethod -InputObject $proc -MethodName GetOwner -ErrorAction Stop
+    $ownerSidResult = Invoke-CimMethod -InputObject $proc -MethodName GetOwnerSid -ErrorAction Stop
+    $actualOwner = if ($ownerResult.Domain) { $ownerResult.Domain + '\' + $ownerResult.User } else { [string]$ownerResult.User }
+    if ([int]$ownerSidResult.ReturnValue -ne 0 -or [string]$ownerSidResult.Sid -cne $script:serviceSid -or $actualOwner -ine ('NT SERVICE\' + $script:serviceName)) {
+      throw ('Live harmless service process account/SID mismatch: account=' + $actualOwner + '; SID=' + [string]$ownerSidResult.Sid)
+    }
+    $report.service.actualTokenAccount = $actualOwner
+    $report.diagnosticDirectory.serviceWriteVerified = $true
+    Assert-ExactDiagnosticAcl $serviceReadyPath $allowedSids $false
+    'service identity wrote readiness file; SCM PID=' + $script:scmPid + '; child PID=' + $script:childPid + '; actual token SID=' + $script:serviceSid
+  }
+  if ($script:procmonStarted) {
+    $script:unrelatedProcess = Start-Process -FilePath $script:pythonServiceExe -PassThru -WindowStyle Hidden
+    $script:unrelatedPid = [int]$script:unrelatedProcess.Id
+    $report.service.unrelatedPid = $script:unrelatedPid
+    $null = $script:unrelatedProcess.WaitForExit(10000)
+    if (-not $script:unrelatedProcess.HasExited) { $script:unrelatedProcess.Kill(); $script:unrelatedProcess.WaitForExit(5000) | Out-Null }
+  }
+  Invoke-Test 'unauthorized-identity-write-denied' {
+    $script:probeExe = Join-Path $env:RUNNER_TEMP ('unauthorized-write-probe-' + [guid]::NewGuid().ToString('N') + '.ps1')
+    $probeCode = @'
+param([string]$Target)
+try { [IO.File]::WriteAllText($Target, 'UNAUTHORIZED_WRITE'); exit 21 }
+catch [System.UnauthorizedAccessException] { exit 0 }
+catch [System.Security.SecurityException] { exit 0 }
+catch { exit 22 }
+'@
+    Write-DurableText $script:probeExe $probeCode
+    $target = Join-Path $script:diagPath 'unauthorized-write.txt'
+    $cred = [pscredential]::new($script:probeUser, $script:probeUserSecurePassword)
+    $child = Start-Process -FilePath (Get-Command pwsh.exe -ErrorAction Stop).Source -Credential $cred -LoadUserProfile -ArgumentList @('-NoProfile', '-File', ('"' + $script:probeExe + '"'), ('"' + $target + '"')) -Wait -PassThru -WindowStyle Hidden
+    if ($child.ExitCode -ne 0 -or (Test-Path -LiteralPath $target)) { throw ('Unauthorized user write was not denied; child exit=' + $child.ExitCode) }
+    $report.diagnosticDirectory.unauthorizedWriteDenied = $true
+    'local non-admin identity received access denied; no target file created'
+  }
+  Invoke-Test 'wmi-scm-procmon-pid-attribution' {
+    $process = Get-CimInstance Win32_Process -Filter ("ProcessId={0}" -f $script:scmPid) -ErrorAction Stop
+    if ([int]$process.ProcessId -ne $script:scmPid) { throw 'SCM PID did not resolve to a live process.' }
+    $unrelatedInfo = Get-CimInstance Win32_Process -Filter ("ProcessId={0}" -f $script:unrelatedPid) -ErrorAction SilentlyContinue
+    if ($unrelatedInfo -and [string]$unrelatedInfo.ExecutablePath -ine $script:pythonServiceExe) { throw 'Unrelated PID did not use the same pythonservice.exe image.' }
+    $stopOutput = @(& $script:procmonExe '/Terminate' 2>&1 | ForEach-Object { [string]$_ })
+    $script:procmonStarted = $false
+    if ($LASTEXITCODE -ne 0) { throw ('Procmon stop returned ' + $LASTEXITCODE) }
+    $exportArgs = @('/AcceptEula', '/Quiet', '/OpenLog', ('"' + $script:pmlPath + '"'), '/SaveAs', ('"' + $script:fullCsvPath + '"'))
+    $export = Start-Process -FilePath $script:procmonExe -ArgumentList $exportArgs -WindowStyle Hidden -Wait -PassThru
+    if ($export.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $script:fullCsvPath)) { throw ('Procmon CSV export failed: exit=' + $export.ExitCode) }
+    $summary = Get-ProcmonCsvPath $script:pythonServiceExe $script:sentinelPath @([string]$script:scmPid)
+    $report.service.processFilterRoots = @($summary.rootPids)
+    $wmiRecords = Receive-HarnessWmiEvents
+    Write-DurableText $script:wmiEvidencePath ($wmiRecords | ConvertTo-Json -Depth 6)
+    $report.service.wmiPids = @($wmiRecords | ForEach-Object { [string]$_.processId } | Sort-Object -Unique)
+    $rootMatches = @($summary.rootPids | Where-Object { [int]$_ -eq $script:scmPid })
+    if ($rootMatches.Count -ne 1 -or @($summary.rootPids).Count -ne 1) { throw ('Procmon roots did not equal the exact SCM PID; roots=' + (@($summary.rootPids) -join ',')) }
+    if (@($summary.rootPids | Where-Object { [int]$_ -eq $script:unrelatedPid }).Count -gt 0 -or @($summary.processTreePids | Where-Object { [int]$_ -eq $script:unrelatedPid }).Count -gt 0) {
+      throw ('Unrelated same-image PID was incorrectly included by process attribution: ' + $script:unrelatedPid)
+    }
+    if (@($summary.processTreePids | Where-Object { [int]$_ -eq $script:childPid }).Count -ne 1) { throw 'Procmon PID tree did not include the harmless service child process.' }
+    if (-not $summary.captureSentinelObserved) { throw 'Procmon filter did not observe the capture sentinel.' }
+    if (@($wmiRecords | Where-Object { [int]$_.processId -eq $script:scmPid }).Count -eq 0 -or @($wmiRecords | Where-Object { [int]$_.processId -eq $script:childPid }).Count -eq 0) { throw 'WMI start events did not independently observe SCM and child PIDs.' }
+    'SCM PID=' + $script:scmPid + '; WMI PIDs=' + ($report.service.wmiPids -join ',') + '; Procmon roots=' + (@($summary.rootPids) -join ',') + '; child=' + $script:childPid + '; unrelated same-image PID excluded=' + $script:unrelatedPid
+  }
+  Invoke-Test 'event-log-report-from-harmless-service' {
+    $deadline = [DateTime]::UtcNow.AddSeconds(20)
+    $found = $false
+    do {
+      $events = @(Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = $script:sourceName; StartTime = [DateTime]::UtcNow.AddMinutes(-15) } -ErrorAction SilentlyContinue | Select-Object -First 100)
+      if (@($events | Where-Object { $_.Message -and $_.Message.Contains($script:eventMarker) }).Count -gt 0) { $found = $true; break }
+      Start-Sleep -Milliseconds 500
+    } while ([DateTime]::UtcNow -lt $deadline)
+    if (-not $found) { throw 'Service-account pywin32 Event Log message was not observed from the registered Python Service source.' }
+    $report.eventLog.eventObserved = $true
+    'Application event from Python Service contains the unique synthetic harness marker'
+  }
+  Invoke-Test 'secret-scan-and-write-failure-contract' {
+    $utf8Path = Join-Path $script:diagPath 'scan-utf8.txt'
+    $utf16Path = Join-Path $script:diagPath 'scan-utf16.txt'
+    $binaryPath = Join-Path $script:diagPath 'scan-binary.bin'
+    $prefix = 'A' * 65530
+    Write-DurableText $utf8Path ($prefix + $script:syntheticSecret + ' tail')
+    [IO.File]::WriteAllText($utf16Path, ('wide:' + $script:syntheticSecret), [Text.Encoding]::Unicode)
+    $binary = [byte[]]([Text.Encoding]::UTF8.GetBytes(('B' * 65520 + $script:syntheticSecret)) + [Text.Encoding]::Unicode.GetBytes($script:syntheticSecret))
+    [IO.File]::WriteAllBytes($binaryPath, $binary)
+    $report.evidence.scanTextUtf8Detected = Test-FileContainsSecret $utf8Path $script:syntheticSecret
+    $report.evidence.scanTextUtf16Detected = Test-FileContainsSecret $utf16Path $script:syntheticSecret
+    $report.evidence.scanBinaryDetected = Test-FileContainsSecret $binaryPath $script:syntheticSecret
+    if (-not $report.evidence.scanTextUtf8Detected -or -not $report.evidence.scanTextUtf16Detected -or -not $report.evidence.scanBinaryDetected) {
+      throw 'Streaming scan missed a synthetic secret in UTF-8, UTF-16 or binary evidence.'
+    }
+    Remove-Item -LiteralPath $utf8Path, $utf16Path, $binaryPath -Force
+    try { Write-DiagnosticRecord (Join-Path $script:diagPath 'missing-parent\failure.json') '{}' } catch {
+      if ([string]$_.Exception.Message -notmatch '^DIAGNOSTIC_WRITE_FAILED:') { throw 'Diagnostic write failure was not reported with the clear error prefix.' }
+    }
+    if (-not $script:writeFailureObserved) { throw 'Injected diagnostic write failure was not surfaced.' }
+    $report.evidence.writeFailureWasClear = $true
+    'UTF-8/UTF-16/binary secret scan detected across chunk boundary; injected file write failure returned DIAGNOSTIC_WRITE_FAILED'
+  }
+} catch {
+  $script:failures.Add('harness-abort: ' + $_.Exception.GetType().Name + ': ' + ([string]$_.Exception.Message -replace '[\r\n]+', ' '))
+  Write-Error ('Harness stopped safely: ' + $_.Exception.GetType().Name + ': ' + $_.Exception.Message) -ErrorAction Continue
+} finally {
+  if ($script:unrelatedProcess) {
+    try {
+      if (-not $script:unrelatedProcess.HasExited) { $script:unrelatedProcess.Kill(); $script:unrelatedProcess.WaitForExit(5000) | Out-Null }
+      if (-not $script:unrelatedProcess.HasExited) { throw 'Disposable same-image process did not exit after cleanup.' }
+      $script:cleanup.unrelatedProcessRemoved = $true
+    } catch { $script:failures.Add('cleanup-unrelated-process: ' + $_.Exception.GetType().Name) }
+  }
+  try {
+    if ($script:procmonStarted -and $script:procmonExe) {
+      $null = & $script:procmonExe '/Terminate' 2>&1
+      $script:procmonStarted = $false
+    }
+  } catch { $script:failures.Add('cleanup-procmon: ' + $_.Exception.GetType().Name) }
+  if ($script:serviceInstallAttempted) {
+    try {
+      $running = Get-Service -Name $script:serviceName -ErrorAction SilentlyContinue
+      if ($running) {
+        $serviceRegistryPath = 'HKLM:\SYSTEM\CurrentControlSet\Services\' + $script:serviceName
+        $owned = $false
+        if ($script:serviceInstalledByTest -and (Test-Path -LiteralPath $serviceRegistryPath)) {
+          $serviceKey = Get-ItemProperty -LiteralPath $serviceRegistryPath -ErrorAction Stop
+          $currentInfo = Get-CimInstance Win32_Service -Filter ("Name='{0}'" -f $script:serviceName) -ErrorAction Stop
+          $owned = ([string]$serviceKey.VxDiagnosticHarnessOwner -ceq $script:serviceOwnershipMarker) -and
+            ([string]$currentInfo.PathName).IndexOf($script:pythonServiceExe, [StringComparison]::OrdinalIgnoreCase) -ge 0
+        }
+        if (-not $owned) {
+          $script:cleanup.servicePreservedNotProvenOwned = $true
+        } else {
+          if ($running.Status -ne 'Stopped') { Stop-Service -Name $script:serviceName -Force -ErrorAction Stop }
+          $deadline = [DateTime]::UtcNow.AddSeconds(20)
+          do { $running = Get-Service -Name $script:serviceName -ErrorAction SilentlyContinue; if (-not $running -or $running.Status -eq 'Stopped') { break }; Start-Sleep -Milliseconds 250 } while ([DateTime]::UtcNow -lt $deadline)
+          if (Get-Service -Name $script:serviceName -ErrorAction SilentlyContinue) {
+            $null = & $script:pythonExe $script:serviceScript remove 2>&1
+            if ($LASTEXITCODE -ne 0 -and (Get-Service -Name $script:serviceName -ErrorAction SilentlyContinue)) { $null = & sc.exe delete $script:serviceName }
+          }
+          $deadline = [DateTime]::UtcNow.AddSeconds(20)
+          do { $remaining = Get-Service -Name $script:serviceName -ErrorAction SilentlyContinue; if (-not $remaining) { break }; Start-Sleep -Milliseconds 250 } while ([DateTime]::UtcNow -lt $deadline)
+          if (Get-Service -Name $script:serviceName -ErrorAction SilentlyContinue) { throw 'Disposable service remains after cleanup.' }
+          $script:cleanup.serviceRemoved = $true
+          $report.service.cleanupRemoved = $true
+        }
+      } else {
+        $serviceRegistryPath = 'HKLM:\SYSTEM\CurrentControlSet\Services\' + $script:serviceName
+        if (Test-Path -LiteralPath $serviceRegistryPath) {
+          $remainingKey = Get-ItemProperty -LiteralPath $serviceRegistryPath -ErrorAction Stop
+          if ([string]$remainingKey.VxDiagnosticHarnessOwner -ceq $script:serviceOwnershipMarker) {
+            throw 'Owned disposable service registry key remains after service removal.'
+          }
+          $script:cleanup.serviceRegistryKeyPreservedNotProvenOwned = $true
+        }
+        $script:cleanup.serviceRemoved = $true
+        $report.service.cleanupRemoved = $true
+      }
+    } catch { $script:failures.Add('cleanup-service: ' + $_.Exception.GetType().Name + ': ' + ([string]$_.Exception.Message -replace '[\r\n]+', ' ')) }
+  }
+  if ($script:probeUserCreatedByTest) {
+    try {
+      Remove-LocalUser -Name $script:probeUser -ErrorAction Stop
+      if (Get-LocalUser -Name $script:probeUser -ErrorAction SilentlyContinue) { throw 'Temporary unauthorized-write account remains.' }
+      $script:cleanup.probeUserRemoved = $true
+      $script:probeUserPassword = $null
+      $script:probeUserSecurePassword = $null
+    } catch { $script:failures.Add('cleanup-probe-user: ' + $_.Exception.GetType().Name) }
+  }
+  try {
+    if ($script:wmiSourceId) { Unregister-Event -SourceIdentifier $script:wmiSourceId -ErrorAction SilentlyContinue; Get-Event -SourceIdentifier $script:wmiSourceId -ErrorAction SilentlyContinue | Remove-Event -ErrorAction SilentlyContinue }
+  } catch { $script:failures.Add('cleanup-wmi-subscription: ' + $_.Exception.GetType().Name) }
+  foreach ($ownedSource in @($script:cleanupActions | Where-Object { $_.resource -eq 'event-source' -and $_.createdByTest -and -not $_.removed })) {
+    try {
+      $null = Remove-OwnedEventSource $ownedSource.path $ownedSource.messageFile $ownedSource.name $true
+    } catch { $script:failures.Add('cleanup-owned-test-source: ' + $_.Exception.GetType().Name + ': ' + $_.Exception.Message) }
+  }
+  $script:cleanup.testEventSourcesCreated = @($script:cleanupActions | Where-Object { $_.resource -eq 'event-source' -and $_.createdByTest }).Count
+  $script:cleanup.testEventSourcesRemoved = @($script:cleanupActions | Where-Object { $_.resource -eq 'event-source' -and $_.createdByTest -and $_.removed }).Count
+  $script:cleanup.testEventSourceCleanupVerified = ($script:cleanup.testEventSourcesCreated -eq $script:cleanup.testEventSourcesRemoved)
+  if (-not $script:cleanup.testEventSourceCleanupVerified) { $script:failures.Add('cleanup-test-event-sources: one or more harness-owned Event Log sources remain') }
+  try {
+    $removedSource = Remove-OwnedEventSource $script:sourcePath $script:pythonServiceExe $script:sourceName $script:sourceCreatedByTest
+    $script:cleanup.pythonServiceSourceRemoved = [bool]$removedSource
+    $script:cleanup.pythonServiceSourcePreservedWhenPreexisting = (-not $script:sourceCreatedByTest -and (Test-Path -LiteralPath $script:sourcePath))
+    $report.eventLog.cleanupRemovedOwnedSource = [bool]$removedSource
+    $sourceCleanupVerified = if ($script:sourceCreatedByTest) { [bool]$removedSource -and -not (Test-Path -LiteralPath $script:sourcePath) } else { (Test-Path -LiteralPath $script:sourcePath) }
+    Add-TestResult 'python-service-source-cleanup' $sourceCleanupVerified $(if ($script:sourceCreatedByTest) { 'test-created source removed after service cleanup' } else { 'pre-existing matching source preserved' })
+  } catch {
+    $script:failures.Add('cleanup-python-event-source: ' + $_.Exception.GetType().Name + ': ' + $_.Exception.Message)
+    Add-TestResult 'python-service-source-cleanup' $false ('cleanup error: ' + $_.Exception.GetType().Name)
+  }
+  try {
+    if ($script:procmonExe -and (Test-Path -LiteralPath $script:pmlPath) -and -not (Test-Path -LiteralPath $script:fullCsvPath)) {
+      $export = Start-Process -FilePath $script:procmonExe -ArgumentList @('/AcceptEula', '/Quiet', '/OpenLog', ('"' + $script:pmlPath + '"'), '/SaveAs', ('"' + $script:fullCsvPath + '"')) -WindowStyle Hidden -Wait -PassThru
+      if ($export.ExitCode -eq 0 -and (Test-Path -LiteralPath $script:fullCsvPath)) {
+        $filterScript = Join-Path $env:GITHUB_WORKSPACE 'scripts\mt5-bridge\filter_procmon_process_tree.py'
+        $hints = if ($script:scmPid) { @([int]$script:scmPid) } else { @() }
+        Write-DurableText $script:pidHintsPath (ConvertTo-Json -InputObject ([int[]]$hints) -Compress)
+        $filterResult = @(& $script:pythonExe $filterScript $script:fullCsvPath $script:filteredCsvPath $script:pythonServiceExe $script:sentinelPath $script:pidHintsPath 2>&1 | ForEach-Object { [string]$_ })
+        $script:cleanup.postFailureFilteredEvidenceCreated = ($LASTEXITCODE -eq 0 -and (Test-Path $script:filteredCsvPath))
+      }
+    }
+  } catch { $script:failures.Add('cleanup-final-evidence: ' + $_.Exception.GetType().Name) }
+  Remove-Item -LiteralPath (Join-Path $script:diagPath 'procmon-tool') -Recurse -Force -ErrorAction SilentlyContinue
+  Remove-Item -LiteralPath (Join-Path $script:diagPath 'ProcessMonitor.zip') -Force -ErrorAction SilentlyContinue
+  Remove-Item -LiteralPath $script:fullCsvPath, $script:pidHintsPath, $script:probeExe -Force -ErrorAction SilentlyContinue
+  try {
+    if (Test-Path -LiteralPath $script:diagPath) {
+      $pmlExists = Test-Path -LiteralPath $script:pmlPath -PathType Leaf
+      if ($pmlExists) { $report.evidence.pmlSha256 = (Get-FileHash -LiteralPath $script:pmlPath -Algorithm SHA256).Hash }
+      $textExtensions = @('.json', '.jsonl', '.csv', '.txt', '.log', '.xml', '.py', '.ps1', '.yaml', '.yml', '.md', '.ini', '.config', '.bat', '.cmd')
+      foreach ($file in Get-ChildItem -LiteralPath $script:diagPath -File -Recurse -Force) {
+        if (-not (Test-FileContainsSecret $file.FullName $script:syntheticSecret)) { continue }
+        if ($file.Extension.ToLowerInvariant() -in $textExtensions) {
+          $bytes = [IO.File]::ReadAllBytes($file.FullName)
+          $utf8 = [Text.Encoding]::UTF8.GetString($bytes)
+          $utf16 = [Text.Encoding]::Unicode.GetString($bytes)
+          $useUtf16 = ($bytes.Length -ge 2 -and $bytes[0] -eq 0xff -and $bytes[1] -eq 0xfe) -or
+            ($utf16.Contains($script:syntheticSecret) -and -not $utf8.Contains($script:syntheticSecret))
+          $content = if ($useUtf16) { $utf16 } else { $utf8 }
+          Write-DurableText $file.FullName ($content.Replace($script:syntheticSecret, '[REDACTED]'))
+          $script:cleanup.syntheticSecretsRedacted++
+          if (Test-FileContainsSecret $file.FullName $script:syntheticSecret) { throw ('Secret remained after text sanitization: ' + $file.Name) }
+        } else {
+          Remove-Item -LiteralPath $file.FullName -Force -ErrorAction Stop
+          $script:cleanup.binaryWithSyntheticSecretRemoved = $true
+        }
+      }
+      $machinePathAfter = [Environment]::GetEnvironmentVariable('Path', 'Machine')
+      $script:cleanup.machinePathUnchanged = ($machinePathAfter -ceq $script:machinePathBefore)
+      if (-not $script:cleanup.machinePathUnchanged) { $script:failures.Add('machine-path: machine-wide PATH changed during harness; investigate disposable runner') }
+      $requiredEvidence = @($script:filteredCsvPath, $script:summaryPath, $script:wmiEvidencePath)
+      $evidenceSurvived = @($requiredEvidence | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf }).Count -eq $requiredEvidence.Count
+      $report.evidence.survivesCleanup = [bool]$evidenceSurvived
+      $script:cleanup.runnerTempEvidenceDirectory = $script:diagPath
+      $script:cleanup.includedEvidenceHashesMatch = [bool]$evidenceSurvived
+      $script:cleanup.pmlSha256 = $report.evidence.pmlSha256
+      if (-not $evidenceSurvived) { $script:failures.Add('evidence-survival: filtered evidence missing after normal cleanup') }
+      $report.cleanup = $script:cleanup
+      $report.tests = @($script:tests.ToArray())
+      $report.failures = @($script:failures.ToArray())
+      $report.evidence.pmlExcludedFromArtifact = $true
+      Write-DurableText $script:reportPath ($report | ConvertTo-Json -Depth 12)
+
+      $manifestFiles = @()
+      foreach ($file in @($script:filteredCsvPath, $script:summaryPath, $script:wmiEvidencePath, $script:reportPath)) {
+        if (Test-Path -LiteralPath $file -PathType Leaf) {
+          $item = Get-Item -LiteralPath $file
+          $manifestFiles += [ordered]@{ path = $item.Name; bytes = [long]$item.Length; sha256 = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash }
+        }
+      }
+      $hashesMatch = ($manifestFiles.Count -eq 4)
+      foreach ($entry in $manifestFiles) {
+        $path = Join-Path $script:diagPath $entry.path
+        if (-not (Test-Path -LiteralPath $path) -or (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -cne $entry.sha256) { $hashesMatch = $false }
+      }
+      if (-not $hashesMatch) {
+        $script:failures.Add('evidence-manifest: included file hashes did not match immediately before manifest write')
+        $report.evidence.survivesCleanup = $false
+        $report.cleanup.includedEvidenceHashesMatch = $false
+        $report.failures = @($script:failures.ToArray())
+        Write-DurableText $script:reportPath ($report | ConvertTo-Json -Depth 12)
+        $reportEntry = @($manifestFiles | Where-Object { $_.path -eq 'validation-report.json' } | Select-Object -First 1)
+        if ($reportEntry.Count -gt 0) {
+          $reportEntry[0].sha256 = (Get-FileHash -LiteralPath $script:reportPath -Algorithm SHA256).Hash
+          $reportEntry[0].bytes = (Get-Item -LiteralPath $script:reportPath).Length
+        }
+      }
+      $manifest = [ordered]@{
+        createdAtUtc = [DateTimeOffset]::UtcNow.ToString('o')
+        commitSha = $env:HARNESS_SOURCE_SHA
+        runUrl = $report.runUrl
+        runner = $report.runner
+        python = $report.python
+        files = $manifestFiles
+        excludedPml = [ordered]@{ name = 'process-monitor-full.pml'; presentOnRunner = $pmlExists; sha256 = $report.evidence.pmlSha256; excludedFromArtifact = $true }
+        evidenceSurvivedServiceAndIdentityCleanup = [bool]$evidenceSurvived
+        cleanup = $script:cleanup
+      }
+      Write-DurableText $script:manifestPath ($manifest | ConvertTo-Json -Depth 12)
+      $finalManifestHash = (Get-FileHash -LiteralPath $script:manifestPath -Algorithm SHA256).Hash
+      Write-Host ('MANIFEST_SHA256=' + $finalManifestHash)
+      Write-Host ('RUN_URL=' + $report.runUrl)
+      Write-Host ('SOURCE_COMMIT_SHA=' + $env:HARNESS_SOURCE_SHA)
+      foreach ($entry in $manifestFiles) { Write-Host ('EVIDENCE_SHA256 ' + $entry.path + '=' + $entry.sha256) }
+      if (-not (Test-Path -LiteralPath $script:pmlPath)) { Write-Host 'PML_LOCAL_STATE=not-present-or-removed-after-secret-scan' }
+    }
+  } catch { $script:failures.Add('cleanup-evidence-manifest: ' + $_.Exception.GetType().Name + ': ' + $_.Exception.Message) }
+}
+$report.tests = @($script:tests.ToArray())
+$report.failures = @($script:failures.ToArray())
+$report.cleanup = $script:cleanup
+if ($script:failures.Count -gt 0 -or @($script:tests | Where-Object { -not $_.passed }).Count -gt 0) {
+  Write-Error ('Independent diagnostic harness validation FAILED: ' + (@($script:failures) -join '; ')) -ErrorAction Continue
+  exit 1
+}
+Write-Host 'Independent diagnostic harness validation PASSED.'
+exit 0
+) { throw 'Exact source branch commit SHA is required.' }
+    if (Get-Service -Name 'VeltrixEyeMT5Bridge' -ErrorAction SilentlyContinue) { throw 'Bridge service exists on runner; refusing to touch it.' }
+    if (Test-Path -LiteralPath (Join-Path $env:GITHUB_WORKSPACE 'scripts\mt5-bridge\Install-BridgeService.ps1')) {
+      if (Select-String -LiteralPath $PSCommandPath -Pattern 'Install-BridgeService\.ps1\s+-|Test-InstalledProvisioningService\.ps1\s*$' -Quiet) {
+        throw 'Independent harness contains a forbidden actual bridge invocation.'
+      }
+    }
+    'manual workflow_dispatch only; current branch; bridge service absent; no bridge installer/probe invocation'
+  }
+  $osInfo = Get-CimInstance Win32_OperatingSystem -ErrorAction Stop
+  $report.runner.os = [string]$osInfo.Caption
+  $report.runner.osVersion = [string]$osInfo.Version
+  Invoke-Test 'fresh-windows-server-2022-runner' {
+    if ([string]$osInfo.Caption -notmatch 'Windows Server 2022') { throw ('Unexpected OS: ' + $osInfo.Caption) }
+    if ($env:ImageOS -notmatch '(?i)windows2022|win22') { throw ('Unexpected hosted runner image: ' + $env:ImageOS) }
+    $osInfo.Caption + '; build=' + $osInfo.BuildNumber + '; image=' + $env:ImageOS + '; imageVersion=' + $env:ImageVersion
+  }
+  $pyInfo = & $script:pythonExe -c 'import importlib.metadata,json,platform,sys; print(json.dumps({"version":platform.python_version(),"sys_version":sys.version,"pywin32":importlib.metadata.version("pywin32")}))'
+  $pythonMetadata = $pyInfo | ConvertFrom-Json -ErrorAction Stop
+  $report.python.version = [string]$pythonMetadata.sys_version
+  $report.python.pywin32Version = [string]$pythonMetadata.pywin32
+  $report.python.basePrefix = [string](& $script:pythonExe -c 'import sys; print(sys.base_prefix)')
+  Invoke-Test 'pinned-python-and-pywin32' {
+    if ($pythonMetadata.version -ne '3.11.9') { throw ('Expected Python 3.11.9, got ' + $pythonMetadata.version) }
+    if ($pythonMetadata.pywin32 -ne '306') { throw ('Expected pywin32 306, got ' + $pythonMetadata.pywin32) }
+    'Python ' + $pythonMetadata.sys_version + '; pywin32=' + $pythonMetadata.pywin32
+  }
+  $pythonServiceCandidate = & $script:pythonExe -c 'import pathlib,win32; root=pathlib.Path(win32.__file__).resolve().parent; matches=[p for p in root.rglob("*") if p.is_file() and p.name.lower()=="pythonservice.exe"]; print(matches[0] if matches else "")'
+  $script:pythonServiceExe = ([string]$pythonServiceCandidate).Trim()
+  $report.python.pythonServiceExe = $script:pythonServiceExe
+  Invoke-Test 'pythonservice-exe-resource-discovery' {
+    if (-not $script:pythonServiceExe -or -not (Test-Path -LiteralPath $script:pythonServiceExe -PathType Leaf)) { throw 'pywin32 wheel did not provide pythonservice.exe.' }
+    'exact resource image=' + $script:pythonServiceExe
+  }
+  if (-not $script:pythonServiceExe) { throw 'Cannot proceed without the exact pywin32 pythonservice.exe resource.' }
+  $script:eventMarker = 'VX-DIAG-HARNESS-' + [guid]::NewGuid().ToString('N')
+  $eventPath = $script:sourcePath
+  if (Test-Path -LiteralPath $eventPath) {
+    $existing = Get-ItemProperty -LiteralPath $eventPath -ErrorAction Stop
+    if ([string]$existing.EventMessageFile -ine $script:pythonServiceExe -or [int]$existing.TypesSupported -ne 7) {
+      throw 'Pre-existing Python Service Event Log source does not match exact test resource; refusing modification.'
+    }
+    $report.eventLog.preexistingSourcePreserved = $true
+  } else {
+    New-Item -Path $eventPath -ErrorAction Stop | Out-Null
+    $script:sourceCreatedByTest = $true
+    New-ItemProperty -Path $eventPath -Name EventMessageFile -Value $script:pythonServiceExe -PropertyType String -ErrorAction Stop | Out-Null
+    New-ItemProperty -Path $eventPath -Name TypesSupported -Value 7 -PropertyType DWord -ErrorAction Stop | Out-Null
+  }
+  $report.eventLog.messageFile = $script:pythonServiceExe
+  $report.eventLog.createdByTest = $script:sourceCreatedByTest
+  Invoke-Test 'event-log-source-registration' {
+    $current = Get-ItemProperty -LiteralPath $eventPath -ErrorAction Stop
+    if ([string]$current.EventMessageFile -ine $script:pythonServiceExe -or [int]$current.TypesSupported -ne 7) { throw 'Python Service Event Log source values mismatch.' }
+    'EventMessageFile=' + $current.EventMessageFile + '; TypesSupported=' + $current.TypesSupported + '; createdByTest=' + $script:sourceCreatedByTest
+  }
+  $uniqueSourceName = 'VxDiagHarness' + [guid]::NewGuid().ToString('N').Substring(0, 12)
+  $uniqueSourcePath = 'HKLM:\SYSTEM\CurrentControlSet\Services\EventLog\Application\' + $uniqueSourceName
+  $uniqueSourceOwned = $false
+  Invoke-Test 'event-log-owned-source-create-remove-and-preserve' {
+    Set-EventSource $uniqueSourcePath $script:pythonServiceExe $uniqueSourceName
+    $uniqueSourceOwned = $true
+    $preexistingSentinelName = 'VxDiagPreserve' + [guid]::NewGuid().ToString('N').Substring(0, 12)
+    $sentinelRegistryPath = 'HKLM:\SYSTEM\CurrentControlSet\Services\EventLog\Application\' + $preexistingSentinelName
+    Set-EventSource $sentinelRegistryPath $script:pythonServiceExe $preexistingSentinelName
+    $sentinelOwned = $true
+    $removed = Remove-OwnedEventSource $uniqueSourcePath $script:pythonServiceExe $uniqueSourceName $uniqueSourceOwned
+    if (-not $removed -or (Test-Path -LiteralPath $uniqueSourcePath)) { throw 'Harness-owned source was not removed.' }
+    $preserved = Remove-OwnedEventSource $sentinelRegistryPath $script:pythonServiceExe $preexistingSentinelName $false
+    if ($preserved -or -not (Test-Path -LiteralPath $sentinelRegistryPath)) { throw 'Cleanup removed a source not owned by that cleanup scope.' }
+    $null = Remove-OwnedEventSource $sentinelRegistryPath $script:pythonServiceExe $preexistingSentinelName $sentinelOwned
+    'owned test source removed; source outside owner scope remained until its separate cleanup'
+  }
+  $script:eventSourceOwnedForCleanup = $script:sourceCreatedByTest
+  New-Item -ItemType Directory -Path $script:diagPath -ErrorAction Stop | Out-Null
+  $script:probeUserPassword = ([guid]::NewGuid().ToString('N') + '!aA9')
+  $script:probeUserSecurePassword = ConvertTo-SecureString $script:probeUserPassword -AsPlainText -Force
+  $existingProbeUser = Get-LocalUser -Name $script:probeUser -ErrorAction SilentlyContinue
+  if ($existingProbeUser) { throw 'Random unauthorized-write test user already exists; refusing to modify it.' }
+  $null = New-LocalUser -Name $script:probeUser -Password $script:probeUserSecurePassword -Description 'Disposable diagnostic harness ACL test identity' -AccountNeverExpires -PasswordNeverExpires -ErrorAction Stop
+  $script:probeUserCreatedByTest = $true
+  $probeSid = (Get-LocalUser -Name $script:probeUser).SID.Value
+  $script:serviceName = 'VxDiagHarness' + [guid]::NewGuid().ToString('N').Substring(0, 10)
+  if (Get-Service -Name $script:serviceName -ErrorAction SilentlyContinue) { throw 'Random harmless service name already exists; refusing to modify it.' }
+  Start-HarmlessServiceFixture
+  $script:serviceInstallAttempted = $true
+  $installOutput = @(& $script:pythonExe $script:serviceScript install 2>&1 | ForEach-Object { [string]$_ })
+  $installExit = $LASTEXITCODE
+  $serviceInfo = Get-CimInstance Win32_Service -Filter ("Name='{0}'" -f $script:serviceName) -ErrorAction SilentlyContinue
+  Invoke-Test 'harmless-service-register-and-account' {
+    if ($installExit -ne 0 -or -not $serviceInfo) { throw ('pywin32 test service install failed; exit=' + $installExit + '; output=' + ($installOutput -join ' ')) }
+    if ([string]$serviceInfo.PathName -notmatch [regex]::Escape($script:pythonServiceExe)) { throw 'New service image does not match the exact selected pywin32 service host.' }
+    $serviceRegistryPath = 'HKLM:\SYSTEM\CurrentControlSet\Services\' + $script:serviceName
+    New-ItemProperty -Path $serviceRegistryPath -Name VxDiagnosticHarnessOwner -Value $script:serviceOwnershipMarker -PropertyType String -ErrorAction Stop | Out-Null
+    $script:serviceInstalledByTest = $true
+    $virtualAccount = 'NT SERVICE\' + $script:serviceName
+    $configOutput = @(& sc.exe config $script:serviceName 'obj=' $virtualAccount 'password=' '' 'start=' 'demand' 2>&1 | ForEach-Object { [string]$_ })
+    if ($LASTEXITCODE -ne 0) { throw ('Could not assign only the newly-created test service its own virtual identity: ' + ($configOutput -join ' ')) }
+    $script:serviceSid = ([Security.Principal.NTAccount]::new($virtualAccount)).Translate([Security.Principal.SecurityIdentifier]).Value
+    $serviceRegistryPath = 'HKLM:\SYSTEM\CurrentControlSet\Services\' + $script:serviceName
+    New-ItemProperty -Path $serviceRegistryPath -Name Environment -Value @('PATH=' + $report.python.basePrefix) -PropertyType MultiString -Force -ErrorAction Stop | Out-Null
+    $script:cleanup.serviceAccount = $virtualAccount
+    $script:cleanup.serviceSid = $script:serviceSid
+    $script:cleanup.serviceSpecificPath = $report.python.basePrefix
+    $serviceInfo = Get-CimInstance Win32_Service -Filter ("Name='{0}'" -f $script:serviceName) -ErrorAction Stop
+    if ([string]$serviceInfo.StartName -ine $virtualAccount) { throw 'SCM account does not match the dedicated test virtual identity.' }
+    'service=' + $script:serviceName + '; account=' + $serviceInfo.StartName + '; SID=' + $script:serviceSid
+  }
+  if (-not $script:serviceSid) { throw 'Cannot continue ACL test without the disposable service SID.' }
+  $allowedSids = @('S-1-5-18', 'S-1-5-32-544', $script:serviceSid) | Sort-Object -Unique
+  $report.diagnosticDirectory.allowedSids = $allowedSids
+  Set-ExactDiagnosticAcl $script:diagPath $true $allowedSids
+  $report.diagnosticDirectory.aclVerified = $true
+  Invoke-Test 'diagnostic-directory-exact-acl' {
+    Assert-ExactDiagnosticAcl $script:diagPath $allowedSids $true
+    $rules = @( (Get-Acl -LiteralPath $script:diagPath).GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) )
+    $required = @('S-1-5-18', 'S-1-5-32-544', $script:serviceSid) | Sort-Object -Unique
+    $actual = @($rules | ForEach-Object { $_.IdentityReference.Value } | Sort-Object -Unique)
+    if (($actual -join ',') -cne ($required -join ',')) { throw 'Directory permissions differ from the exact SYSTEM, Administrators and test service SID allowlist.' }
+    'exact protected DACL verified; no broad Users/Everyone ACEs'
+  }
+  Invoke-Test 'procmon-same-image-unrelated-pid-exclusion-fixture' { Test-ProcmonSameImagePidExclusion }
+  $servicePathName = [string]$serviceInfo.PathName
+  if ($servicePathName -match '^\s*"([^"]+)"') { $serviceImage = [IO.Path]::GetFullPath($Matches[1]) }
+  elseif ($servicePathName -match '^\s*(\S+\.exe)(?:\s|$)') { $serviceImage = [IO.Path]::GetFullPath($Matches[1]) }
+  else { throw 'SCM test service ImagePath is ambiguous.' }
+  if ($serviceImage -ine $script:pythonServiceExe) { throw ('SCM did not register the exact selected pythonservice.exe: ' + $serviceImage) }
+  $report.service.image = $serviceImage
+  Invoke-Test 'service-file-write-through-restricted-acl' {
+    $startTime = [DateTimeOffset]::UtcNow.ToString('o')
+    $script:wmiSourceId = 'VxDiagnosticHarness-' + [guid]::NewGuid().ToString('N')
+    Register-WmiEvent -Query "SELECT * FROM Win32_ProcessStartTrace WHERE ProcessName = 'pythonservice.exe' OR ProcessName = 'python.exe'" -SourceIdentifier $script:wmiSourceId -ErrorAction Stop | Out-Null
+    $procmonZip = Join-Path $script:diagPath 'ProcessMonitor.zip'
+    $procmonTool = Join-Path $script:diagPath 'procmon-tool'
+    Invoke-WebRequest -Uri 'https://download.sysinternals.com/files/ProcessMonitor.zip' -OutFile $procmonZip -UseBasicParsing -ErrorAction Stop
+    Expand-Archive -LiteralPath $procmonZip -DestinationPath $procmonTool -Force
+    $script:procmonExe = Join-Path $procmonTool 'Procmon64.exe'
+    if (-not (Test-Path -LiteralPath $script:procmonExe -PathType Leaf)) { throw 'Sysinternals archive did not contain Procmon64.exe.' }
+    $signature = Get-AuthenticodeSignature -FilePath $script:procmonExe
+    if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch '(?i)Microsoft Corporation') { throw 'Procmon Authenticode signature was not verified.' }
+    if (Get-Process -Name Procmon64 -ErrorAction SilentlyContinue) { throw 'An unexpected pre-existing Procmon64 process is present; refusing to terminate it.' }
+    $script:procmonStarted = $true
+    $procmonProcess = Start-Process -FilePath $script:procmonExe -ArgumentList @('/AcceptEula', '/Quiet', '/Minimized', '/NoFilter', '/BackingFile', ('"' + $script:pmlPath + '"')) -WindowStyle Hidden -PassThru
+    $readyDeadline = [DateTime]::UtcNow.AddSeconds(30)
+    while ([DateTime]::UtcNow -lt $readyDeadline -and (-not (Test-Path -LiteralPath $script:pmlPath) -or (Get-Item -LiteralPath $script:pmlPath).Length -le 0)) {
+      if ($procmonProcess.HasExited) { throw ('Procmon exited before creating its backing trace; exit=' + $procmonProcess.ExitCode) }
+      Start-Sleep -Milliseconds 250
+    }
+    if (-not (Test-Path -LiteralPath $script:pmlPath) -or (Get-Item -LiteralPath $script:pmlPath).Length -le 0) { throw 'Procmon backing file did not become ready.' }
+    Write-DurableText $script:sentinelPath 'capture-active-sentinel'
+    Remove-Item -LiteralPath $script:sentinelPath -Force
+    Start-Service -Name $script:serviceName -ErrorAction Stop
+    $deadline = [DateTime]::UtcNow.AddSeconds(30)
+    do {
+      $currentService = Get-CimInstance Win32_Service -Filter ("Name='{0}'" -f $script:serviceName) -ErrorAction SilentlyContinue
+      if ($currentService -and $currentService.State -eq 'Running' -and [int]$currentService.ProcessId -gt 0) { break }
+      Start-Sleep -Milliseconds 250
+    } while ([DateTime]::UtcNow -lt $deadline)
+    if (-not $currentService -or $currentService.State -ne 'Running' -or [int]$currentService.ProcessId -le 0) { throw 'Harmless test service did not reach Running with an SCM PID.' }
+    $script:scmPid = [int]$currentService.ProcessId
+    $report.service.processId = $script:scmPid
+    $deadline = [DateTime]::UtcNow.AddSeconds(20)
+    $serviceReadyPath = Join-Path $script:diagPath 'service-started.json'
+    $childReadyPath = Join-Path $script:diagPath 'child-started.json'
+    while ([DateTime]::UtcNow -lt $deadline -and (-not (Test-Path $serviceReadyPath) -or -not (Test-Path $childReadyPath))) { Start-Sleep -Milliseconds 200 }
+    if (-not (Test-Path $serviceReadyPath) -or -not (Test-Path $childReadyPath)) { throw 'Test service did not write readiness evidence or spawn its harmless child.' }
+    $servicePayload = Get-Content -LiteralPath $serviceReadyPath -Raw | ConvertFrom-Json
+    $childPayload = Get-Content -LiteralPath $childReadyPath -Raw | ConvertFrom-Json
+    $script:childPid = [int]$childPayload.pid
+    $report.service.childProcessId = $script:childPid
+    $proc = Get-CimInstance Win32_Process -Filter ("ProcessId={0}" -f $script:scmPid) -ErrorAction Stop
+    $ownerResult = Invoke-CimMethod -InputObject $proc -MethodName GetOwner -ErrorAction Stop
+    $ownerSidResult = Invoke-CimMethod -InputObject $proc -MethodName GetOwnerSid -ErrorAction Stop
+    $actualOwner = if ($ownerResult.Domain) { $ownerResult.Domain + '\' + $ownerResult.User } else { [string]$ownerResult.User }
+    if ([int]$ownerSidResult.ReturnValue -ne 0 -or [string]$ownerSidResult.Sid -cne $script:serviceSid -or $actualOwner -ine ('NT SERVICE\' + $script:serviceName)) {
+      throw ('Live harmless service process account/SID mismatch: account=' + $actualOwner + '; SID=' + [string]$ownerSidResult.Sid)
+    }
+    $report.service.actualTokenAccount = $actualOwner
+    $report.diagnosticDirectory.serviceWriteVerified = $true
+    Assert-ExactDiagnosticAcl $serviceReadyPath $allowedSids $false
+    'service identity wrote readiness file; SCM PID=' + $script:scmPid + '; child PID=' + $script:childPid + '; actual token SID=' + $script:serviceSid
+  }
+  if ($script:procmonStarted) {
+    $script:unrelatedProcess = Start-Process -FilePath $script:pythonServiceExe -PassThru -WindowStyle Hidden
+    $script:unrelatedPid = [int]$script:unrelatedProcess.Id
+    $report.service.unrelatedPid = $script:unrelatedPid
+    $null = $script:unrelatedProcess.WaitForExit(10000)
+    if (-not $script:unrelatedProcess.HasExited) { $script:unrelatedProcess.Kill(); $script:unrelatedProcess.WaitForExit(5000) | Out-Null }
+  }
+  Invoke-Test 'unauthorized-identity-write-denied' {
+    $script:probeExe = Join-Path $env:RUNNER_TEMP ('unauthorized-write-probe-' + [guid]::NewGuid().ToString('N') + '.ps1')
+    $probeCode = @'
+param([string]$Target)
+try { [IO.File]::WriteAllText($Target, 'UNAUTHORIZED_WRITE'); exit 21 }
+catch [System.UnauthorizedAccessException] { exit 0 }
+catch [System.Security.SecurityException] { exit 0 }
+catch { exit 22 }
+'@
+    Write-DurableText $script:probeExe $probeCode
+    $target = Join-Path $script:diagPath 'unauthorized-write.txt'
+    $cred = [pscredential]::new($script:probeUser, $script:probeUserSecurePassword)
+    $child = Start-Process -FilePath (Get-Command pwsh.exe -ErrorAction Stop).Source -Credential $cred -LoadUserProfile -ArgumentList @('-NoProfile', '-File', ('"' + $script:probeExe + '"'), ('"' + $target + '"')) -Wait -PassThru -WindowStyle Hidden
+    if ($child.ExitCode -ne 0 -or (Test-Path -LiteralPath $target)) { throw ('Unauthorized user write was not denied; child exit=' + $child.ExitCode) }
+    $report.diagnosticDirectory.unauthorizedWriteDenied = $true
+    'local non-admin identity received access denied; no target file created'
+  }
+  Invoke-Test 'wmi-scm-procmon-pid-attribution' {
+    $process = Get-CimInstance Win32_Process -Filter ("ProcessId={0}" -f $script:scmPid) -ErrorAction Stop
+    if ([int]$process.ProcessId -ne $script:scmPid) { throw 'SCM PID did not resolve to a live process.' }
+    $unrelatedInfo = Get-CimInstance Win32_Process -Filter ("ProcessId={0}" -f $script:unrelatedPid) -ErrorAction SilentlyContinue
+    if ($unrelatedInfo -and [string]$unrelatedInfo.ExecutablePath -ine $script:pythonServiceExe) { throw 'Unrelated PID did not use the same pythonservice.exe image.' }
+    $stopOutput = @(& $script:procmonExe '/Terminate' 2>&1 | ForEach-Object { [string]$_ })
+    $script:procmonStarted = $false
+    if ($LASTEXITCODE -ne 0) { throw ('Procmon stop returned ' + $LASTEXITCODE) }
+    $exportArgs = @('/AcceptEula', '/Quiet', '/OpenLog', ('"' + $script:pmlPath + '"'), '/SaveAs', ('"' + $script:fullCsvPath + '"'))
+    $export = Start-Process -FilePath $script:procmonExe -ArgumentList $exportArgs -WindowStyle Hidden -Wait -PassThru
+    if ($export.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $script:fullCsvPath)) { throw ('Procmon CSV export failed: exit=' + $export.ExitCode) }
+    $summary = Get-ProcmonCsvPath $script:pythonServiceExe $script:sentinelPath @([string]$script:scmPid)
+    $report.service.processFilterRoots = @($summary.rootPids)
+    $wmiRecords = Receive-HarnessWmiEvents
+    Write-DurableText $script:wmiEvidencePath ($wmiRecords | ConvertTo-Json -Depth 6)
+    $report.service.wmiPids = @($wmiRecords | ForEach-Object { [string]$_.processId } | Sort-Object -Unique)
+    $rootMatches = @($summary.rootPids | Where-Object { [int]$_ -eq $script:scmPid })
+    if ($rootMatches.Count -ne 1 -or @($summary.rootPids).Count -ne 1) { throw ('Procmon roots did not equal the exact SCM PID; roots=' + (@($summary.rootPids) -join ',')) }
+    if (@($summary.rootPids | Where-Object { [int]$_ -eq $script:unrelatedPid }).Count -gt 0 -or @($summary.processTreePids | Where-Object { [int]$_ -eq $script:unrelatedPid }).Count -gt 0) {
+      throw ('Unrelated same-image PID was incorrectly included by process attribution: ' + $script:unrelatedPid)
+    }
+    if (@($summary.processTreePids | Where-Object { [int]$_ -eq $script:childPid }).Count -ne 1) { throw 'Procmon PID tree did not include the harmless service child process.' }
+    if (-not $summary.captureSentinelObserved) { throw 'Procmon filter did not observe the capture sentinel.' }
+    if (@($wmiRecords | Where-Object { [int]$_.processId -eq $script:scmPid }).Count -eq 0 -or @($wmiRecords | Where-Object { [int]$_.processId -eq $script:childPid }).Count -eq 0) { throw 'WMI start events did not independently observe SCM and child PIDs.' }
+    'SCM PID=' + $script:scmPid + '; WMI PIDs=' + ($report.service.wmiPids -join ',') + '; Procmon roots=' + (@($summary.rootPids) -join ',') + '; child=' + $script:childPid + '; unrelated same-image PID excluded=' + $script:unrelatedPid
+  }
+  Invoke-Test 'event-log-report-from-harmless-service' {
+    $deadline = [DateTime]::UtcNow.AddSeconds(20)
+    $found = $false
+    do {
+      $events = @(Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = $script:sourceName; StartTime = [DateTime]::UtcNow.AddMinutes(-15) } -ErrorAction SilentlyContinue | Select-Object -First 100)
+      if (@($events | Where-Object { $_.Message -and $_.Message.Contains($script:eventMarker) }).Count -gt 0) { $found = $true; break }
+      Start-Sleep -Milliseconds 500
+    } while ([DateTime]::UtcNow -lt $deadline)
+    if (-not $found) { throw 'Service-account pywin32 Event Log message was not observed from the registered Python Service source.' }
+    $report.eventLog.eventObserved = $true
+    'Application event from Python Service contains the unique synthetic harness marker'
+  }
+  Invoke-Test 'secret-scan-and-write-failure-contract' {
+    $utf8Path = Join-Path $script:diagPath 'scan-utf8.txt'
+    $utf16Path = Join-Path $script:diagPath 'scan-utf16.txt'
+    $binaryPath = Join-Path $script:diagPath 'scan-binary.bin'
+    $prefix = 'A' * 65530
+    Write-DurableText $utf8Path ($prefix + $script:syntheticSecret + ' tail')
+    [IO.File]::WriteAllText($utf16Path, ('wide:' + $script:syntheticSecret), [Text.Encoding]::Unicode)
+    $binary = [byte[]]([Text.Encoding]::UTF8.GetBytes(('B' * 65520 + $script:syntheticSecret)) + [Text.Encoding]::Unicode.GetBytes($script:syntheticSecret))
+    [IO.File]::WriteAllBytes($binaryPath, $binary)
+    $report.evidence.scanTextUtf8Detected = Test-FileContainsSecret $utf8Path $script:syntheticSecret
+    $report.evidence.scanTextUtf16Detected = Test-FileContainsSecret $utf16Path $script:syntheticSecret
+    $report.evidence.scanBinaryDetected = Test-FileContainsSecret $binaryPath $script:syntheticSecret
+    if (-not $report.evidence.scanTextUtf8Detected -or -not $report.evidence.scanTextUtf16Detected -or -not $report.evidence.scanBinaryDetected) {
+      throw 'Streaming scan missed a synthetic secret in UTF-8, UTF-16 or binary evidence.'
+    }
+    Remove-Item -LiteralPath $utf8Path, $utf16Path, $binaryPath -Force
+    try { Write-DiagnosticRecord (Join-Path $script:diagPath 'missing-parent\failure.json') '{}' } catch {
+      if ([string]$_.Exception.Message -notmatch '^DIAGNOSTIC_WRITE_FAILED:') { throw 'Diagnostic write failure was not reported with the clear error prefix.' }
+    }
+    if (-not $script:writeFailureObserved) { throw 'Injected diagnostic write failure was not surfaced.' }
+    $report.evidence.writeFailureWasClear = $true
+    'UTF-8/UTF-16/binary secret scan detected across chunk boundary; injected file write failure returned DIAGNOSTIC_WRITE_FAILED'
+  }
+} catch {
+  $script:failures.Add('harness-abort: ' + $_.Exception.GetType().Name + ': ' + ([string]$_.Exception.Message -replace '[\r\n]+', ' '))
+  Write-Error ('Harness stopped safely: ' + $_.Exception.GetType().Name + ': ' + $_.Exception.Message) -ErrorAction Continue
+} finally {
+  if ($script:unrelatedProcess) {
+    try {
+      if (-not $script:unrelatedProcess.HasExited) { $script:unrelatedProcess.Kill(); $script:unrelatedProcess.WaitForExit(5000) | Out-Null }
+      if (-not $script:unrelatedProcess.HasExited) { throw 'Disposable same-image process did not exit after cleanup.' }
+      $script:cleanup.unrelatedProcessRemoved = $true
+    } catch { $script:failures.Add('cleanup-unrelated-process: ' + $_.Exception.GetType().Name) }
+  }
+  try {
+    if ($script:procmonStarted -and $script:procmonExe) {
+      $null = & $script:procmonExe '/Terminate' 2>&1
+      $script:procmonStarted = $false
+    }
+  } catch { $script:failures.Add('cleanup-procmon: ' + $_.Exception.GetType().Name) }
+  if ($script:serviceInstallAttempted) {
+    try {
+      $running = Get-Service -Name $script:serviceName -ErrorAction SilentlyContinue
+      if ($running) {
+        $serviceRegistryPath = 'HKLM:\SYSTEM\CurrentControlSet\Services\' + $script:serviceName
+        $owned = $false
+        if ($script:serviceInstalledByTest -and (Test-Path -LiteralPath $serviceRegistryPath)) {
+          $serviceKey = Get-ItemProperty -LiteralPath $serviceRegistryPath -ErrorAction Stop
+          $currentInfo = Get-CimInstance Win32_Service -Filter ("Name='{0}'" -f $script:serviceName) -ErrorAction Stop
+          $owned = ([string]$serviceKey.VxDiagnosticHarnessOwner -ceq $script:serviceOwnershipMarker) -and
+            ([string]$currentInfo.PathName).IndexOf($script:pythonServiceExe, [StringComparison]::OrdinalIgnoreCase) -ge 0
+        }
+        if (-not $owned) {
+          $script:cleanup.servicePreservedNotProvenOwned = $true
+        } else {
+          if ($running.Status -ne 'Stopped') { Stop-Service -Name $script:serviceName -Force -ErrorAction Stop }
+          $deadline = [DateTime]::UtcNow.AddSeconds(20)
+          do { $running = Get-Service -Name $script:serviceName -ErrorAction SilentlyContinue; if (-not $running -or $running.Status -eq 'Stopped') { break }; Start-Sleep -Milliseconds 250 } while ([DateTime]::UtcNow -lt $deadline)
+          if (Get-Service -Name $script:serviceName -ErrorAction SilentlyContinue) {
+            $null = & $script:pythonExe $script:serviceScript remove 2>&1
+            if ($LASTEXITCODE -ne 0 -and (Get-Service -Name $script:serviceName -ErrorAction SilentlyContinue)) { $null = & sc.exe delete $script:serviceName }
+          }
+          $deadline = [DateTime]::UtcNow.AddSeconds(20)
+          do { $remaining = Get-Service -Name $script:serviceName -ErrorAction SilentlyContinue; if (-not $remaining) { break }; Start-Sleep -Milliseconds 250 } while ([DateTime]::UtcNow -lt $deadline)
+          if (Get-Service -Name $script:serviceName -ErrorAction SilentlyContinue) { throw 'Disposable service remains after cleanup.' }
+          $script:cleanup.serviceRemoved = $true
+          $report.service.cleanupRemoved = $true
+        }
+      } else {
+        $serviceRegistryPath = 'HKLM:\SYSTEM\CurrentControlSet\Services\' + $script:serviceName
+        if (Test-Path -LiteralPath $serviceRegistryPath) {
+          $remainingKey = Get-ItemProperty -LiteralPath $serviceRegistryPath -ErrorAction Stop
+          if ([string]$remainingKey.VxDiagnosticHarnessOwner -ceq $script:serviceOwnershipMarker) {
+            throw 'Owned disposable service registry key remains after service removal.'
+          }
+          $script:cleanup.serviceRegistryKeyPreservedNotProvenOwned = $true
+        }
+        $script:cleanup.serviceRemoved = $true
+        $report.service.cleanupRemoved = $true
+      }
+    } catch { $script:failures.Add('cleanup-service: ' + $_.Exception.GetType().Name + ': ' + ([string]$_.Exception.Message -replace '[\r\n]+', ' ')) }
+  }
+  if ($script:probeUserCreatedByTest) {
+    try {
+      Remove-LocalUser -Name $script:probeUser -ErrorAction Stop
+      if (Get-LocalUser -Name $script:probeUser -ErrorAction SilentlyContinue) { throw 'Temporary unauthorized-write account remains.' }
+      $script:cleanup.probeUserRemoved = $true
+      $script:probeUserPassword = $null
+      $script:probeUserSecurePassword = $null
+    } catch { $script:failures.Add('cleanup-probe-user: ' + $_.Exception.GetType().Name) }
+  }
+  try {
+    if ($script:wmiSourceId) { Unregister-Event -SourceIdentifier $script:wmiSourceId -ErrorAction SilentlyContinue; Get-Event -SourceIdentifier $script:wmiSourceId -ErrorAction SilentlyContinue | Remove-Event -ErrorAction SilentlyContinue }
+  } catch { $script:failures.Add('cleanup-wmi-subscription: ' + $_.Exception.GetType().Name) }
+  foreach ($ownedSource in @($script:cleanupActions | Where-Object { $_.resource -eq 'event-source' -and $_.createdByTest -and -not $_.removed })) {
+    try {
+      $null = Remove-OwnedEventSource $ownedSource.path $ownedSource.messageFile $ownedSource.name $true
+    } catch { $script:failures.Add('cleanup-owned-test-source: ' + $_.Exception.GetType().Name + ': ' + $_.Exception.Message) }
+  }
+  $script:cleanup.testEventSourcesCreated = @($script:cleanupActions | Where-Object { $_.resource -eq 'event-source' -and $_.createdByTest }).Count
+  $script:cleanup.testEventSourcesRemoved = @($script:cleanupActions | Where-Object { $_.resource -eq 'event-source' -and $_.createdByTest -and $_.removed }).Count
+  $script:cleanup.testEventSourceCleanupVerified = ($script:cleanup.testEventSourcesCreated -eq $script:cleanup.testEventSourcesRemoved)
+  if (-not $script:cleanup.testEventSourceCleanupVerified) { $script:failures.Add('cleanup-test-event-sources: one or more harness-owned Event Log sources remain') }
+  try {
+    $removedSource = Remove-OwnedEventSource $script:sourcePath $script:pythonServiceExe $script:sourceName $script:sourceCreatedByTest
+    $script:cleanup.pythonServiceSourceRemoved = [bool]$removedSource
+    $script:cleanup.pythonServiceSourcePreservedWhenPreexisting = (-not $script:sourceCreatedByTest -and (Test-Path -LiteralPath $script:sourcePath))
+    $report.eventLog.cleanupRemovedOwnedSource = [bool]$removedSource
+    $sourceCleanupVerified = if ($script:sourceCreatedByTest) { [bool]$removedSource -and -not (Test-Path -LiteralPath $script:sourcePath) } else { (Test-Path -LiteralPath $script:sourcePath) }
+    Add-TestResult 'python-service-source-cleanup' $sourceCleanupVerified $(if ($script:sourceCreatedByTest) { 'test-created source removed after service cleanup' } else { 'pre-existing matching source preserved' })
+  } catch {
+    $script:failures.Add('cleanup-python-event-source: ' + $_.Exception.GetType().Name + ': ' + $_.Exception.Message)
+    Add-TestResult 'python-service-source-cleanup' $false ('cleanup error: ' + $_.Exception.GetType().Name)
+  }
+  try {
+    if ($script:procmonExe -and (Test-Path -LiteralPath $script:pmlPath) -and -not (Test-Path -LiteralPath $script:fullCsvPath)) {
+      $export = Start-Process -FilePath $script:procmonExe -ArgumentList @('/AcceptEula', '/Quiet', '/OpenLog', ('"' + $script:pmlPath + '"'), '/SaveAs', ('"' + $script:fullCsvPath + '"')) -WindowStyle Hidden -Wait -PassThru
+      if ($export.ExitCode -eq 0 -and (Test-Path -LiteralPath $script:fullCsvPath)) {
+        $filterScript = Join-Path $env:GITHUB_WORKSPACE 'scripts\mt5-bridge\filter_procmon_process_tree.py'
+        $hints = if ($script:scmPid) { @([int]$script:scmPid) } else { @() }
+        Write-DurableText $script:pidHintsPath (ConvertTo-Json -InputObject ([int[]]$hints) -Compress)
+        $filterResult = @(& $script:pythonExe $filterScript $script:fullCsvPath $script:filteredCsvPath $script:pythonServiceExe $script:sentinelPath $script:pidHintsPath 2>&1 | ForEach-Object { [string]$_ })
+        $script:cleanup.postFailureFilteredEvidenceCreated = ($LASTEXITCODE -eq 0 -and (Test-Path $script:filteredCsvPath))
+      }
+    }
+  } catch { $script:failures.Add('cleanup-final-evidence: ' + $_.Exception.GetType().Name) }
+  Remove-Item -LiteralPath (Join-Path $script:diagPath 'procmon-tool') -Recurse -Force -ErrorAction SilentlyContinue
+  Remove-Item -LiteralPath (Join-Path $script:diagPath 'ProcessMonitor.zip') -Force -ErrorAction SilentlyContinue
+  Remove-Item -LiteralPath $script:fullCsvPath, $script:pidHintsPath, $script:probeExe -Force -ErrorAction SilentlyContinue
+  try {
+    if (Test-Path -LiteralPath $script:diagPath) {
+      $pmlExists = Test-Path -LiteralPath $script:pmlPath -PathType Leaf
+      if ($pmlExists) { $report.evidence.pmlSha256 = (Get-FileHash -LiteralPath $script:pmlPath -Algorithm SHA256).Hash }
+      $textExtensions = @('.json', '.jsonl', '.csv', '.txt', '.log', '.xml', '.py', '.ps1', '.yaml', '.yml', '.md', '.ini', '.config', '.bat', '.cmd')
+      foreach ($file in Get-ChildItem -LiteralPath $script:diagPath -File -Recurse -Force) {
+        if (-not (Test-FileContainsSecret $file.FullName $script:syntheticSecret)) { continue }
+        if ($file.Extension.ToLowerInvariant() -in $textExtensions) {
+          $bytes = [IO.File]::ReadAllBytes($file.FullName)
+          $utf8 = [Text.Encoding]::UTF8.GetString($bytes)
+          $utf16 = [Text.Encoding]::Unicode.GetString($bytes)
+          $useUtf16 = ($bytes.Length -ge 2 -and $bytes[0] -eq 0xff -and $bytes[1] -eq 0xfe) -or
+            ($utf16.Contains($script:syntheticSecret) -and -not $utf8.Contains($script:syntheticSecret))
+          $content = if ($useUtf16) { $utf16 } else { $utf8 }
+          Write-DurableText $file.FullName ($content.Replace($script:syntheticSecret, '[REDACTED]'))
+          $script:cleanup.syntheticSecretsRedacted++
+          if (Test-FileContainsSecret $file.FullName $script:syntheticSecret) { throw ('Secret remained after text sanitization: ' + $file.Name) }
+        } else {
+          Remove-Item -LiteralPath $file.FullName -Force -ErrorAction Stop
+          $script:cleanup.binaryWithSyntheticSecretRemoved = $true
+        }
+      }
+      $machinePathAfter = [Environment]::GetEnvironmentVariable('Path', 'Machine')
+      $script:cleanup.machinePathUnchanged = ($machinePathAfter -ceq $script:machinePathBefore)
+      if (-not $script:cleanup.machinePathUnchanged) { $script:failures.Add('machine-path: machine-wide PATH changed during harness; investigate disposable runner') }
+      $requiredEvidence = @($script:filteredCsvPath, $script:summaryPath, $script:wmiEvidencePath)
+      $evidenceSurvived = @($requiredEvidence | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf }).Count -eq $requiredEvidence.Count
+      $report.evidence.survivesCleanup = [bool]$evidenceSurvived
+      $script:cleanup.runnerTempEvidenceDirectory = $script:diagPath
+      $script:cleanup.includedEvidenceHashesMatch = [bool]$evidenceSurvived
+      $script:cleanup.pmlSha256 = $report.evidence.pmlSha256
+      if (-not $evidenceSurvived) { $script:failures.Add('evidence-survival: filtered evidence missing after normal cleanup') }
+      $report.cleanup = $script:cleanup
+      $report.tests = @($script:tests.ToArray())
+      $report.failures = @($script:failures.ToArray())
+      $report.evidence.pmlExcludedFromArtifact = $true
+      Write-DurableText $script:reportPath ($report | ConvertTo-Json -Depth 12)
+
+      $manifestFiles = @()
+      foreach ($file in @($script:filteredCsvPath, $script:summaryPath, $script:wmiEvidencePath, $script:reportPath)) {
+        if (Test-Path -LiteralPath $file -PathType Leaf) {
+          $item = Get-Item -LiteralPath $file
+          $manifestFiles += [ordered]@{ path = $item.Name; bytes = [long]$item.Length; sha256 = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash }
+        }
+      }
+      $hashesMatch = ($manifestFiles.Count -eq 4)
+      foreach ($entry in $manifestFiles) {
+        $path = Join-Path $script:diagPath $entry.path
+        if (-not (Test-Path -LiteralPath $path) -or (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -cne $entry.sha256) { $hashesMatch = $false }
+      }
+      if (-not $hashesMatch) {
+        $script:failures.Add('evidence-manifest: included file hashes did not match immediately before manifest write')
+        $report.evidence.survivesCleanup = $false
+        $report.cleanup.includedEvidenceHashesMatch = $false
+        $report.failures = @($script:failures.ToArray())
+        Write-DurableText $script:reportPath ($report | ConvertTo-Json -Depth 12)
+        $reportEntry = @($manifestFiles | Where-Object { $_.path -eq 'validation-report.json' } | Select-Object -First 1)
+        if ($reportEntry.Count -gt 0) {
+          $reportEntry[0].sha256 = (Get-FileHash -LiteralPath $script:reportPath -Algorithm SHA256).Hash
+          $reportEntry[0].bytes = (Get-Item -LiteralPath $script:reportPath).Length
+        }
+      }
+      $manifest = [ordered]@{
+        createdAtUtc = [DateTimeOffset]::UtcNow.ToString('o')
+        commitSha = $env:HARNESS_SOURCE_SHA
+        runUrl = $report.runUrl
+        runner = $report.runner
+        python = $report.python
+        files = $manifestFiles
+        excludedPml = [ordered]@{ name = 'process-monitor-full.pml'; presentOnRunner = $pmlExists; sha256 = $report.evidence.pmlSha256; excludedFromArtifact = $true }
+        evidenceSurvivedServiceAndIdentityCleanup = [bool]$evidenceSurvived
+        cleanup = $script:cleanup
+      }
+      Write-DurableText $script:manifestPath ($manifest | ConvertTo-Json -Depth 12)
+      $finalManifestHash = (Get-FileHash -LiteralPath $script:manifestPath -Algorithm SHA256).Hash
+      Write-Host ('MANIFEST_SHA256=' + $finalManifestHash)
+      Write-Host ('RUN_URL=' + $report.runUrl)
+      Write-Host ('COMMIT_SHA=' + $env:HARNESS_SOURCE_SHA)
+      foreach ($entry in $manifestFiles) { Write-Host ('EVIDENCE_SHA256 ' + $entry.path + '=' + $entry.sha256) }
+      if (-not (Test-Path -LiteralPath $script:pmlPath)) { Write-Host 'PML_LOCAL_STATE=not-present-or-removed-after-secret-scan' }
+    }
+  } catch { $script:failures.Add('cleanup-evidence-manifest: ' + $_.Exception.GetType().Name + ': ' + $_.Exception.Message) }
+}
+$report.tests = @($script:tests.ToArray())
+$report.failures = @($script:failures.ToArray())
+$report.cleanup = $script:cleanup
+if ($script:failures.Count -gt 0 -or @($script:tests | Where-Object { -not $_.passed }).Count -gt 0) {
+  Write-Error ('Independent diagnostic harness validation FAILED: ' + (@($script:failures) -join '; ')) -ErrorAction Continue
+  exit 1
+}
+Write-Host 'Independent diagnostic harness validation PASSED.'
+exit 0
+) { throw 'Harness source commit SHA is missing or invalid.' }
+    if (Get-Service -Name 'VeltrixEyeMT5Bridge' -ErrorAction SilentlyContinue) { throw 'Bridge service exists on runner; refusing to touch it.' }
+    if (Test-Path -LiteralPath (Join-Path $env:GITHUB_WORKSPACE 'scripts\mt5-bridge\Install-BridgeService.ps1')) {
+      if (Select-String -LiteralPath $PSCommandPath -Pattern 'Install-BridgeService\.ps1\s+-|Test-InstalledProvisioningService\.ps1\s*$' -Quiet) {
+        throw 'Independent harness contains a forbidden actual bridge invocation.'
+      }
+    }
+    'manual workflow_dispatch only; current branch; bridge service absent; no bridge installer/probe invocation'
+  }
+  $osInfo = Get-CimInstance Win32_OperatingSystem -ErrorAction Stop
+  $report.runner.os = [string]$osInfo.Caption
+  $report.runner.osVersion = [string]$osInfo.Version
+  Invoke-Test 'fresh-windows-server-2022-runner' {
+    if ([string]$osInfo.Caption -notmatch 'Windows Server 2022') { throw ('Unexpected OS: ' + $osInfo.Caption) }
+    if ($env:ImageOS -notmatch '(?i)windows2022|win22') { throw ('Unexpected hosted runner image: ' + $env:ImageOS) }
+    $osInfo.Caption + '; build=' + $osInfo.BuildNumber + '; image=' + $env:ImageOS + '; imageVersion=' + $env:ImageVersion
+  }
+  $pyInfo = & $script:pythonExe -c 'import importlib.metadata,json,platform,sys; print(json.dumps({"version":platform.python_version(),"sys_version":sys.version,"pywin32":importlib.metadata.version("pywin32")}))'
+  $pythonMetadata = $pyInfo | ConvertFrom-Json -ErrorAction Stop
+  $report.python.version = [string]$pythonMetadata.sys_version
+  $report.python.pywin32Version = [string]$pythonMetadata.pywin32
+  $report.python.basePrefix = [string](& $script:pythonExe -c 'import sys; print(sys.base_prefix)')
+  Invoke-Test 'pinned-python-and-pywin32' {
+    if ($pythonMetadata.version -ne '3.11.9') { throw ('Expected Python 3.11.9, got ' + $pythonMetadata.version) }
+    if ($pythonMetadata.pywin32 -ne '306') { throw ('Expected pywin32 306, got ' + $pythonMetadata.pywin32) }
+    'Python ' + $pythonMetadata.sys_version + '; pywin32=' + $pythonMetadata.pywin32
+  }
+  $pythonServiceCandidate = & $script:pythonExe -c 'import pathlib,win32; root=pathlib.Path(win32.__file__).resolve().parent; matches=[p for p in root.rglob("*") if p.is_file() and p.name.lower()=="pythonservice.exe"]; print(matches[0] if matches else "")'
+  $script:pythonServiceExe = ([string]$pythonServiceCandidate).Trim()
+  $report.python.pythonServiceExe = $script:pythonServiceExe
+  Invoke-Test 'pythonservice-exe-resource-discovery' {
+    if (-not $script:pythonServiceExe -or -not (Test-Path -LiteralPath $script:pythonServiceExe -PathType Leaf)) { throw 'pywin32 wheel did not provide pythonservice.exe.' }
+    'exact resource image=' + $script:pythonServiceExe
+  }
+  if (-not $script:pythonServiceExe) { throw 'Cannot proceed without the exact pywin32 pythonservice.exe resource.' }
+  $script:eventMarker = 'VX-DIAG-HARNESS-' + [guid]::NewGuid().ToString('N')
+  $eventPath = $script:sourcePath
+  if (Test-Path -LiteralPath $eventPath) {
+    $existing = Get-ItemProperty -LiteralPath $eventPath -ErrorAction Stop
+    if ([string]$existing.EventMessageFile -ine $script:pythonServiceExe -or [int]$existing.TypesSupported -ne 7) {
+      throw 'Pre-existing Python Service Event Log source does not match exact test resource; refusing modification.'
+    }
+    $report.eventLog.preexistingSourcePreserved = $true
+  } else {
+    New-Item -Path $eventPath -ErrorAction Stop | Out-Null
+    $script:sourceCreatedByTest = $true
+    New-ItemProperty -Path $eventPath -Name EventMessageFile -Value $script:pythonServiceExe -PropertyType String -ErrorAction Stop | Out-Null
+    New-ItemProperty -Path $eventPath -Name TypesSupported -Value 7 -PropertyType DWord -ErrorAction Stop | Out-Null
+  }
+  $report.eventLog.messageFile = $script:pythonServiceExe
+  $report.eventLog.createdByTest = $script:sourceCreatedByTest
+  Invoke-Test 'event-log-source-registration' {
+    $current = Get-ItemProperty -LiteralPath $eventPath -ErrorAction Stop
+    if ([string]$current.EventMessageFile -ine $script:pythonServiceExe -or [int]$current.TypesSupported -ne 7) { throw 'Python Service Event Log source values mismatch.' }
+    'EventMessageFile=' + $current.EventMessageFile + '; TypesSupported=' + $current.TypesSupported + '; createdByTest=' + $script:sourceCreatedByTest
+  }
+  $uniqueSourceName = 'VxDiagHarness' + [guid]::NewGuid().ToString('N').Substring(0, 12)
+  $uniqueSourcePath = 'HKLM:\SYSTEM\CurrentControlSet\Services\EventLog\Application\' + $uniqueSourceName
+  $uniqueSourceOwned = $false
+  Invoke-Test 'event-log-owned-source-create-remove-and-preserve' {
+    Set-EventSource $uniqueSourcePath $script:pythonServiceExe $uniqueSourceName
+    $uniqueSourceOwned = $true
+    $preexistingSentinelName = 'VxDiagPreserve' + [guid]::NewGuid().ToString('N').Substring(0, 12)
+    $sentinelRegistryPath = 'HKLM:\SYSTEM\CurrentControlSet\Services\EventLog\Application\' + $preexistingSentinelName
+    Set-EventSource $sentinelRegistryPath $script:pythonServiceExe $preexistingSentinelName
+    $sentinelOwned = $true
+    $removed = Remove-OwnedEventSource $uniqueSourcePath $script:pythonServiceExe $uniqueSourceName $uniqueSourceOwned
+    if (-not $removed -or (Test-Path -LiteralPath $uniqueSourcePath)) { throw 'Harness-owned source was not removed.' }
+    $preserved = Remove-OwnedEventSource $sentinelRegistryPath $script:pythonServiceExe $preexistingSentinelName $false
+    if ($preserved -or -not (Test-Path -LiteralPath $sentinelRegistryPath)) { throw 'Cleanup removed a source not owned by that cleanup scope.' }
+    $null = Remove-OwnedEventSource $sentinelRegistryPath $script:pythonServiceExe $preexistingSentinelName $sentinelOwned
+    'owned test source removed; source outside owner scope remained until its separate cleanup'
+  }
+  $script:eventSourceOwnedForCleanup = $script:sourceCreatedByTest
+  New-Item -ItemType Directory -Path $script:diagPath -ErrorAction Stop | Out-Null
+  $script:probeUserPassword = ([guid]::NewGuid().ToString('N') + '!aA9')
+  $script:probeUserSecurePassword = ConvertTo-SecureString $script:probeUserPassword -AsPlainText -Force
+  $existingProbeUser = Get-LocalUser -Name $script:probeUser -ErrorAction SilentlyContinue
+  if ($existingProbeUser) { throw 'Random unauthorized-write test user already exists; refusing to modify it.' }
+  $null = New-LocalUser -Name $script:probeUser -Password $script:probeUserSecurePassword -Description 'Disposable diagnostic harness ACL test identity' -AccountNeverExpires -PasswordNeverExpires -ErrorAction Stop
+  $script:probeUserCreatedByTest = $true
+  $probeSid = (Get-LocalUser -Name $script:probeUser).SID.Value
+  $script:serviceName = 'VxDiagHarness' + [guid]::NewGuid().ToString('N').Substring(0, 10)
+  if (Get-Service -Name $script:serviceName -ErrorAction SilentlyContinue) { throw 'Random harmless service name already exists; refusing to modify it.' }
+  Start-HarmlessServiceFixture
+  $script:serviceInstallAttempted = $true
+  $installOutput = @(& $script:pythonExe $script:serviceScript install 2>&1 | ForEach-Object { [string]$_ })
+  $installExit = $LASTEXITCODE
+  $serviceInfo = Get-CimInstance Win32_Service -Filter ("Name='{0}'" -f $script:serviceName) -ErrorAction SilentlyContinue
+  Invoke-Test 'harmless-service-register-and-account' {
+    if ($installExit -ne 0 -or -not $serviceInfo) { throw ('pywin32 test service install failed; exit=' + $installExit + '; output=' + ($installOutput -join ' ')) }
+    if ([string]$serviceInfo.PathName -notmatch [regex]::Escape($script:pythonServiceExe)) { throw 'New service image does not match the exact selected pywin32 service host.' }
+    $serviceRegistryPath = 'HKLM:\SYSTEM\CurrentControlSet\Services\' + $script:serviceName
+    New-ItemProperty -Path $serviceRegistryPath -Name VxDiagnosticHarnessOwner -Value $script:serviceOwnershipMarker -PropertyType String -ErrorAction Stop | Out-Null
+    $script:serviceInstalledByTest = $true
+    $virtualAccount = 'NT SERVICE\' + $script:serviceName
+    $configOutput = @(& sc.exe config $script:serviceName 'obj=' $virtualAccount 'password=' '' 'start=' 'demand' 2>&1 | ForEach-Object { [string]$_ })
+    if ($LASTEXITCODE -ne 0) { throw ('Could not assign only the newly-created test service its own virtual identity: ' + ($configOutput -join ' ')) }
+    $script:serviceSid = ([Security.Principal.NTAccount]::new($virtualAccount)).Translate([Security.Principal.SecurityIdentifier]).Value
+    $serviceRegistryPath = 'HKLM:\SYSTEM\CurrentControlSet\Services\' + $script:serviceName
+    New-ItemProperty -Path $serviceRegistryPath -Name Environment -Value @('PATH=' + $report.python.basePrefix) -PropertyType MultiString -Force -ErrorAction Stop | Out-Null
+    $script:cleanup.serviceAccount = $virtualAccount
+    $script:cleanup.serviceSid = $script:serviceSid
+    $script:cleanup.serviceSpecificPath = $report.python.basePrefix
+    $serviceInfo = Get-CimInstance Win32_Service -Filter ("Name='{0}'" -f $script:serviceName) -ErrorAction Stop
+    if ([string]$serviceInfo.StartName -ine $virtualAccount) { throw 'SCM account does not match the dedicated test virtual identity.' }
+    'service=' + $script:serviceName + '; account=' + $serviceInfo.StartName + '; SID=' + $script:serviceSid
+  }
+  if (-not $script:serviceSid) { throw 'Cannot continue ACL test without the disposable service SID.' }
+  $allowedSids = @('S-1-5-18', 'S-1-5-32-544', $script:serviceSid) | Sort-Object -Unique
+  $report.diagnosticDirectory.allowedSids = $allowedSids
+  Set-ExactDiagnosticAcl $script:diagPath $true $allowedSids
+  $report.diagnosticDirectory.aclVerified = $true
+  Invoke-Test 'diagnostic-directory-exact-acl' {
+    Assert-ExactDiagnosticAcl $script:diagPath $allowedSids $true
+    $rules = @( (Get-Acl -LiteralPath $script:diagPath).GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) )
+    $required = @('S-1-5-18', 'S-1-5-32-544', $script:serviceSid) | Sort-Object -Unique
+    $actual = @($rules | ForEach-Object { $_.IdentityReference.Value } | Sort-Object -Unique)
+    if (($actual -join ',') -cne ($required -join ',')) { throw 'Directory permissions differ from the exact SYSTEM, Administrators and test service SID allowlist.' }
+    'exact protected DACL verified; no broad Users/Everyone ACEs'
+  }
+  Invoke-Test 'procmon-same-image-unrelated-pid-exclusion-fixture' { Test-ProcmonSameImagePidExclusion }
+  $servicePathName = [string]$serviceInfo.PathName
+  if ($servicePathName -match '^\s*"([^"]+)"') { $serviceImage = [IO.Path]::GetFullPath($Matches[1]) }
+  elseif ($servicePathName -match '^\s*(\S+\.exe)(?:\s|$)') { $serviceImage = [IO.Path]::GetFullPath($Matches[1]) }
+  else { throw 'SCM test service ImagePath is ambiguous.' }
+  if ($serviceImage -ine $script:pythonServiceExe) { throw ('SCM did not register the exact selected pythonservice.exe: ' + $serviceImage) }
+  $report.service.image = $serviceImage
+  Invoke-Test 'service-file-write-through-restricted-acl' {
+    $startTime = [DateTimeOffset]::UtcNow.ToString('o')
+    $script:wmiSourceId = 'VxDiagnosticHarness-' + [guid]::NewGuid().ToString('N')
+    Register-WmiEvent -Query "SELECT * FROM Win32_ProcessStartTrace WHERE ProcessName = 'pythonservice.exe' OR ProcessName = 'python.exe'" -SourceIdentifier $script:wmiSourceId -ErrorAction Stop | Out-Null
+    $procmonZip = Join-Path $script:diagPath 'ProcessMonitor.zip'
+    $procmonTool = Join-Path $script:diagPath 'procmon-tool'
+    Invoke-WebRequest -Uri 'https://download.sysinternals.com/files/ProcessMonitor.zip' -OutFile $procmonZip -UseBasicParsing -ErrorAction Stop
+    Expand-Archive -LiteralPath $procmonZip -DestinationPath $procmonTool -Force
+    $script:procmonExe = Join-Path $procmonTool 'Procmon64.exe'
+    if (-not (Test-Path -LiteralPath $script:procmonExe -PathType Leaf)) { throw 'Sysinternals archive did not contain Procmon64.exe.' }
+    $signature = Get-AuthenticodeSignature -FilePath $script:procmonExe
+    if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch '(?i)Microsoft Corporation') { throw 'Procmon Authenticode signature was not verified.' }
+    if (Get-Process -Name Procmon64 -ErrorAction SilentlyContinue) { throw 'An unexpected pre-existing Procmon64 process is present; refusing to terminate it.' }
+    $script:procmonStarted = $true
+    $procmonProcess = Start-Process -FilePath $script:procmonExe -ArgumentList @('/AcceptEula', '/Quiet', '/Minimized', '/NoFilter', '/BackingFile', ('"' + $script:pmlPath + '"')) -WindowStyle Hidden -PassThru
+    $readyDeadline = [DateTime]::UtcNow.AddSeconds(30)
+    while ([DateTime]::UtcNow -lt $readyDeadline -and (-not (Test-Path -LiteralPath $script:pmlPath) -or (Get-Item -LiteralPath $script:pmlPath).Length -le 0)) {
+      if ($procmonProcess.HasExited) { throw ('Procmon exited before creating its backing trace; exit=' + $procmonProcess.ExitCode) }
+      Start-Sleep -Milliseconds 250
+    }
+    if (-not (Test-Path -LiteralPath $script:pmlPath) -or (Get-Item -LiteralPath $script:pmlPath).Length -le 0) { throw 'Procmon backing file did not become ready.' }
+    Write-DurableText $script:sentinelPath 'capture-active-sentinel'
+    Remove-Item -LiteralPath $script:sentinelPath -Force
+    Start-Service -Name $script:serviceName -ErrorAction Stop
+    $deadline = [DateTime]::UtcNow.AddSeconds(30)
+    do {
+      $currentService = Get-CimInstance Win32_Service -Filter ("Name='{0}'" -f $script:serviceName) -ErrorAction SilentlyContinue
+      if ($currentService -and $currentService.State -eq 'Running' -and [int]$currentService.ProcessId -gt 0) { break }
+      Start-Sleep -Milliseconds 250
+    } while ([DateTime]::UtcNow -lt $deadline)
+    if (-not $currentService -or $currentService.State -ne 'Running' -or [int]$currentService.ProcessId -le 0) { throw 'Harmless test service did not reach Running with an SCM PID.' }
+    $script:scmPid = [int]$currentService.ProcessId
+    $report.service.processId = $script:scmPid
+    $deadline = [DateTime]::UtcNow.AddSeconds(20)
+    $serviceReadyPath = Join-Path $script:diagPath 'service-started.json'
+    $childReadyPath = Join-Path $script:diagPath 'child-started.json'
+    while ([DateTime]::UtcNow -lt $deadline -and (-not (Test-Path $serviceReadyPath) -or -not (Test-Path $childReadyPath))) { Start-Sleep -Milliseconds 200 }
+    if (-not (Test-Path $serviceReadyPath) -or -not (Test-Path $childReadyPath)) { throw 'Test service did not write readiness evidence or spawn its harmless child.' }
+    $servicePayload = Get-Content -LiteralPath $serviceReadyPath -Raw | ConvertFrom-Json
+    $childPayload = Get-Content -LiteralPath $childReadyPath -Raw | ConvertFrom-Json
+    $script:childPid = [int]$childPayload.pid
+    $report.service.childProcessId = $script:childPid
+    $proc = Get-CimInstance Win32_Process -Filter ("ProcessId={0}" -f $script:scmPid) -ErrorAction Stop
+    $ownerResult = Invoke-CimMethod -InputObject $proc -MethodName GetOwner -ErrorAction Stop
+    $ownerSidResult = Invoke-CimMethod -InputObject $proc -MethodName GetOwnerSid -ErrorAction Stop
+    $actualOwner = if ($ownerResult.Domain) { $ownerResult.Domain + '\' + $ownerResult.User } else { [string]$ownerResult.User }
+    if ([int]$ownerSidResult.ReturnValue -ne 0 -or [string]$ownerSidResult.Sid -cne $script:serviceSid -or $actualOwner -ine ('NT SERVICE\' + $script:serviceName)) {
+      throw ('Live harmless service process account/SID mismatch: account=' + $actualOwner + '; SID=' + [string]$ownerSidResult.Sid)
+    }
+    $report.service.actualTokenAccount = $actualOwner
+    $report.diagnosticDirectory.serviceWriteVerified = $true
+    Assert-ExactDiagnosticAcl $serviceReadyPath $allowedSids $false
+    'service identity wrote readiness file; SCM PID=' + $script:scmPid + '; child PID=' + $script:childPid + '; actual token SID=' + $script:serviceSid
+  }
+  if ($script:procmonStarted) {
+    $script:unrelatedProcess = Start-Process -FilePath $script:pythonServiceExe -PassThru -WindowStyle Hidden
+    $script:unrelatedPid = [int]$script:unrelatedProcess.Id
+    $report.service.unrelatedPid = $script:unrelatedPid
+    $null = $script:unrelatedProcess.WaitForExit(10000)
+    if (-not $script:unrelatedProcess.HasExited) { $script:unrelatedProcess.Kill(); $script:unrelatedProcess.WaitForExit(5000) | Out-Null }
+  }
+  Invoke-Test 'unauthorized-identity-write-denied' {
+    $script:probeExe = Join-Path $env:RUNNER_TEMP ('unauthorized-write-probe-' + [guid]::NewGuid().ToString('N') + '.ps1')
+    $probeCode = @'
+param([string]$Target)
+try { [IO.File]::WriteAllText($Target, 'UNAUTHORIZED_WRITE'); exit 21 }
+catch [System.UnauthorizedAccessException] { exit 0 }
+catch [System.Security.SecurityException] { exit 0 }
+catch { exit 22 }
+'@
+    Write-DurableText $script:probeExe $probeCode
+    $target = Join-Path $script:diagPath 'unauthorized-write.txt'
+    $cred = [pscredential]::new($script:probeUser, $script:probeUserSecurePassword)
+    $child = Start-Process -FilePath (Get-Command pwsh.exe -ErrorAction Stop).Source -Credential $cred -LoadUserProfile -ArgumentList @('-NoProfile', '-File', ('"' + $script:probeExe + '"'), ('"' + $target + '"')) -Wait -PassThru -WindowStyle Hidden
+    if ($child.ExitCode -ne 0 -or (Test-Path -LiteralPath $target)) { throw ('Unauthorized user write was not denied; child exit=' + $child.ExitCode) }
+    $report.diagnosticDirectory.unauthorizedWriteDenied = $true
+    'local non-admin identity received access denied; no target file created'
+  }
+  Invoke-Test 'wmi-scm-procmon-pid-attribution' {
+    $process = Get-CimInstance Win32_Process -Filter ("ProcessId={0}" -f $script:scmPid) -ErrorAction Stop
+    if ([int]$process.ProcessId -ne $script:scmPid) { throw 'SCM PID did not resolve to a live process.' }
+    $unrelatedInfo = Get-CimInstance Win32_Process -Filter ("ProcessId={0}" -f $script:unrelatedPid) -ErrorAction SilentlyContinue
+    if ($unrelatedInfo -and [string]$unrelatedInfo.ExecutablePath -ine $script:pythonServiceExe) { throw 'Unrelated PID did not use the same pythonservice.exe image.' }
+    $stopOutput = @(& $script:procmonExe '/Terminate' 2>&1 | ForEach-Object { [string]$_ })
+    $script:procmonStarted = $false
+    if ($LASTEXITCODE -ne 0) { throw ('Procmon stop returned ' + $LASTEXITCODE) }
+    $exportArgs = @('/AcceptEula', '/Quiet', '/OpenLog', ('"' + $script:pmlPath + '"'), '/SaveAs', ('"' + $script:fullCsvPath + '"'))
+    $export = Start-Process -FilePath $script:procmonExe -ArgumentList $exportArgs -WindowStyle Hidden -Wait -PassThru
+    if ($export.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $script:fullCsvPath)) { throw ('Procmon CSV export failed: exit=' + $export.ExitCode) }
+    $summary = Get-ProcmonCsvPath $script:pythonServiceExe $script:sentinelPath @([string]$script:scmPid)
+    $report.service.processFilterRoots = @($summary.rootPids)
+    $wmiRecords = Receive-HarnessWmiEvents
+    Write-DurableText $script:wmiEvidencePath ($wmiRecords | ConvertTo-Json -Depth 6)
+    $report.service.wmiPids = @($wmiRecords | ForEach-Object { [string]$_.processId } | Sort-Object -Unique)
+    $rootMatches = @($summary.rootPids | Where-Object { [int]$_ -eq $script:scmPid })
+    if ($rootMatches.Count -ne 1 -or @($summary.rootPids).Count -ne 1) { throw ('Procmon roots did not equal the exact SCM PID; roots=' + (@($summary.rootPids) -join ',')) }
+    if (@($summary.rootPids | Where-Object { [int]$_ -eq $script:unrelatedPid }).Count -gt 0 -or @($summary.processTreePids | Where-Object { [int]$_ -eq $script:unrelatedPid }).Count -gt 0) {
+      throw ('Unrelated same-image PID was incorrectly included by process attribution: ' + $script:unrelatedPid)
+    }
+    if (@($summary.processTreePids | Where-Object { [int]$_ -eq $script:childPid }).Count -ne 1) { throw 'Procmon PID tree did not include the harmless service child process.' }
+    if (-not $summary.captureSentinelObserved) { throw 'Procmon filter did not observe the capture sentinel.' }
+    if (@($wmiRecords | Where-Object { [int]$_.processId -eq $script:scmPid }).Count -eq 0 -or @($wmiRecords | Where-Object { [int]$_.processId -eq $script:childPid }).Count -eq 0) { throw 'WMI start events did not independently observe SCM and child PIDs.' }
+    'SCM PID=' + $script:scmPid + '; WMI PIDs=' + ($report.service.wmiPids -join ',') + '; Procmon roots=' + (@($summary.rootPids) -join ',') + '; child=' + $script:childPid + '; unrelated same-image PID excluded=' + $script:unrelatedPid
+  }
+  Invoke-Test 'event-log-report-from-harmless-service' {
+    $deadline = [DateTime]::UtcNow.AddSeconds(20)
+    $found = $false
+    do {
+      $events = @(Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = $script:sourceName; StartTime = [DateTime]::UtcNow.AddMinutes(-15) } -ErrorAction SilentlyContinue | Select-Object -First 100)
+      if (@($events | Where-Object { $_.Message -and $_.Message.Contains($script:eventMarker) }).Count -gt 0) { $found = $true; break }
+      Start-Sleep -Milliseconds 500
+    } while ([DateTime]::UtcNow -lt $deadline)
+    if (-not $found) { throw 'Service-account pywin32 Event Log message was not observed from the registered Python Service source.' }
+    $report.eventLog.eventObserved = $true
+    'Application event from Python Service contains the unique synthetic harness marker'
+  }
+  Invoke-Test 'secret-scan-and-write-failure-contract' {
+    $utf8Path = Join-Path $script:diagPath 'scan-utf8.txt'
+    $utf16Path = Join-Path $script:diagPath 'scan-utf16.txt'
+    $binaryPath = Join-Path $script:diagPath 'scan-binary.bin'
+    $prefix = 'A' * 65530
+    Write-DurableText $utf8Path ($prefix + $script:syntheticSecret + ' tail')
+    [IO.File]::WriteAllText($utf16Path, ('wide:' + $script:syntheticSecret), [Text.Encoding]::Unicode)
+    $binary = [byte[]]([Text.Encoding]::UTF8.GetBytes(('B' * 65520 + $script:syntheticSecret)) + [Text.Encoding]::Unicode.GetBytes($script:syntheticSecret))
+    [IO.File]::WriteAllBytes($binaryPath, $binary)
+    $report.evidence.scanTextUtf8Detected = Test-FileContainsSecret $utf8Path $script:syntheticSecret
+    $report.evidence.scanTextUtf16Detected = Test-FileContainsSecret $utf16Path $script:syntheticSecret
+    $report.evidence.scanBinaryDetected = Test-FileContainsSecret $binaryPath $script:syntheticSecret
+    if (-not $report.evidence.scanTextUtf8Detected -or -not $report.evidence.scanTextUtf16Detected -or -not $report.evidence.scanBinaryDetected) {
+      throw 'Streaming scan missed a synthetic secret in UTF-8, UTF-16 or binary evidence.'
+    }
+    Remove-Item -LiteralPath $utf8Path, $utf16Path, $binaryPath -Force
+    try { Write-DiagnosticRecord (Join-Path $script:diagPath 'missing-parent\failure.json') '{}' } catch {
+      if ([string]$_.Exception.Message -notmatch '^DIAGNOSTIC_WRITE_FAILED:') { throw 'Diagnostic write failure was not reported with the clear error prefix.' }
+    }
+    if (-not $script:writeFailureObserved) { throw 'Injected diagnostic write failure was not surfaced.' }
+    $report.evidence.writeFailureWasClear = $true
+    'UTF-8/UTF-16/binary secret scan detected across chunk boundary; injected file write failure returned DIAGNOSTIC_WRITE_FAILED'
+  }
+} catch {
+  $script:failures.Add('harness-abort: ' + $_.Exception.GetType().Name + ': ' + ([string]$_.Exception.Message -replace '[\r\n]+', ' '))
+  Write-Error ('Harness stopped safely: ' + $_.Exception.GetType().Name + ': ' + $_.Exception.Message) -ErrorAction Continue
+} finally {
+  if ($script:unrelatedProcess) {
+    try {
+      if (-not $script:unrelatedProcess.HasExited) { $script:unrelatedProcess.Kill(); $script:unrelatedProcess.WaitForExit(5000) | Out-Null }
+      if (-not $script:unrelatedProcess.HasExited) { throw 'Disposable same-image process did not exit after cleanup.' }
+      $script:cleanup.unrelatedProcessRemoved = $true
+    } catch { $script:failures.Add('cleanup-unrelated-process: ' + $_.Exception.GetType().Name) }
+  }
+  try {
+    if ($script:procmonStarted -and $script:procmonExe) {
+      $null = & $script:procmonExe '/Terminate' 2>&1
+      $script:procmonStarted = $false
+    }
+  } catch { $script:failures.Add('cleanup-procmon: ' + $_.Exception.GetType().Name) }
+  if ($script:serviceInstallAttempted) {
+    try {
+      $running = Get-Service -Name $script:serviceName -ErrorAction SilentlyContinue
+      if ($running) {
+        $serviceRegistryPath = 'HKLM:\SYSTEM\CurrentControlSet\Services\' + $script:serviceName
+        $owned = $false
+        if ($script:serviceInstalledByTest -and (Test-Path -LiteralPath $serviceRegistryPath)) {
+          $serviceKey = Get-ItemProperty -LiteralPath $serviceRegistryPath -ErrorAction Stop
+          $currentInfo = Get-CimInstance Win32_Service -Filter ("Name='{0}'" -f $script:serviceName) -ErrorAction Stop
+          $owned = ([string]$serviceKey.VxDiagnosticHarnessOwner -ceq $script:serviceOwnershipMarker) -and
+            ([string]$currentInfo.PathName).IndexOf($script:pythonServiceExe, [StringComparison]::OrdinalIgnoreCase) -ge 0
+        }
+        if (-not $owned) {
+          $script:cleanup.servicePreservedNotProvenOwned = $true
+        } else {
+          if ($running.Status -ne 'Stopped') { Stop-Service -Name $script:serviceName -Force -ErrorAction Stop }
+          $deadline = [DateTime]::UtcNow.AddSeconds(20)
+          do { $running = Get-Service -Name $script:serviceName -ErrorAction SilentlyContinue; if (-not $running -or $running.Status -eq 'Stopped') { break }; Start-Sleep -Milliseconds 250 } while ([DateTime]::UtcNow -lt $deadline)
+          if (Get-Service -Name $script:serviceName -ErrorAction SilentlyContinue) {
+            $null = & $script:pythonExe $script:serviceScript remove 2>&1
+            if ($LASTEXITCODE -ne 0 -and (Get-Service -Name $script:serviceName -ErrorAction SilentlyContinue)) { $null = & sc.exe delete $script:serviceName }
+          }
+          $deadline = [DateTime]::UtcNow.AddSeconds(20)
+          do { $remaining = Get-Service -Name $script:serviceName -ErrorAction SilentlyContinue; if (-not $remaining) { break }; Start-Sleep -Milliseconds 250 } while ([DateTime]::UtcNow -lt $deadline)
+          if (Get-Service -Name $script:serviceName -ErrorAction SilentlyContinue) { throw 'Disposable service remains after cleanup.' }
+          $script:cleanup.serviceRemoved = $true
+          $report.service.cleanupRemoved = $true
+        }
+      } else {
+        $serviceRegistryPath = 'HKLM:\SYSTEM\CurrentControlSet\Services\' + $script:serviceName
+        if (Test-Path -LiteralPath $serviceRegistryPath) {
+          $remainingKey = Get-ItemProperty -LiteralPath $serviceRegistryPath -ErrorAction Stop
+          if ([string]$remainingKey.VxDiagnosticHarnessOwner -ceq $script:serviceOwnershipMarker) {
+            throw 'Owned disposable service registry key remains after service removal.'
+          }
+          $script:cleanup.serviceRegistryKeyPreservedNotProvenOwned = $true
+        }
+        $script:cleanup.serviceRemoved = $true
+        $report.service.cleanupRemoved = $true
+      }
+    } catch { $script:failures.Add('cleanup-service: ' + $_.Exception.GetType().Name + ': ' + ([string]$_.Exception.Message -replace '[\r\n]+', ' ')) }
+  }
+  if ($script:probeUserCreatedByTest) {
+    try {
+      Remove-LocalUser -Name $script:probeUser -ErrorAction Stop
+      if (Get-LocalUser -Name $script:probeUser -ErrorAction SilentlyContinue) { throw 'Temporary unauthorized-write account remains.' }
+      $script:cleanup.probeUserRemoved = $true
+      $script:probeUserPassword = $null
+      $script:probeUserSecurePassword = $null
+    } catch { $script:failures.Add('cleanup-probe-user: ' + $_.Exception.GetType().Name) }
+  }
+  try {
+    if ($script:wmiSourceId) { Unregister-Event -SourceIdentifier $script:wmiSourceId -ErrorAction SilentlyContinue; Get-Event -SourceIdentifier $script:wmiSourceId -ErrorAction SilentlyContinue | Remove-Event -ErrorAction SilentlyContinue }
+  } catch { $script:failures.Add('cleanup-wmi-subscription: ' + $_.Exception.GetType().Name) }
+  foreach ($ownedSource in @($script:cleanupActions | Where-Object { $_.resource -eq 'event-source' -and $_.createdByTest -and -not $_.removed })) {
+    try {
+      $null = Remove-OwnedEventSource $ownedSource.path $ownedSource.messageFile $ownedSource.name $true
+    } catch { $script:failures.Add('cleanup-owned-test-source: ' + $_.Exception.GetType().Name + ': ' + $_.Exception.Message) }
+  }
+  $script:cleanup.testEventSourcesCreated = @($script:cleanupActions | Where-Object { $_.resource -eq 'event-source' -and $_.createdByTest }).Count
+  $script:cleanup.testEventSourcesRemoved = @($script:cleanupActions | Where-Object { $_.resource -eq 'event-source' -and $_.createdByTest -and $_.removed }).Count
+  $script:cleanup.testEventSourceCleanupVerified = ($script:cleanup.testEventSourcesCreated -eq $script:cleanup.testEventSourcesRemoved)
+  if (-not $script:cleanup.testEventSourceCleanupVerified) { $script:failures.Add('cleanup-test-event-sources: one or more harness-owned Event Log sources remain') }
+  try {
+    $removedSource = Remove-OwnedEventSource $script:sourcePath $script:pythonServiceExe $script:sourceName $script:sourceCreatedByTest
+    $script:cleanup.pythonServiceSourceRemoved = [bool]$removedSource
+    $script:cleanup.pythonServiceSourcePreservedWhenPreexisting = (-not $script:sourceCreatedByTest -and (Test-Path -LiteralPath $script:sourcePath))
+    $report.eventLog.cleanupRemovedOwnedSource = [bool]$removedSource
+    $sourceCleanupVerified = if ($script:sourceCreatedByTest) { [bool]$removedSource -and -not (Test-Path -LiteralPath $script:sourcePath) } else { (Test-Path -LiteralPath $script:sourcePath) }
+    Add-TestResult 'python-service-source-cleanup' $sourceCleanupVerified $(if ($script:sourceCreatedByTest) { 'test-created source removed after service cleanup' } else { 'pre-existing matching source preserved' })
+  } catch {
+    $script:failures.Add('cleanup-python-event-source: ' + $_.Exception.GetType().Name + ': ' + $_.Exception.Message)
+    Add-TestResult 'python-service-source-cleanup' $false ('cleanup error: ' + $_.Exception.GetType().Name)
+  }
+  try {
+    if ($script:procmonExe -and (Test-Path -LiteralPath $script:pmlPath) -and -not (Test-Path -LiteralPath $script:fullCsvPath)) {
+      $export = Start-Process -FilePath $script:procmonExe -ArgumentList @('/AcceptEula', '/Quiet', '/OpenLog', ('"' + $script:pmlPath + '"'), '/SaveAs', ('"' + $script:fullCsvPath + '"')) -WindowStyle Hidden -Wait -PassThru
+      if ($export.ExitCode -eq 0 -and (Test-Path -LiteralPath $script:fullCsvPath)) {
+        $filterScript = Join-Path $env:GITHUB_WORKSPACE 'scripts\mt5-bridge\filter_procmon_process_tree.py'
+        $hints = if ($script:scmPid) { @([int]$script:scmPid) } else { @() }
+        Write-DurableText $script:pidHintsPath (ConvertTo-Json -InputObject ([int[]]$hints) -Compress)
+        $filterResult = @(& $script:pythonExe $filterScript $script:fullCsvPath $script:filteredCsvPath $script:pythonServiceExe $script:sentinelPath $script:pidHintsPath 2>&1 | ForEach-Object { [string]$_ })
+        $script:cleanup.postFailureFilteredEvidenceCreated = ($LASTEXITCODE -eq 0 -and (Test-Path $script:filteredCsvPath))
+      }
+    }
+  } catch { $script:failures.Add('cleanup-final-evidence: ' + $_.Exception.GetType().Name) }
+  Remove-Item -LiteralPath (Join-Path $script:diagPath 'procmon-tool') -Recurse -Force -ErrorAction SilentlyContinue
+  Remove-Item -LiteralPath (Join-Path $script:diagPath 'ProcessMonitor.zip') -Force -ErrorAction SilentlyContinue
+  Remove-Item -LiteralPath $script:fullCsvPath, $script:pidHintsPath, $script:probeExe -Force -ErrorAction SilentlyContinue
+  try {
+    if (Test-Path -LiteralPath $script:diagPath) {
+      $pmlExists = Test-Path -LiteralPath $script:pmlPath -PathType Leaf
+      if ($pmlExists) { $report.evidence.pmlSha256 = (Get-FileHash -LiteralPath $script:pmlPath -Algorithm SHA256).Hash }
+      $textExtensions = @('.json', '.jsonl', '.csv', '.txt', '.log', '.xml', '.py', '.ps1', '.yaml', '.yml', '.md', '.ini', '.config', '.bat', '.cmd')
+      foreach ($file in Get-ChildItem -LiteralPath $script:diagPath -File -Recurse -Force) {
+        if (-not (Test-FileContainsSecret $file.FullName $script:syntheticSecret)) { continue }
+        if ($file.Extension.ToLowerInvariant() -in $textExtensions) {
+          $bytes = [IO.File]::ReadAllBytes($file.FullName)
+          $utf8 = [Text.Encoding]::UTF8.GetString($bytes)
+          $utf16 = [Text.Encoding]::Unicode.GetString($bytes)
+          $useUtf16 = ($bytes.Length -ge 2 -and $bytes[0] -eq 0xff -and $bytes[1] -eq 0xfe) -or
+            ($utf16.Contains($script:syntheticSecret) -and -not $utf8.Contains($script:syntheticSecret))
+          $content = if ($useUtf16) { $utf16 } else { $utf8 }
+          Write-DurableText $file.FullName ($content.Replace($script:syntheticSecret, '[REDACTED]'))
+          $script:cleanup.syntheticSecretsRedacted++
+          if (Test-FileContainsSecret $file.FullName $script:syntheticSecret) { throw ('Secret remained after text sanitization: ' + $file.Name) }
+        } else {
+          Remove-Item -LiteralPath $file.FullName -Force -ErrorAction Stop
+          $script:cleanup.binaryWithSyntheticSecretRemoved = $true
+        }
+      }
+      $machinePathAfter = [Environment]::GetEnvironmentVariable('Path', 'Machine')
+      $script:cleanup.machinePathUnchanged = ($machinePathAfter -ceq $script:machinePathBefore)
+      if (-not $script:cleanup.machinePathUnchanged) { $script:failures.Add('machine-path: machine-wide PATH changed during harness; investigate disposable runner') }
+      $requiredEvidence = @($script:filteredCsvPath, $script:summaryPath, $script:wmiEvidencePath)
+      $evidenceSurvived = @($requiredEvidence | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf }).Count -eq $requiredEvidence.Count
+      $report.evidence.survivesCleanup = [bool]$evidenceSurvived
+      $script:cleanup.runnerTempEvidenceDirectory = $script:diagPath
+      $script:cleanup.includedEvidenceHashesMatch = [bool]$evidenceSurvived
+      $script:cleanup.pmlSha256 = $report.evidence.pmlSha256
+      if (-not $evidenceSurvived) { $script:failures.Add('evidence-survival: filtered evidence missing after normal cleanup') }
+      $report.cleanup = $script:cleanup
+      $report.tests = @($script:tests.ToArray())
+      $report.failures = @($script:failures.ToArray())
+      $report.evidence.pmlExcludedFromArtifact = $true
+      Write-DurableText $script:reportPath ($report | ConvertTo-Json -Depth 12)
+
+      $manifestFiles = @()
+      foreach ($file in @($script:filteredCsvPath, $script:summaryPath, $script:wmiEvidencePath, $script:reportPath)) {
+        if (Test-Path -LiteralPath $file -PathType Leaf) {
+          $item = Get-Item -LiteralPath $file
+          $manifestFiles += [ordered]@{ path = $item.Name; bytes = [long]$item.Length; sha256 = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash }
+        }
+      }
+      $hashesMatch = ($manifestFiles.Count -eq 4)
+      foreach ($entry in $manifestFiles) {
+        $path = Join-Path $script:diagPath $entry.path
+        if (-not (Test-Path -LiteralPath $path) -or (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -cne $entry.sha256) { $hashesMatch = $false }
+      }
+      if (-not $hashesMatch) {
+        $script:failures.Add('evidence-manifest: included file hashes did not match immediately before manifest write')
+        $report.evidence.survivesCleanup = $false
+        $report.cleanup.includedEvidenceHashesMatch = $false
+        $report.failures = @($script:failures.ToArray())
+        Write-DurableText $script:reportPath ($report | ConvertTo-Json -Depth 12)
+        $reportEntry = @($manifestFiles | Where-Object { $_.path -eq 'validation-report.json' } | Select-Object -First 1)
+        if ($reportEntry.Count -gt 0) {
+          $reportEntry[0].sha256 = (Get-FileHash -LiteralPath $script:reportPath -Algorithm SHA256).Hash
+          $reportEntry[0].bytes = (Get-Item -LiteralPath $script:reportPath).Length
+        }
+      }
+      $manifest = [ordered]@{
+        createdAtUtc = [DateTimeOffset]::UtcNow.ToString('o')
+        commitSha = $env:HARNESS_SOURCE_SHA
+        runUrl = $report.runUrl
+        runner = $report.runner
+        python = $report.python
+        files = $manifestFiles
+        excludedPml = [ordered]@{ name = 'process-monitor-full.pml'; presentOnRunner = $pmlExists; sha256 = $report.evidence.pmlSha256; excludedFromArtifact = $true }
+        evidenceSurvivedServiceAndIdentityCleanup = [bool]$evidenceSurvived
+        cleanup = $script:cleanup
+      }
+      Write-DurableText $script:manifestPath ($manifest | ConvertTo-Json -Depth 12)
+      $finalManifestHash = (Get-FileHash -LiteralPath $script:manifestPath -Algorithm SHA256).Hash
+      Write-Host ('MANIFEST_SHA256=' + $finalManifestHash)
+      Write-Host ('RUN_URL=' + $report.runUrl)
+      Write-Host ('SOURCE_COMMIT_SHA=' + $env:HARNESS_SOURCE_SHA)
+      foreach ($entry in $manifestFiles) { Write-Host ('EVIDENCE_SHA256 ' + $entry.path + '=' + $entry.sha256) }
+      if (-not (Test-Path -LiteralPath $script:pmlPath)) { Write-Host 'PML_LOCAL_STATE=not-present-or-removed-after-secret-scan' }
+    }
+  } catch { $script:failures.Add('cleanup-evidence-manifest: ' + $_.Exception.GetType().Name + ': ' + $_.Exception.Message) }
+}
+$report.tests = @($script:tests.ToArray())
+$report.failures = @($script:failures.ToArray())
+$report.cleanup = $script:cleanup
+if ($script:failures.Count -gt 0 -or @($script:tests | Where-Object { -not $_.passed }).Count -gt 0) {
+  Write-Error ('Independent diagnostic harness validation FAILED: ' + (@($script:failures) -join '; ')) -ErrorAction Continue
+  exit 1
+}
+Write-Host 'Independent diagnostic harness validation PASSED.'
+exit 0
+) { throw 'Exact source branch commit SHA is required.' }
+    if (Get-Service -Name 'VeltrixEyeMT5Bridge' -ErrorAction SilentlyContinue) { throw 'Bridge service exists on runner; refusing to touch it.' }
+    if (Test-Path -LiteralPath (Join-Path $env:GITHUB_WORKSPACE 'scripts\mt5-bridge\Install-BridgeService.ps1')) {
+      if (Select-String -LiteralPath $PSCommandPath -Pattern 'Install-BridgeService\.ps1\s+-|Test-InstalledProvisioningService\.ps1\s*$' -Quiet) {
+        throw 'Independent harness contains a forbidden actual bridge invocation.'
+      }
+    }
+    'manual workflow_dispatch only; current branch; bridge service absent; no bridge installer/probe invocation'
+  }
+  $osInfo = Get-CimInstance Win32_OperatingSystem -ErrorAction Stop
+  $report.runner.os = [string]$osInfo.Caption
+  $report.runner.osVersion = [string]$osInfo.Version
+  Invoke-Test 'fresh-windows-server-2022-runner' {
+    if ([string]$osInfo.Caption -notmatch 'Windows Server 2022') { throw ('Unexpected OS: ' + $osInfo.Caption) }
+    if ($env:ImageOS -notmatch '(?i)windows2022|win22') { throw ('Unexpected hosted runner image: ' + $env:ImageOS) }
+    $osInfo.Caption + '; build=' + $osInfo.BuildNumber + '; image=' + $env:ImageOS + '; imageVersion=' + $env:ImageVersion
+  }
+  $pyInfo = & $script:pythonExe -c 'import importlib.metadata,json,platform,sys; print(json.dumps({"version":platform.python_version(),"sys_version":sys.version,"pywin32":importlib.metadata.version("pywin32")}))'
+  $pythonMetadata = $pyInfo | ConvertFrom-Json -ErrorAction Stop
+  $report.python.version = [string]$pythonMetadata.sys_version
+  $report.python.pywin32Version = [string]$pythonMetadata.pywin32
+  $report.python.basePrefix = [string](& $script:pythonExe -c 'import sys; print(sys.base_prefix)')
+  Invoke-Test 'pinned-python-and-pywin32' {
+    if ($pythonMetadata.version -ne '3.11.9') { throw ('Expected Python 3.11.9, got ' + $pythonMetadata.version) }
+    if ($pythonMetadata.pywin32 -ne '306') { throw ('Expected pywin32 306, got ' + $pythonMetadata.pywin32) }
+    'Python ' + $pythonMetadata.sys_version + '; pywin32=' + $pythonMetadata.pywin32
+  }
+  $pythonServiceCandidate = & $script:pythonExe -c 'import pathlib,win32; root=pathlib.Path(win32.__file__).resolve().parent; matches=[p for p in root.rglob("*") if p.is_file() and p.name.lower()=="pythonservice.exe"]; print(matches[0] if matches else "")'
+  $script:pythonServiceExe = ([string]$pythonServiceCandidate).Trim()
+  $report.python.pythonServiceExe = $script:pythonServiceExe
+  Invoke-Test 'pythonservice-exe-resource-discovery' {
+    if (-not $script:pythonServiceExe -or -not (Test-Path -LiteralPath $script:pythonServiceExe -PathType Leaf)) { throw 'pywin32 wheel did not provide pythonservice.exe.' }
+    'exact resource image=' + $script:pythonServiceExe
+  }
+  if (-not $script:pythonServiceExe) { throw 'Cannot proceed without the exact pywin32 pythonservice.exe resource.' }
+  $script:eventMarker = 'VX-DIAG-HARNESS-' + [guid]::NewGuid().ToString('N')
+  $eventPath = $script:sourcePath
+  if (Test-Path -LiteralPath $eventPath) {
+    $existing = Get-ItemProperty -LiteralPath $eventPath -ErrorAction Stop
+    if ([string]$existing.EventMessageFile -ine $script:pythonServiceExe -or [int]$existing.TypesSupported -ne 7) {
+      throw 'Pre-existing Python Service Event Log source does not match exact test resource; refusing modification.'
+    }
+    $report.eventLog.preexistingSourcePreserved = $true
+  } else {
+    New-Item -Path $eventPath -ErrorAction Stop | Out-Null
+    $script:sourceCreatedByTest = $true
+    New-ItemProperty -Path $eventPath -Name EventMessageFile -Value $script:pythonServiceExe -PropertyType String -ErrorAction Stop | Out-Null
+    New-ItemProperty -Path $eventPath -Name TypesSupported -Value 7 -PropertyType DWord -ErrorAction Stop | Out-Null
+  }
+  $report.eventLog.messageFile = $script:pythonServiceExe
+  $report.eventLog.createdByTest = $script:sourceCreatedByTest
+  Invoke-Test 'event-log-source-registration' {
+    $current = Get-ItemProperty -LiteralPath $eventPath -ErrorAction Stop
+    if ([string]$current.EventMessageFile -ine $script:pythonServiceExe -or [int]$current.TypesSupported -ne 7) { throw 'Python Service Event Log source values mismatch.' }
+    'EventMessageFile=' + $current.EventMessageFile + '; TypesSupported=' + $current.TypesSupported + '; createdByTest=' + $script:sourceCreatedByTest
+  }
+  $uniqueSourceName = 'VxDiagHarness' + [guid]::NewGuid().ToString('N').Substring(0, 12)
+  $uniqueSourcePath = 'HKLM:\SYSTEM\CurrentControlSet\Services\EventLog\Application\' + $uniqueSourceName
+  $uniqueSourceOwned = $false
+  Invoke-Test 'event-log-owned-source-create-remove-and-preserve' {
+    Set-EventSource $uniqueSourcePath $script:pythonServiceExe $uniqueSourceName
+    $uniqueSourceOwned = $true
+    $preexistingSentinelName = 'VxDiagPreserve' + [guid]::NewGuid().ToString('N').Substring(0, 12)
+    $sentinelRegistryPath = 'HKLM:\SYSTEM\CurrentControlSet\Services\EventLog\Application\' + $preexistingSentinelName
+    Set-EventSource $sentinelRegistryPath $script:pythonServiceExe $preexistingSentinelName
+    $sentinelOwned = $true
+    $removed = Remove-OwnedEventSource $uniqueSourcePath $script:pythonServiceExe $uniqueSourceName $uniqueSourceOwned
+    if (-not $removed -or (Test-Path -LiteralPath $uniqueSourcePath)) { throw 'Harness-owned source was not removed.' }
+    $preserved = Remove-OwnedEventSource $sentinelRegistryPath $script:pythonServiceExe $preexistingSentinelName $false
+    if ($preserved -or -not (Test-Path -LiteralPath $sentinelRegistryPath)) { throw 'Cleanup removed a source not owned by that cleanup scope.' }
+    $null = Remove-OwnedEventSource $sentinelRegistryPath $script:pythonServiceExe $preexistingSentinelName $sentinelOwned
+    'owned test source removed; source outside owner scope remained until its separate cleanup'
+  }
+  $script:eventSourceOwnedForCleanup = $script:sourceCreatedByTest
+  New-Item -ItemType Directory -Path $script:diagPath -ErrorAction Stop | Out-Null
+  $script:probeUserPassword = ([guid]::NewGuid().ToString('N') + '!aA9')
+  $script:probeUserSecurePassword = ConvertTo-SecureString $script:probeUserPassword -AsPlainText -Force
+  $existingProbeUser = Get-LocalUser -Name $script:probeUser -ErrorAction SilentlyContinue
+  if ($existingProbeUser) { throw 'Random unauthorized-write test user already exists; refusing to modify it.' }
+  $null = New-LocalUser -Name $script:probeUser -Password $script:probeUserSecurePassword -Description 'Disposable diagnostic harness ACL test identity' -AccountNeverExpires -PasswordNeverExpires -ErrorAction Stop
+  $script:probeUserCreatedByTest = $true
+  $probeSid = (Get-LocalUser -Name $script:probeUser).SID.Value
+  $script:serviceName = 'VxDiagHarness' + [guid]::NewGuid().ToString('N').Substring(0, 10)
+  if (Get-Service -Name $script:serviceName -ErrorAction SilentlyContinue) { throw 'Random harmless service name already exists; refusing to modify it.' }
+  Start-HarmlessServiceFixture
+  $script:serviceInstallAttempted = $true
+  $installOutput = @(& $script:pythonExe $script:serviceScript install 2>&1 | ForEach-Object { [string]$_ })
+  $installExit = $LASTEXITCODE
+  $serviceInfo = Get-CimInstance Win32_Service -Filter ("Name='{0}'" -f $script:serviceName) -ErrorAction SilentlyContinue
+  Invoke-Test 'harmless-service-register-and-account' {
+    if ($installExit -ne 0 -or -not $serviceInfo) { throw ('pywin32 test service install failed; exit=' + $installExit + '; output=' + ($installOutput -join ' ')) }
+    if ([string]$serviceInfo.PathName -notmatch [regex]::Escape($script:pythonServiceExe)) { throw 'New service image does not match the exact selected pywin32 service host.' }
+    $serviceRegistryPath = 'HKLM:\SYSTEM\CurrentControlSet\Services\' + $script:serviceName
+    New-ItemProperty -Path $serviceRegistryPath -Name VxDiagnosticHarnessOwner -Value $script:serviceOwnershipMarker -PropertyType String -ErrorAction Stop | Out-Null
+    $script:serviceInstalledByTest = $true
+    $virtualAccount = 'NT SERVICE\' + $script:serviceName
+    $configOutput = @(& sc.exe config $script:serviceName 'obj=' $virtualAccount 'password=' '' 'start=' 'demand' 2>&1 | ForEach-Object { [string]$_ })
+    if ($LASTEXITCODE -ne 0) { throw ('Could not assign only the newly-created test service its own virtual identity: ' + ($configOutput -join ' ')) }
+    $script:serviceSid = ([Security.Principal.NTAccount]::new($virtualAccount)).Translate([Security.Principal.SecurityIdentifier]).Value
+    $serviceRegistryPath = 'HKLM:\SYSTEM\CurrentControlSet\Services\' + $script:serviceName
+    New-ItemProperty -Path $serviceRegistryPath -Name Environment -Value @('PATH=' + $report.python.basePrefix) -PropertyType MultiString -Force -ErrorAction Stop | Out-Null
+    $script:cleanup.serviceAccount = $virtualAccount
+    $script:cleanup.serviceSid = $script:serviceSid
+    $script:cleanup.serviceSpecificPath = $report.python.basePrefix
+    $serviceInfo = Get-CimInstance Win32_Service -Filter ("Name='{0}'" -f $script:serviceName) -ErrorAction Stop
+    if ([string]$serviceInfo.StartName -ine $virtualAccount) { throw 'SCM account does not match the dedicated test virtual identity.' }
+    'service=' + $script:serviceName + '; account=' + $serviceInfo.StartName + '; SID=' + $script:serviceSid
+  }
+  if (-not $script:serviceSid) { throw 'Cannot continue ACL test without the disposable service SID.' }
+  $allowedSids = @('S-1-5-18', 'S-1-5-32-544', $script:serviceSid) | Sort-Object -Unique
+  $report.diagnosticDirectory.allowedSids = $allowedSids
+  Set-ExactDiagnosticAcl $script:diagPath $true $allowedSids
+  $report.diagnosticDirectory.aclVerified = $true
+  Invoke-Test 'diagnostic-directory-exact-acl' {
+    Assert-ExactDiagnosticAcl $script:diagPath $allowedSids $true
+    $rules = @( (Get-Acl -LiteralPath $script:diagPath).GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) )
+    $required = @('S-1-5-18', 'S-1-5-32-544', $script:serviceSid) | Sort-Object -Unique
+    $actual = @($rules | ForEach-Object { $_.IdentityReference.Value } | Sort-Object -Unique)
+    if (($actual -join ',') -cne ($required -join ',')) { throw 'Directory permissions differ from the exact SYSTEM, Administrators and test service SID allowlist.' }
+    'exact protected DACL verified; no broad Users/Everyone ACEs'
+  }
+  Invoke-Test 'procmon-same-image-unrelated-pid-exclusion-fixture' { Test-ProcmonSameImagePidExclusion }
+  $servicePathName = [string]$serviceInfo.PathName
+  if ($servicePathName -match '^\s*"([^"]+)"') { $serviceImage = [IO.Path]::GetFullPath($Matches[1]) }
+  elseif ($servicePathName -match '^\s*(\S+\.exe)(?:\s|$)') { $serviceImage = [IO.Path]::GetFullPath($Matches[1]) }
+  else { throw 'SCM test service ImagePath is ambiguous.' }
+  if ($serviceImage -ine $script:pythonServiceExe) { throw ('SCM did not register the exact selected pythonservice.exe: ' + $serviceImage) }
+  $report.service.image = $serviceImage
+  Invoke-Test 'service-file-write-through-restricted-acl' {
+    $startTime = [DateTimeOffset]::UtcNow.ToString('o')
+    $script:wmiSourceId = 'VxDiagnosticHarness-' + [guid]::NewGuid().ToString('N')
+    Register-WmiEvent -Query "SELECT * FROM Win32_ProcessStartTrace WHERE ProcessName = 'pythonservice.exe' OR ProcessName = 'python.exe'" -SourceIdentifier $script:wmiSourceId -ErrorAction Stop | Out-Null
+    $procmonZip = Join-Path $script:diagPath 'ProcessMonitor.zip'
+    $procmonTool = Join-Path $script:diagPath 'procmon-tool'
+    Invoke-WebRequest -Uri 'https://download.sysinternals.com/files/ProcessMonitor.zip' -OutFile $procmonZip -UseBasicParsing -ErrorAction Stop
+    Expand-Archive -LiteralPath $procmonZip -DestinationPath $procmonTool -Force
+    $script:procmonExe = Join-Path $procmonTool 'Procmon64.exe'
+    if (-not (Test-Path -LiteralPath $script:procmonExe -PathType Leaf)) { throw 'Sysinternals archive did not contain Procmon64.exe.' }
+    $signature = Get-AuthenticodeSignature -FilePath $script:procmonExe
+    if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch '(?i)Microsoft Corporation') { throw 'Procmon Authenticode signature was not verified.' }
+    if (Get-Process -Name Procmon64 -ErrorAction SilentlyContinue) { throw 'An unexpected pre-existing Procmon64 process is present; refusing to terminate it.' }
+    $script:procmonStarted = $true
+    $procmonProcess = Start-Process -FilePath $script:procmonExe -ArgumentList @('/AcceptEula', '/Quiet', '/Minimized', '/NoFilter', '/BackingFile', ('"' + $script:pmlPath + '"')) -WindowStyle Hidden -PassThru
+    $readyDeadline = [DateTime]::UtcNow.AddSeconds(30)
+    while ([DateTime]::UtcNow -lt $readyDeadline -and (-not (Test-Path -LiteralPath $script:pmlPath) -or (Get-Item -LiteralPath $script:pmlPath).Length -le 0)) {
+      if ($procmonProcess.HasExited) { throw ('Procmon exited before creating its backing trace; exit=' + $procmonProcess.ExitCode) }
+      Start-Sleep -Milliseconds 250
+    }
+    if (-not (Test-Path -LiteralPath $script:pmlPath) -or (Get-Item -LiteralPath $script:pmlPath).Length -le 0) { throw 'Procmon backing file did not become ready.' }
+    Write-DurableText $script:sentinelPath 'capture-active-sentinel'
+    Remove-Item -LiteralPath $script:sentinelPath -Force
+    Start-Service -Name $script:serviceName -ErrorAction Stop
+    $deadline = [DateTime]::UtcNow.AddSeconds(30)
+    do {
+      $currentService = Get-CimInstance Win32_Service -Filter ("Name='{0}'" -f $script:serviceName) -ErrorAction SilentlyContinue
+      if ($currentService -and $currentService.State -eq 'Running' -and [int]$currentService.ProcessId -gt 0) { break }
+      Start-Sleep -Milliseconds 250
+    } while ([DateTime]::UtcNow -lt $deadline)
+    if (-not $currentService -or $currentService.State -ne 'Running' -or [int]$currentService.ProcessId -le 0) { throw 'Harmless test service did not reach Running with an SCM PID.' }
+    $script:scmPid = [int]$currentService.ProcessId
+    $report.service.processId = $script:scmPid
+    $deadline = [DateTime]::UtcNow.AddSeconds(20)
+    $serviceReadyPath = Join-Path $script:diagPath 'service-started.json'
+    $childReadyPath = Join-Path $script:diagPath 'child-started.json'
+    while ([DateTime]::UtcNow -lt $deadline -and (-not (Test-Path $serviceReadyPath) -or -not (Test-Path $childReadyPath))) { Start-Sleep -Milliseconds 200 }
+    if (-not (Test-Path $serviceReadyPath) -or -not (Test-Path $childReadyPath)) { throw 'Test service did not write readiness evidence or spawn its harmless child.' }
+    $servicePayload = Get-Content -LiteralPath $serviceReadyPath -Raw | ConvertFrom-Json
+    $childPayload = Get-Content -LiteralPath $childReadyPath -Raw | ConvertFrom-Json
+    $script:childPid = [int]$childPayload.pid
+    $report.service.childProcessId = $script:childPid
+    $proc = Get-CimInstance Win32_Process -Filter ("ProcessId={0}" -f $script:scmPid) -ErrorAction Stop
+    $ownerResult = Invoke-CimMethod -InputObject $proc -MethodName GetOwner -ErrorAction Stop
+    $ownerSidResult = Invoke-CimMethod -InputObject $proc -MethodName GetOwnerSid -ErrorAction Stop
+    $actualOwner = if ($ownerResult.Domain) { $ownerResult.Domain + '\' + $ownerResult.User } else { [string]$ownerResult.User }
+    if ([int]$ownerSidResult.ReturnValue -ne 0 -or [string]$ownerSidResult.Sid -cne $script:serviceSid -or $actualOwner -ine ('NT SERVICE\' + $script:serviceName)) {
+      throw ('Live harmless service process account/SID mismatch: account=' + $actualOwner + '; SID=' + [string]$ownerSidResult.Sid)
+    }
+    $report.service.actualTokenAccount = $actualOwner
+    $report.diagnosticDirectory.serviceWriteVerified = $true
+    Assert-ExactDiagnosticAcl $serviceReadyPath $allowedSids $false
+    'service identity wrote readiness file; SCM PID=' + $script:scmPid + '; child PID=' + $script:childPid + '; actual token SID=' + $script:serviceSid
+  }
+  if ($script:procmonStarted) {
+    $script:unrelatedProcess = Start-Process -FilePath $script:pythonServiceExe -PassThru -WindowStyle Hidden
+    $script:unrelatedPid = [int]$script:unrelatedProcess.Id
+    $report.service.unrelatedPid = $script:unrelatedPid
+    $null = $script:unrelatedProcess.WaitForExit(10000)
+    if (-not $script:unrelatedProcess.HasExited) { $script:unrelatedProcess.Kill(); $script:unrelatedProcess.WaitForExit(5000) | Out-Null }
+  }
+  Invoke-Test 'unauthorized-identity-write-denied' {
+    $script:probeExe = Join-Path $env:RUNNER_TEMP ('unauthorized-write-probe-' + [guid]::NewGuid().ToString('N') + '.ps1')
+    $probeCode = @'
+param([string]$Target)
+try { [IO.File]::WriteAllText($Target, 'UNAUTHORIZED_WRITE'); exit 21 }
+catch [System.UnauthorizedAccessException] { exit 0 }
+catch [System.Security.SecurityException] { exit 0 }
+catch { exit 22 }
+'@
+    Write-DurableText $script:probeExe $probeCode
+    $target = Join-Path $script:diagPath 'unauthorized-write.txt'
+    $cred = [pscredential]::new($script:probeUser, $script:probeUserSecurePassword)
+    $child = Start-Process -FilePath (Get-Command pwsh.exe -ErrorAction Stop).Source -Credential $cred -LoadUserProfile -ArgumentList @('-NoProfile', '-File', ('"' + $script:probeExe + '"'), ('"' + $target + '"')) -Wait -PassThru -WindowStyle Hidden
+    if ($child.ExitCode -ne 0 -or (Test-Path -LiteralPath $target)) { throw ('Unauthorized user write was not denied; child exit=' + $child.ExitCode) }
+    $report.diagnosticDirectory.unauthorizedWriteDenied = $true
+    'local non-admin identity received access denied; no target file created'
+  }
+  Invoke-Test 'wmi-scm-procmon-pid-attribution' {
+    $process = Get-CimInstance Win32_Process -Filter ("ProcessId={0}" -f $script:scmPid) -ErrorAction Stop
+    if ([int]$process.ProcessId -ne $script:scmPid) { throw 'SCM PID did not resolve to a live process.' }
+    $unrelatedInfo = Get-CimInstance Win32_Process -Filter ("ProcessId={0}" -f $script:unrelatedPid) -ErrorAction SilentlyContinue
+    if ($unrelatedInfo -and [string]$unrelatedInfo.ExecutablePath -ine $script:pythonServiceExe) { throw 'Unrelated PID did not use the same pythonservice.exe image.' }
+    $stopOutput = @(& $script:procmonExe '/Terminate' 2>&1 | ForEach-Object { [string]$_ })
+    $script:procmonStarted = $false
+    if ($LASTEXITCODE -ne 0) { throw ('Procmon stop returned ' + $LASTEXITCODE) }
+    $exportArgs = @('/AcceptEula', '/Quiet', '/OpenLog', ('"' + $script:pmlPath + '"'), '/SaveAs', ('"' + $script:fullCsvPath + '"'))
+    $export = Start-Process -FilePath $script:procmonExe -ArgumentList $exportArgs -WindowStyle Hidden -Wait -PassThru
+    if ($export.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $script:fullCsvPath)) { throw ('Procmon CSV export failed: exit=' + $export.ExitCode) }
+    $summary = Get-ProcmonCsvPath $script:pythonServiceExe $script:sentinelPath @([string]$script:scmPid)
+    $report.service.processFilterRoots = @($summary.rootPids)
+    $wmiRecords = Receive-HarnessWmiEvents
+    Write-DurableText $script:wmiEvidencePath ($wmiRecords | ConvertTo-Json -Depth 6)
+    $report.service.wmiPids = @($wmiRecords | ForEach-Object { [string]$_.processId } | Sort-Object -Unique)
+    $rootMatches = @($summary.rootPids | Where-Object { [int]$_ -eq $script:scmPid })
+    if ($rootMatches.Count -ne 1 -or @($summary.rootPids).Count -ne 1) { throw ('Procmon roots did not equal the exact SCM PID; roots=' + (@($summary.rootPids) -join ',')) }
+    if (@($summary.rootPids | Where-Object { [int]$_ -eq $script:unrelatedPid }).Count -gt 0 -or @($summary.processTreePids | Where-Object { [int]$_ -eq $script:unrelatedPid }).Count -gt 0) {
+      throw ('Unrelated same-image PID was incorrectly included by process attribution: ' + $script:unrelatedPid)
+    }
+    if (@($summary.processTreePids | Where-Object { [int]$_ -eq $script:childPid }).Count -ne 1) { throw 'Procmon PID tree did not include the harmless service child process.' }
+    if (-not $summary.captureSentinelObserved) { throw 'Procmon filter did not observe the capture sentinel.' }
+    if (@($wmiRecords | Where-Object { [int]$_.processId -eq $script:scmPid }).Count -eq 0 -or @($wmiRecords | Where-Object { [int]$_.processId -eq $script:childPid }).Count -eq 0) { throw 'WMI start events did not independently observe SCM and child PIDs.' }
+    'SCM PID=' + $script:scmPid + '; WMI PIDs=' + ($report.service.wmiPids -join ',') + '; Procmon roots=' + (@($summary.rootPids) -join ',') + '; child=' + $script:childPid + '; unrelated same-image PID excluded=' + $script:unrelatedPid
+  }
+  Invoke-Test 'event-log-report-from-harmless-service' {
+    $deadline = [DateTime]::UtcNow.AddSeconds(20)
+    $found = $false
+    do {
+      $events = @(Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = $script:sourceName; StartTime = [DateTime]::UtcNow.AddMinutes(-15) } -ErrorAction SilentlyContinue | Select-Object -First 100)
+      if (@($events | Where-Object { $_.Message -and $_.Message.Contains($script:eventMarker) }).Count -gt 0) { $found = $true; break }
+      Start-Sleep -Milliseconds 500
+    } while ([DateTime]::UtcNow -lt $deadline)
+    if (-not $found) { throw 'Service-account pywin32 Event Log message was not observed from the registered Python Service source.' }
+    $report.eventLog.eventObserved = $true
+    'Application event from Python Service contains the unique synthetic harness marker'
+  }
+  Invoke-Test 'secret-scan-and-write-failure-contract' {
+    $utf8Path = Join-Path $script:diagPath 'scan-utf8.txt'
+    $utf16Path = Join-Path $script:diagPath 'scan-utf16.txt'
+    $binaryPath = Join-Path $script:diagPath 'scan-binary.bin'
+    $prefix = 'A' * 65530
+    Write-DurableText $utf8Path ($prefix + $script:syntheticSecret + ' tail')
+    [IO.File]::WriteAllText($utf16Path, ('wide:' + $script:syntheticSecret), [Text.Encoding]::Unicode)
+    $binary = [byte[]]([Text.Encoding]::UTF8.GetBytes(('B' * 65520 + $script:syntheticSecret)) + [Text.Encoding]::Unicode.GetBytes($script:syntheticSecret))
+    [IO.File]::WriteAllBytes($binaryPath, $binary)
+    $report.evidence.scanTextUtf8Detected = Test-FileContainsSecret $utf8Path $script:syntheticSecret
+    $report.evidence.scanTextUtf16Detected = Test-FileContainsSecret $utf16Path $script:syntheticSecret
+    $report.evidence.scanBinaryDetected = Test-FileContainsSecret $binaryPath $script:syntheticSecret
+    if (-not $report.evidence.scanTextUtf8Detected -or -not $report.evidence.scanTextUtf16Detected -or -not $report.evidence.scanBinaryDetected) {
+      throw 'Streaming scan missed a synthetic secret in UTF-8, UTF-16 or binary evidence.'
+    }
+    Remove-Item -LiteralPath $utf8Path, $utf16Path, $binaryPath -Force
+    try { Write-DiagnosticRecord (Join-Path $script:diagPath 'missing-parent\failure.json') '{}' } catch {
+      if ([string]$_.Exception.Message -notmatch '^DIAGNOSTIC_WRITE_FAILED:') { throw 'Diagnostic write failure was not reported with the clear error prefix.' }
+    }
+    if (-not $script:writeFailureObserved) { throw 'Injected diagnostic write failure was not surfaced.' }
+    $report.evidence.writeFailureWasClear = $true
+    'UTF-8/UTF-16/binary secret scan detected across chunk boundary; injected file write failure returned DIAGNOSTIC_WRITE_FAILED'
+  }
+} catch {
+  $script:failures.Add('harness-abort: ' + $_.Exception.GetType().Name + ': ' + ([string]$_.Exception.Message -replace '[\r\n]+', ' '))
+  Write-Error ('Harness stopped safely: ' + $_.Exception.GetType().Name + ': ' + $_.Exception.Message) -ErrorAction Continue
+} finally {
+  if ($script:unrelatedProcess) {
+    try {
+      if (-not $script:unrelatedProcess.HasExited) { $script:unrelatedProcess.Kill(); $script:unrelatedProcess.WaitForExit(5000) | Out-Null }
+      if (-not $script:unrelatedProcess.HasExited) { throw 'Disposable same-image process did not exit after cleanup.' }
+      $script:cleanup.unrelatedProcessRemoved = $true
+    } catch { $script:failures.Add('cleanup-unrelated-process: ' + $_.Exception.GetType().Name) }
+  }
+  try {
+    if ($script:procmonStarted -and $script:procmonExe) {
+      $null = & $script:procmonExe '/Terminate' 2>&1
+      $script:procmonStarted = $false
+    }
+  } catch { $script:failures.Add('cleanup-procmon: ' + $_.Exception.GetType().Name) }
+  if ($script:serviceInstallAttempted) {
+    try {
+      $running = Get-Service -Name $script:serviceName -ErrorAction SilentlyContinue
+      if ($running) {
+        $serviceRegistryPath = 'HKLM:\SYSTEM\CurrentControlSet\Services\' + $script:serviceName
+        $owned = $false
+        if ($script:serviceInstalledByTest -and (Test-Path -LiteralPath $serviceRegistryPath)) {
+          $serviceKey = Get-ItemProperty -LiteralPath $serviceRegistryPath -ErrorAction Stop
+          $currentInfo = Get-CimInstance Win32_Service -Filter ("Name='{0}'" -f $script:serviceName) -ErrorAction Stop
+          $owned = ([string]$serviceKey.VxDiagnosticHarnessOwner -ceq $script:serviceOwnershipMarker) -and
+            ([string]$currentInfo.PathName).IndexOf($script:pythonServiceExe, [StringComparison]::OrdinalIgnoreCase) -ge 0
+        }
+        if (-not $owned) {
+          $script:cleanup.servicePreservedNotProvenOwned = $true
+        } else {
+          if ($running.Status -ne 'Stopped') { Stop-Service -Name $script:serviceName -Force -ErrorAction Stop }
+          $deadline = [DateTime]::UtcNow.AddSeconds(20)
+          do { $running = Get-Service -Name $script:serviceName -ErrorAction SilentlyContinue; if (-not $running -or $running.Status -eq 'Stopped') { break }; Start-Sleep -Milliseconds 250 } while ([DateTime]::UtcNow -lt $deadline)
+          if (Get-Service -Name $script:serviceName -ErrorAction SilentlyContinue) {
+            $null = & $script:pythonExe $script:serviceScript remove 2>&1
+            if ($LASTEXITCODE -ne 0 -and (Get-Service -Name $script:serviceName -ErrorAction SilentlyContinue)) { $null = & sc.exe delete $script:serviceName }
+          }
+          $deadline = [DateTime]::UtcNow.AddSeconds(20)
+          do { $remaining = Get-Service -Name $script:serviceName -ErrorAction SilentlyContinue; if (-not $remaining) { break }; Start-Sleep -Milliseconds 250 } while ([DateTime]::UtcNow -lt $deadline)
+          if (Get-Service -Name $script:serviceName -ErrorAction SilentlyContinue) { throw 'Disposable service remains after cleanup.' }
+          $script:cleanup.serviceRemoved = $true
+          $report.service.cleanupRemoved = $true
+        }
+      } else {
+        $serviceRegistryPath = 'HKLM:\SYSTEM\CurrentControlSet\Services\' + $script:serviceName
+        if (Test-Path -LiteralPath $serviceRegistryPath) {
+          $remainingKey = Get-ItemProperty -LiteralPath $serviceRegistryPath -ErrorAction Stop
+          if ([string]$remainingKey.VxDiagnosticHarnessOwner -ceq $script:serviceOwnershipMarker) {
+            throw 'Owned disposable service registry key remains after service removal.'
+          }
+          $script:cleanup.serviceRegistryKeyPreservedNotProvenOwned = $true
+        }
+        $script:cleanup.serviceRemoved = $true
+        $report.service.cleanupRemoved = $true
+      }
+    } catch { $script:failures.Add('cleanup-service: ' + $_.Exception.GetType().Name + ': ' + ([string]$_.Exception.Message -replace '[\r\n]+', ' ')) }
+  }
+  if ($script:probeUserCreatedByTest) {
+    try {
+      Remove-LocalUser -Name $script:probeUser -ErrorAction Stop
+      if (Get-LocalUser -Name $script:probeUser -ErrorAction SilentlyContinue) { throw 'Temporary unauthorized-write account remains.' }
+      $script:cleanup.probeUserRemoved = $true
+      $script:probeUserPassword = $null
+      $script:probeUserSecurePassword = $null
+    } catch { $script:failures.Add('cleanup-probe-user: ' + $_.Exception.GetType().Name) }
+  }
+  try {
+    if ($script:wmiSourceId) { Unregister-Event -SourceIdentifier $script:wmiSourceId -ErrorAction SilentlyContinue; Get-Event -SourceIdentifier $script:wmiSourceId -ErrorAction SilentlyContinue | Remove-Event -ErrorAction SilentlyContinue }
+  } catch { $script:failures.Add('cleanup-wmi-subscription: ' + $_.Exception.GetType().Name) }
+  foreach ($ownedSource in @($script:cleanupActions | Where-Object { $_.resource -eq 'event-source' -and $_.createdByTest -and -not $_.removed })) {
+    try {
+      $null = Remove-OwnedEventSource $ownedSource.path $ownedSource.messageFile $ownedSource.name $true
+    } catch { $script:failures.Add('cleanup-owned-test-source: ' + $_.Exception.GetType().Name + ': ' + $_.Exception.Message) }
+  }
+  $script:cleanup.testEventSourcesCreated = @($script:cleanupActions | Where-Object { $_.resource -eq 'event-source' -and $_.createdByTest }).Count
+  $script:cleanup.testEventSourcesRemoved = @($script:cleanupActions | Where-Object { $_.resource -eq 'event-source' -and $_.createdByTest -and $_.removed }).Count
+  $script:cleanup.testEventSourceCleanupVerified = ($script:cleanup.testEventSourcesCreated -eq $script:cleanup.testEventSourcesRemoved)
+  if (-not $script:cleanup.testEventSourceCleanupVerified) { $script:failures.Add('cleanup-test-event-sources: one or more harness-owned Event Log sources remain') }
+  try {
+    $removedSource = Remove-OwnedEventSource $script:sourcePath $script:pythonServiceExe $script:sourceName $script:sourceCreatedByTest
+    $script:cleanup.pythonServiceSourceRemoved = [bool]$removedSource
+    $script:cleanup.pythonServiceSourcePreservedWhenPreexisting = (-not $script:sourceCreatedByTest -and (Test-Path -LiteralPath $script:sourcePath))
+    $report.eventLog.cleanupRemovedOwnedSource = [bool]$removedSource
+    $sourceCleanupVerified = if ($script:sourceCreatedByTest) { [bool]$removedSource -and -not (Test-Path -LiteralPath $script:sourcePath) } else { (Test-Path -LiteralPath $script:sourcePath) }
+    Add-TestResult 'python-service-source-cleanup' $sourceCleanupVerified $(if ($script:sourceCreatedByTest) { 'test-created source removed after service cleanup' } else { 'pre-existing matching source preserved' })
+  } catch {
+    $script:failures.Add('cleanup-python-event-source: ' + $_.Exception.GetType().Name + ': ' + $_.Exception.Message)
+    Add-TestResult 'python-service-source-cleanup' $false ('cleanup error: ' + $_.Exception.GetType().Name)
+  }
+  try {
+    if ($script:procmonExe -and (Test-Path -LiteralPath $script:pmlPath) -and -not (Test-Path -LiteralPath $script:fullCsvPath)) {
+      $export = Start-Process -FilePath $script:procmonExe -ArgumentList @('/AcceptEula', '/Quiet', '/OpenLog', ('"' + $script:pmlPath + '"'), '/SaveAs', ('"' + $script:fullCsvPath + '"')) -WindowStyle Hidden -Wait -PassThru
+      if ($export.ExitCode -eq 0 -and (Test-Path -LiteralPath $script:fullCsvPath)) {
+        $filterScript = Join-Path $env:GITHUB_WORKSPACE 'scripts\mt5-bridge\filter_procmon_process_tree.py'
+        $hints = if ($script:scmPid) { @([int]$script:scmPid) } else { @() }
+        Write-DurableText $script:pidHintsPath (ConvertTo-Json -InputObject ([int[]]$hints) -Compress)
+        $filterResult = @(& $script:pythonExe $filterScript $script:fullCsvPath $script:filteredCsvPath $script:pythonServiceExe $script:sentinelPath $script:pidHintsPath 2>&1 | ForEach-Object { [string]$_ })
+        $script:cleanup.postFailureFilteredEvidenceCreated = ($LASTEXITCODE -eq 0 -and (Test-Path $script:filteredCsvPath))
+      }
+    }
+  } catch { $script:failures.Add('cleanup-final-evidence: ' + $_.Exception.GetType().Name) }
+  Remove-Item -LiteralPath (Join-Path $script:diagPath 'procmon-tool') -Recurse -Force -ErrorAction SilentlyContinue
+  Remove-Item -LiteralPath (Join-Path $script:diagPath 'ProcessMonitor.zip') -Force -ErrorAction SilentlyContinue
+  Remove-Item -LiteralPath $script:fullCsvPath, $script:pidHintsPath, $script:probeExe -Force -ErrorAction SilentlyContinue
+  try {
+    if (Test-Path -LiteralPath $script:diagPath) {
+      $pmlExists = Test-Path -LiteralPath $script:pmlPath -PathType Leaf
+      if ($pmlExists) { $report.evidence.pmlSha256 = (Get-FileHash -LiteralPath $script:pmlPath -Algorithm SHA256).Hash }
+      $textExtensions = @('.json', '.jsonl', '.csv', '.txt', '.log', '.xml', '.py', '.ps1', '.yaml', '.yml', '.md', '.ini', '.config', '.bat', '.cmd')
+      foreach ($file in Get-ChildItem -LiteralPath $script:diagPath -File -Recurse -Force) {
+        if (-not (Test-FileContainsSecret $file.FullName $script:syntheticSecret)) { continue }
+        if ($file.Extension.ToLowerInvariant() -in $textExtensions) {
+          $bytes = [IO.File]::ReadAllBytes($file.FullName)
+          $utf8 = [Text.Encoding]::UTF8.GetString($bytes)
+          $utf16 = [Text.Encoding]::Unicode.GetString($bytes)
+          $useUtf16 = ($bytes.Length -ge 2 -and $bytes[0] -eq 0xff -and $bytes[1] -eq 0xfe) -or
+            ($utf16.Contains($script:syntheticSecret) -and -not $utf8.Contains($script:syntheticSecret))
+          $content = if ($useUtf16) { $utf16 } else { $utf8 }
+          Write-DurableText $file.FullName ($content.Replace($script:syntheticSecret, '[REDACTED]'))
+          $script:cleanup.syntheticSecretsRedacted++
+          if (Test-FileContainsSecret $file.FullName $script:syntheticSecret) { throw ('Secret remained after text sanitization: ' + $file.Name) }
+        } else {
+          Remove-Item -LiteralPath $file.FullName -Force -ErrorAction Stop
+          $script:cleanup.binaryWithSyntheticSecretRemoved = $true
+        }
+      }
+      $machinePathAfter = [Environment]::GetEnvironmentVariable('Path', 'Machine')
+      $script:cleanup.machinePathUnchanged = ($machinePathAfter -ceq $script:machinePathBefore)
+      if (-not $script:cleanup.machinePathUnchanged) { $script:failures.Add('machine-path: machine-wide PATH changed during harness; investigate disposable runner') }
+      $requiredEvidence = @($script:filteredCsvPath, $script:summaryPath, $script:wmiEvidencePath)
+      $evidenceSurvived = @($requiredEvidence | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf }).Count -eq $requiredEvidence.Count
+      $report.evidence.survivesCleanup = [bool]$evidenceSurvived
+      $script:cleanup.runnerTempEvidenceDirectory = $script:diagPath
+      $script:cleanup.includedEvidenceHashesMatch = [bool]$evidenceSurvived
+      $script:cleanup.pmlSha256 = $report.evidence.pmlSha256
+      if (-not $evidenceSurvived) { $script:failures.Add('evidence-survival: filtered evidence missing after normal cleanup') }
+      $report.cleanup = $script:cleanup
+      $report.tests = @($script:tests.ToArray())
+      $report.failures = @($script:failures.ToArray())
+      $report.evidence.pmlExcludedFromArtifact = $true
+      Write-DurableText $script:reportPath ($report | ConvertTo-Json -Depth 12)
+
+      $manifestFiles = @()
+      foreach ($file in @($script:filteredCsvPath, $script:summaryPath, $script:wmiEvidencePath, $script:reportPath)) {
+        if (Test-Path -LiteralPath $file -PathType Leaf) {
+          $item = Get-Item -LiteralPath $file
+          $manifestFiles += [ordered]@{ path = $item.Name; bytes = [long]$item.Length; sha256 = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash }
+        }
+      }
+      $hashesMatch = ($manifestFiles.Count -eq 4)
+      foreach ($entry in $manifestFiles) {
+        $path = Join-Path $script:diagPath $entry.path
+        if (-not (Test-Path -LiteralPath $path) -or (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -cne $entry.sha256) { $hashesMatch = $false }
+      }
+      if (-not $hashesMatch) {
+        $script:failures.Add('evidence-manifest: included file hashes did not match immediately before manifest write')
+        $report.evidence.survivesCleanup = $false
+        $report.cleanup.includedEvidenceHashesMatch = $false
+        $report.failures = @($script:failures.ToArray())
+        Write-DurableText $script:reportPath ($report | ConvertTo-Json -Depth 12)
+        $reportEntry = @($manifestFiles | Where-Object { $_.path -eq 'validation-report.json' } | Select-Object -First 1)
+        if ($reportEntry.Count -gt 0) {
+          $reportEntry[0].sha256 = (Get-FileHash -LiteralPath $script:reportPath -Algorithm SHA256).Hash
+          $reportEntry[0].bytes = (Get-Item -LiteralPath $script:reportPath).Length
+        }
+      }
+      $manifest = [ordered]@{
+        createdAtUtc = [DateTimeOffset]::UtcNow.ToString('o')
+        commitSha = $env:HARNESS_SOURCE_SHA
+        runUrl = $report.runUrl
+        runner = $report.runner
+        python = $report.python
+        files = $manifestFiles
+        excludedPml = [ordered]@{ name = 'process-monitor-full.pml'; presentOnRunner = $pmlExists; sha256 = $report.evidence.pmlSha256; excludedFromArtifact = $true }
+        evidenceSurvivedServiceAndIdentityCleanup = [bool]$evidenceSurvived
+        cleanup = $script:cleanup
+      }
+      Write-DurableText $script:manifestPath ($manifest | ConvertTo-Json -Depth 12)
+      $finalManifestHash = (Get-FileHash -LiteralPath $script:manifestPath -Algorithm SHA256).Hash
+      Write-Host ('MANIFEST_SHA256=' + $finalManifestHash)
+      Write-Host ('RUN_URL=' + $report.runUrl)
+      Write-Host ('COMMIT_SHA=' + $env:HARNESS_SOURCE_SHA)
+      foreach ($entry in $manifestFiles) { Write-Host ('EVIDENCE_SHA256 ' + $entry.path + '=' + $entry.sha256) }
+      if (-not (Test-Path -LiteralPath $script:pmlPath)) { Write-Host 'PML_LOCAL_STATE=not-present-or-removed-after-secret-scan' }
+    }
+  } catch { $script:failures.Add('cleanup-evidence-manifest: ' + $_.Exception.GetType().Name + ': ' + $_.Exception.Message) }
+}
+$report.tests = @($script:tests.ToArray())
+$report.failures = @($script:failures.ToArray())
+$report.cleanup = $script:cleanup
+if ($script:failures.Count -gt 0 -or @($script:tests | Where-Object { -not $_.passed }).Count -gt 0) {
+  Write-Error ('Independent diagnostic harness validation FAILED: ' + (@($script:failures) -join '; ')) -ErrorAction Continue
+  exit 1
+}
+Write-Host 'Independent diagnostic harness validation PASSED.'
+exit 0
+) { throw 'Harness source commit SHA is missing or invalid.' }
+    if (Get-Service -Name 'VeltrixEyeMT5Bridge' -ErrorAction SilentlyContinue) { throw 'Bridge service exists on runner; refusing to touch it.' }
     if (Test-Path -LiteralPath (Join-Path $env:GITHUB_WORKSPACE 'scripts\mt5-bridge\Install-BridgeService.ps1')) {
       if (Select-String -LiteralPath $PSCommandPath -Pattern 'Install-BridgeService\.ps1\s+-|Test-InstalledProvisioningService\.ps1\s*$' -Quiet) {
         throw 'Independent harness contains a forbidden actual bridge invocation.'
