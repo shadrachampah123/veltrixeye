@@ -184,18 +184,23 @@ function Stop-NativeDllLoaderTrace {
       throw ('Unexpected Procmon CSV schema: ' + ($rows[0].PSObject.Properties.Name -join ','))
     }
     $serviceRows = @($rows | Where-Object { $_.'Process Name' -ieq 'pythonservice.exe' })
+    foreach ($row in $serviceRows) {
+      if ($row.Operation -ieq 'Process Start') {
+        $detail = [string]$row.Detail
+        $environmentIndex = $detail.IndexOf('Environment:', [StringComparison]::OrdinalIgnoreCase)
+        if ($environmentIndex -ge 0) {
+          $row.Detail = $detail.Substring(0, $environmentIndex) + 'Environment: [REDACTED]'
+        } else {
+          $row.Detail = '[REDACTED: Process Start detail may contain environment values]'
+        }
+      }
+    }
     if ($serviceRows.Count -gt 0) { $serviceRows | Export-Csv -LiteralPath $filteredCsv -NoTypeInformation -Encoding utf8 }
     $failedRows = @($serviceRows | Where-Object { $_.Result -match '(?i)NOT FOUND|ACCESS DENIED|BAD IMAGE|INVALID IMAGE|NAME COLLISION' })
     $loadRows = @($serviceRows | Where-Object { $_.Operation -match '(?i)^Load Image$|^Process Start$|^Process Exit$' })
     Write-TelemetryRecord @{ kind = 'native-dll-loader-trace-result'; status = 'complete'; tool = 'Sysinternals Process Monitor'; stoppedAtUtc = $stoppedAt; sourceEventCount = $rows.Count; processEventCount = $serviceRows.Count; failedFileEventCount = $failedRows.Count; loadAndLifecycleEventCount = $loadRows.Count; csvPath = $filteredCsv; csvColumns = $(if ($rows.Count -gt 0) { @($rows[0].PSObject.Properties.Name) } else { @() }); captureStartBeforeInstall = $true }
     Write-Evidence ('Native Process Monitor trace exported; pythonservice events=' + $serviceRows.Count + '; failed file events=' + $failedRows.Count + '; image/lifecycle events=' + $loadRows.Count)
-    $shown = 0
-    foreach ($row in @($loadRows + $failedRows | Sort-Object 'Time of Day', PID, Operation, Path -Unique | Select-Object -First 80)) {
-      $body = ('time=' + $row.'Time of Day' + '; pid=' + $row.PID + '; operation=' + $row.Operation + '; path=' + $row.Path + '; result=' + $row.Result + '; detail=' + $row.Detail).Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
-      Write-Output ('::notice title=Procmon pythonservice event::' + $body)
-      $shown++
-    }
-    if ($shown -eq 0) { Write-Evidence 'No pythonservice.exe rows were present in the Process Monitor export.' }
+    if ($serviceRows.Count -eq 0) { Write-Evidence 'No pythonservice.exe rows were present in the Process Monitor export.' }
     Remove-Item -LiteralPath $fullCsv, $script:nativeLoaderPmlPath -Force -ErrorAction SilentlyContinue
   } catch {
     Write-TelemetryRecord @{ kind = 'native-dll-loader-trace-result'; status = 'unavailable'; tool = 'Sysinternals Process Monitor'; stoppedAtUtc = $stoppedAt; exceptionType = $_.Exception.GetType().FullName; message = [string]$_.Exception.Message; pmlPath = $script:nativeLoaderPmlPath }

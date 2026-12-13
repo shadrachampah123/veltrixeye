@@ -326,15 +326,30 @@ jobs:
           }
           $rows = @(Import-Csv -LiteralPath $tracePath)
           $failed = @($rows | Where-Object { $_.Result -match '(?i)NOT FOUND|ACCESS DENIED|BAD IMAGE|INVALID IMAGE|NAME COLLISION' })
-          $loads = @($rows | Where-Object { $_.Operation -match '(?i)^Load Image$|^Process Start$|^Process Exit$' })
-          Write-Output ('::notice title=Native DLL-loader trace counts::pythonserviceEvents=' + $rows.Count + '; failedFileEvents=' + $failed.Count + '; loadAndLifecycleEvents=' + $loads.Count + '; complete filtered trace is in mt5-bridge-windows-startup-telemetry artifact')
-          $selected = @($rows | Where-Object {
-            $_.Operation -match '(?i)^Load Image$|^Process Start$|^Process Exit$' -or
-            ($_.Operation -match '(?i)^CreateFile$' -and $_.Result -match '(?i)NOT FOUND|ACCESS DENIED|BAD IMAGE|INVALID IMAGE')
-          } | Select-Object -First 70)
-          foreach ($row in $selected) {
-            $body = ('time=' + $row.'Time of Day' + '; pid=' + $row.PID + '; operation=' + $row.Operation + '; path=' + $row.Path + '; result=' + $row.Result + '; detail=' + $row.Detail).Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
-            Write-Output ('::notice title=Procmon pythonservice loader event::' + $body)
+          $loads = @($rows | Where-Object { $_.Operation -match '(?i)^Load Image$' })
+          $lifecycle = @($rows | Where-Object { $_.Operation -match '(?i)^Process Start$|^Process Exit$' })
+          Write-Output ('::notice title=Native DLL-loader trace counts::pythonserviceEvents=' + $rows.Count + '; failedFileEvents=' + $failed.Count + '; loadedImageEvents=' + $loads.Count + '; lifecycleEvents=' + $lifecycle.Count + '; complete sanitized trace is in mt5-bridge-windows-startup-telemetry artifact')
+          $failedDlls = @($rows | Where-Object {
+            $_.Operation -match '(?i)^CreateFile$' -and
+            $_.Path -match '(?i)\.(dll|pyd|exe)(\\|$)' -and
+            $_.Result -match '(?i)NOT FOUND|ACCESS DENIED|BAD IMAGE|INVALID IMAGE|NAME COLLISION'
+          } | Select-Object -Last 24)
+          if ($failedDlls.Count -gt 0) {
+            $lines = @($failedDlls | ForEach-Object { 'time=' + $_.'Time of Day' + '; pid=' + $_.PID + '; path=' + $_.Path + '; result=' + $_.Result + '; detail=' + $_.Detail })
+            $body = ($lines -join "`n").Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+            Write-Output ('::warning title=Recent failed DLL and extension lookups::' + $body)
+          } else {
+            Write-Output '::notice title=Recent failed DLL lookups::No failed DLL, Pyd, or EXE CreateFile lookups were present in the filtered trace.'
+          }
+          $loadedImages = @($loads | ForEach-Object { 'time=' + $_.'Time of Day' + '; pid=' + $_.PID + '; image=' + $_.Path + '; result=' + $_.Result })
+          if ($loadedImages.Count -gt 0) {
+            $body = ($loadedImages -join "`n").Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+            Write-Output ('::notice title=Successfully loaded native images::' + $body)
+          }
+          $processLifetime = @($lifecycle | ForEach-Object { 'time=' + $_.'Time of Day' + '; pid=' + $_.PID + '; event=' + $_.Operation + '; image=' + $_.Path + '; result=' + $_.Result + '; detail=' + $_.Detail })
+          if ($processLifetime.Count -gt 0) {
+            $body = ($processLifetime -join "`n").Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+            Write-Output ('::notice title=Procmon process start and exit::' + $body)
           }
 
       - name: Surface SCM and process lifecycle telemetry
