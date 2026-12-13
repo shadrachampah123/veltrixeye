@@ -1,0 +1,132 @@
+name: Independent diagnostic harness validation
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_validation:
+        description: Run only the isolated diagnostic-harness validation (no bridge service)
+        type: choice
+        required: true
+        default: validate-only
+        options:
+          - validate-only
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: diagnostic-harness-validation-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    if: github.event_name == 'workflow_dispatch' && github.event.inputs.run_validation == 'validate-only' && github.ref == 'refs/heads/main'
+    name: validate isolated Windows diagnostics
+    runs-on: windows-2022
+    timeout-minutes: 40
+    steps:
+      - name: Checkout exact PR source branch
+        uses: actions/checkout@v4
+        with:
+          ref: arena/de61c393-veltrixeye
+          persist-credentials: false
+
+      - name: Record exact harness source identity
+        id: source
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $sha = (git rev-parse HEAD).Trim()
+          if ($sha -notmatch '^[0-9a-f]{40}$') { throw 'Checked-out source SHA is invalid.' }
+          if ((git branch --show-current).Trim() -cne 'arena/de61c393-veltrixeye') { throw 'Unexpected checked-out source branch.' }
+          "source_sha=$sha" >> $env:GITHUB_OUTPUT
+
+      - name: Set up pinned Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11.9'
+
+      - name: Install pinned pywin32 only
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          python -m pip install --disable-pip-version-check --no-input 'pywin32==306'
+          python --version
+          python -c 'import importlib.metadata,sys; print("Python full version:",sys.version); print("pywin32:",importlib.metadata.version("pywin32"))'
+
+      - name: Run isolated diagnostic-harness validation (never install bridge)
+        shell: pwsh
+        env:
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          GITHUB_REF: ${{ github.ref }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_SERVER_URL: ${{ github.server_url }}
+          HARNESS_SOURCE_REF: refs/heads/arena/de61c393-veltrixeye
+          HARNESS_SOURCE_SHA: ${{ steps.source.outputs.source_sha }}
+        run: ./scripts/mt5-bridge/Invoke-DiagnosticHarnessValidation.ps1
+
+      - name: Stage only the reviewed redacted evidence allowlist
+        if: always()
+        shell: pwsh
+        env:
+          HARNESS_EVIDENCE_DIR: ${{ runner.temp }}/vx-diagnostic-harness-${{ github.run_id }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $source = $env:HARNESS_EVIDENCE_DIR
+          $stage = Join-Path $env:RUNNER_TEMP 'diagnostic-harness-artifact'
+          New-Item -ItemType Directory -Path $stage -Force | Out-Null
+          $allowed = @('validation-report.json','evidence-manifest.json','process-monitor-service-process-tree.csv','process-monitor-summary.json','wmi-process-attribution.json')
+          foreach ($name in $allowed) { $candidate = Join-Path $source $name; if (Test-Path -LiteralPath $candidate -PathType Leaf) { Copy-Item -LiteralPath $candidate -Destination (Join-Path $stage $name) -Force } }
+          if (Test-Path -LiteralPath (Join-Path $source 'process-monitor-full.pml')) { Write-Host 'Raw PML remains local and is not staged.' }
+
+      - name: Upload redacted harness evidence (exclude raw PML)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: independent-diagnostic-harness-validation-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/diagnostic-harness-artifact/**
+          if-no-files-found: warn
+          retention-days: 7
+
+  verify-artifact:
+    if: always() && github.event_name == 'workflow_dispatch' && github.event.inputs.run_validation == 'validate-only' && github.ref == 'refs/heads/main'
+    name: verify uploaded artifact on fresh Windows runner
+    needs: [validate]
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - name: Checkout exact PR source branch independently
+        uses: actions/checkout@v4
+        with:
+          ref: arena/de61c393-veltrixeye
+          persist-credentials: false
+
+      - name: Download this run's isolated evidence artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: independent-diagnostic-harness-validation-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/downloaded-diagnostic-harness
+
+      - name: Verify artifact contents and all manifest hashes
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $env:RUNNER_TEMP 'downloaded-diagnostic-harness'
+          $sourceSha = (git rev-parse HEAD).Trim()
+          if ($sourceSha -notmatch '^[0-9a-f]{40}$') { throw 'Independent source checkout SHA is invalid.' }
+          if ((git branch --show-current).Trim() -cne 'arena/de61c393-veltrixeye') { throw 'Independent verifier checked out an unexpected branch.' }
+          $required = @('validation-report.json','evidence-manifest.json','process-monitor-service-process-tree.csv','process-monitor-summary.json','wmi-process-attribution.json')
+          foreach ($name in $required) { if (-not (Test-Path -LiteralPath (Join-Path $root $name) -PathType Leaf)) { throw "Required artifact file missing: $name" } }
+          $actualFiles = @(Get-ChildItem -LiteralPath $root -File -Recurse -Force | ForEach-Object { $_.Name } | Sort-Object)
+          if (($actualFiles -join "`n") -cne (@($required | Sort-Object) -join "`n")) { throw 'Artifact file set differs from the reviewed exact allowlist.' }
+          $manifest = Get-Content -LiteralPath (Join-Path $root 'evidence-manifest.json') -Raw | ConvertFrom-Json -ErrorAction Stop
+          $report = Get-Content -LiteralPath (Join-Path $root 'validation-report.json') -Raw | ConvertFrom-Json -ErrorAction Stop
+          if ([string]$manifest.commitSha -cne $sourceSha -or [string]$report.commitSha -cne $sourceSha) { throw 'Artifact commit identity differs from independently checked-out source commit.' }
+          if (@($report.failures).Count -ne 0 -or @($report.tests | Where-Object { -not $_.passed }).Count -ne 0) { throw 'Harness report contains failures or failed tests.' }
+          foreach ($entry in $manifest.files) { $path = [string]$entry.path; if ([IO.Path]::GetFileName($path) -cne $path) { throw 'Manifest path is not a basename.' }; $file = Join-Path $root $path; if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Manifest evidence missing: $path" }; if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -cne [string]$entry.sha256) { throw "Manifest hash mismatch: $path" }; if ([long](Get-Item -LiteralPath $file).Length -ne [long]$entry.bytes) { throw "Manifest size mismatch: $path" } }
+          if ($manifest.excludedPml.excludedFromArtifact -ne $true) { throw 'Raw PML exclusion was not recorded.' }
+          Write-Host ('VERIFIED_SOURCE_SHA=' + $sourceSha)
+          Write-Host ('VERIFIED_MANIFEST_SHA256=' + (Get-FileHash -LiteralPath (Join-Path $root 'evidence-manifest.json') -Algorithm SHA256).Hash)
+
