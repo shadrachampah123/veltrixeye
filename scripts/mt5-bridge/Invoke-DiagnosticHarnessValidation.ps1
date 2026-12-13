@@ -1190,7 +1190,7 @@ catch { exit 22 }
       }
       $manifest = [ordered]@{
         createdAtUtc = [DateTimeOffset]::UtcNow.ToString('o')
-        commitSha = $env:GITHUB_SHA
+        commitSha = $env:HARNESS_SOURCE_SHA
         runUrl = $report.runUrl
         runner = $report.runner
         python = $report.python
@@ -1203,7 +1203,7 @@ catch { exit 22 }
       $finalManifestHash = (Get-FileHash -LiteralPath $script:manifestPath -Algorithm SHA256).Hash
       Write-Host ('MANIFEST_SHA256=' + $finalManifestHash)
       Write-Host ('RUN_URL=' + $report.runUrl)
-      Write-Host ('COMMIT_SHA=' + $env:GITHUB_SHA)
+      Write-Host ('COMMIT_SHA=' + $env:HARNESS_SOURCE_SHA)
       foreach ($entry in $manifestFiles) { Write-Host ('EVIDENCE_SHA256 ' + $entry.path + '=' + $entry.sha256) }
       if (-not (Test-Path -LiteralPath $script:pmlPath)) { Write-Host 'PML_LOCAL_STATE=not-present-or-removed-after-secret-scan' }
     }
