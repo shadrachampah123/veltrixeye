@@ -318,6 +318,10 @@ jobs:
                 $body = $line.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
                 Write-Output ('::notice title=Native DLL-loader trace status::' + $body)
               }
+              if ($record.kind -eq 'python-runtime-layout') {
+                $body = $line.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+                Write-Output ('::notice title=Installed service Python runtime layout::' + $body)
+              }
             }
           }
           if (-not (Test-Path -LiteralPath $tracePath -PathType Leaf)) {
@@ -333,9 +337,9 @@ jobs:
             $_.Operation -match '(?i)^CreateFile$' -and
             $_.Path -match '(?i)\.(dll|pyd|exe)(\\|$)' -and
             $_.Result -match '(?i)NOT FOUND|ACCESS DENIED|BAD IMAGE|INVALID IMAGE|NAME COLLISION'
-          } | Select-Object -Last 24)
+          } | Select-Object -Last 12)
           if ($failedDlls.Count -gt 0) {
-            $lines = @($failedDlls | ForEach-Object { 'time=' + $_.'Time of Day' + '; pid=' + $_.PID + '; path=' + $_.Path + '; result=' + $_.Result + '; detail=' + $_.Detail })
+            $lines = @($failedDlls | ForEach-Object { 'time=' + $_.'Time of Day' + '; pid=' + $_.PID + '; path=' + $_.Path + '; result=' + $_.Result })
             $body = ($lines -join "`n").Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
             Write-Output ('::warning title=Recent failed DLL and extension lookups::' + $body)
           } else {

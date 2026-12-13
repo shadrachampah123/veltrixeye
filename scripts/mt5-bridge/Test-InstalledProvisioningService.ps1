@@ -641,6 +641,8 @@ try {
   $pythonInfoCode = 'import sys, win32service; print("python=" + sys.version.split()[0] + "; pywin32=" + str(win32service.__file__) + "; base_prefix=" + sys.base_prefix)'
   $pythonRuntimeEvidence = Invoke-PythonCapture $servicePython @('-c', $pythonInfoCode)
   $pythonBasePrefix = Invoke-PythonCapture $servicePython @('-c', 'import sys; print(sys.base_prefix)')
+  $basePythonDll = Join-Path $pythonBasePrefix 'python311.dll'
+  Write-TelemetryRecord @{ kind = 'python-runtime-layout'; selectedInterpreter = $servicePython; venvRoot = $environmentDirectory; basePrefix = $pythonBasePrefix; basePythonDll = $basePythonDll; basePythonDllExists = (Test-Path -LiteralPath $basePythonDll -PathType Leaf); pythonRuntimeEvidence = $pythonRuntimeEvidence }
   $serviceModulePreflight = Invoke-PythonCapture $servicePython @('-c', 'import sys; sys.path.insert(0, sys.argv[1]); import windows_service; print("windows_service import succeeded")', $bridgeDirectory)
 
   $config = [ordered]@{
