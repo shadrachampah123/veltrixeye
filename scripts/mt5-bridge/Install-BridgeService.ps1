@@ -56,6 +56,27 @@ if ((Split-Path -Leaf $pythonScriptsDirectory) -ine 'Scripts' -or (Split-Path -L
   throw 'Use a dedicated Windows virtual environment with its Python executable under Scripts\python.exe.'
 }
 $pythonEnvironmentDirectory = Split-Path -Parent $pythonScriptsDirectory
+$runtimeResolver = Join-Path $PSScriptRoot 'Resolve-PythonRuntime.py'
+if (-not (Test-Path -LiteralPath $runtimeResolver -PathType Leaf)) {
+  throw 'Python runtime resolver is missing; no service was installed.'
+}
+$runtimeOutput = @(& $PythonExecutable $runtimeResolver 2>&1 | ForEach-Object { [string]$_ })
+$runtimeExitCode = $LASTEXITCODE
+if ($runtimeExitCode -ne 0) {
+  $runtimeDiagnostic = ($runtimeOutput -join '; ')
+  throw ('Selected Python runtime validation failed; no alternate installation will be used: ' + $runtimeDiagnostic)
+}
+try {
+  $pythonRuntime = ($runtimeOutput -join "`n") | ConvertFrom-Json -ErrorAction Stop
+  $pythonBasePrefix = [IO.Path]::GetFullPath([string]$pythonRuntime.base_prefix)
+  $pythonRuntimeDll = [IO.Path]::GetFullPath([string]$pythonRuntime.python_dll)
+  $expectedPythonDll = [IO.Path]::GetFullPath((Join-Path $pythonBasePrefix ('python' + ([string]$pythonRuntime.python_version).Replace('.', '') + '.dll')))
+  if ($pythonRuntimeDll -ine $expectedPythonDll -or -not (Test-Path -LiteralPath $pythonRuntimeDll -PathType Leaf)) {
+    throw 'Resolved Python DLL does not match the selected interpreter base_prefix.'
+  }
+} catch {
+  throw ('Selected Python runtime layout is invalid; no alternate installation will be used: ' + $_.Exception.Message)
+}
 foreach ($file in @('bridge.py', 'service_runtime.py', 'windows_service.py', 'journal_backup.py', 'provision_credential.py', 'credential_provisioning.py')) {
   if (-not (Test-Path -LiteralPath (Join-Path $BridgeDirectory $file))) { throw "Bridge package is incomplete: $file" }
 }
@@ -152,6 +173,13 @@ try {
   New-Item -Path $parametersPath -Force | Out-Null
   New-ItemProperty -Path $parametersPath -Name ConfigFile -Value (Resolve-Path -LiteralPath $ConfigFile).Path `
     -PropertyType String -Force | Out-Null
+  # SCM reads a per-service Environment REG_MULTI_SZ when creating the service
+  # process. Keep this process-local and minimal: do not change machine PATH.
+  # The DLL directory comes only from the selected interpreter's sys.base_prefix.
+  $serviceRegistryPath = "HKLM:\SYSTEM\CurrentControlSet\Services\$serviceName"
+  $servicePathEntry = 'PATH=' + $pythonBasePrefix
+  New-ItemProperty -Path $serviceRegistryPath -Name Environment -Value @($servicePathEntry) `
+    -PropertyType MultiString -Force | Out-Null
   $serviceSid = "NT SERVICE\$serviceName"
   $protectedDirectories = @($BridgeDirectory, $pythonEnvironmentDirectory)
   if ($startupMode -ceq 'execution') {

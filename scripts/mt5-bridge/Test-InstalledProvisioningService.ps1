@@ -305,7 +305,7 @@ function Collect-WindowsStartupEvents {
         $relevant = $false
         if ($logName -eq 'System') {
           $relevant = (($event.ProviderName -match 'Service Control Manager' -and $event.Id -in @(7000,7001,7009,7011,7023,7024,7026,7027,7031,7034,7036,7038,7041,7045) -and ($searchText.Contains($serviceName) -or $searchText.Contains($serviceDisplayName))) -or
-            $searchText.Contains($serviceName) -or $searchText.Contains($serviceDisplayName) -or ($serviceImage -and $searchText.Contains($serviceImage)) -or $searchText.Contains('pythonservice.exe') -or $searchText.Contains('python311.dll'))
+            $searchText.Contains($serviceName) -or $searchText.Contains($serviceDisplayName) -or ($serviceImage -and $searchText.Contains($serviceImage)) -or $searchText.Contains('pythonservice.exe') -or $searchText.Contains($pythonRuntimeDllName))
         } elseif ($logName -eq 'Security') {
           $logonType = [string]$eventData['LogonType']
           $targetUser = ([string]$eventData['TargetUserName'] + '\' + [string]$eventData['TargetDomainName'] + ';' + [string]$eventData['SubjectUserName'] + '\' + [string]$eventData['SubjectDomainName'])
@@ -316,7 +316,7 @@ function Collect-WindowsStartupEvents {
             if ($newImage -match '(?i)pythonservice\.exe|python\.exe' -or $newImage.StartsWith($root, [StringComparison]::OrdinalIgnoreCase)) { $relevant = $true }
           }
         } else {
-          $relevant = ($searchText -match '(?i)VeltrixEyeMT5Bridge|pythonservice\.exe|python311\.dll|Application Error|Windows Error Reporting|CodeIntegrity|AppLocker|User Profile Service')
+          $relevant = ($searchText -match ('(?i)VeltrixEyeMT5Bridge|pythonservice\.exe|' + [regex]::Escape($pythonRuntimeDllName) + '|Application Error|Windows Error Reporting|CodeIntegrity|AppLocker|User Profile Service'))
         }
         if (-not $relevant) { continue }
         $message = $message.Replace($syntheticSecret, '[REDACTED]')
@@ -435,12 +435,23 @@ if __name__ == '__main__':
   $script:probeServiceInstalled = [bool]$probeService
   Write-TelemetryRecord @{ kind = 'minimal-pywin32-service-comparison'; phase = 'registered'; serviceName = $script:probeServiceName; installExitCode = $probeInstallExit; installOutput = ($probeInstallOutput -join '; '); image = [string]$probeService.PathName; interpreter = $servicePython; accountRequested = $serviceAccount; targetServiceIdentityPreserved = $serviceAccount }
   if ($probeInstallExit -ne 0 -or -not $probeService) { throw 'Minimal pywin32 diagnostic service did not register.' }
-  $configOutput = @(& sc.exe config $script:probeServiceName 'obj=' $serviceAccount 'start=' 'demand' 2>&1 | ForEach-Object { [string]$_ })
+  # A virtual service account is name-bound: SCM rejects assigning the main
+  # service's NT SERVICE\VeltrixEyeMT5Bridge identity to this differently
+  # named diagnostic service (error 1057). Use the probe's own virtual account
+  # for the host comparison; the real installed-service test below still proves
+  # the designated production service identity end-to-end.
+  $probeIdentity = 'NT SERVICE\' + $script:probeServiceName
+  $configOutput = @(& sc.exe config $script:probeServiceName 'obj=' $probeIdentity 'start=' 'demand' 2>&1 | ForEach-Object { [string]$_ })
   $configExit = $LASTEXITCODE
-  if ($configExit -ne 0) { throw ('Minimal pywin32 service account configuration failed: ' + ($configOutput -join '; ')) }
+  if ($configExit -ne 0) { throw ('Minimal pywin32 probe virtual-account configuration failed: ' + ($configOutput -join '; ')) }
   $sidOutput = @(& sc.exe sidtype $script:probeServiceName unrestricted 2>&1 | ForEach-Object { [string]$_ })
   $sidExit = $LASTEXITCODE
   if ($sidExit -ne 0) { throw ('Minimal pywin32 service SID configuration failed: ' + ($sidOutput -join '; ')) }
+  $probeRegistryPath = "HKLM:\SYSTEM\CurrentControlSet\Services\$($script:probeServiceName)"
+  $probeRuntimePath = 'PATH=' + $pythonBasePrefix
+  New-ItemProperty -Path $probeRegistryPath -Name Environment -Value @($probeRuntimePath) `
+    -PropertyType MultiString -Force | Out-Null
+  Write-TelemetryRecord @{ kind = 'minimal-pywin32-service-comparison'; phase = 'configured'; serviceName = $script:probeServiceName; serviceIdentity = $probeIdentity; runtimeEnvironment = $probeRuntimePath; machinePathChanged = $false }
   Start-Service -Name $script:probeServiceName -ErrorAction Stop
   $deadline = [DateTime]::UtcNow.AddSeconds(30)
   do {
@@ -452,9 +463,10 @@ if __name__ == '__main__':
   $probeProcess = Get-CimInstance Win32_Process -Filter ("ProcessId={0}" -f [int]$probeService.ProcessId) -ErrorAction Stop
   $probeOwner = Invoke-CimMethod -InputObject $probeProcess -MethodName GetOwner -ErrorAction Stop
   $probeOwnerName = if ($probeOwner.Domain) { $probeOwner.Domain + '\' + $probeOwner.User } else { [string]$probeOwner.User }
-  Write-TelemetryRecord @{ kind = 'minimal-pywin32-service-comparison'; phase = 'running'; serviceName = $script:probeServiceName; processId = [int]$probeService.ProcessId; processImage = [string]$probeProcess.ExecutablePath; serviceIdentity = [string]$probeService.StartName; processIdentity = $probeOwnerName; interpreter = $servicePython; pywin32Version = $pythonRuntimeEvidence }
-  if ($probeService.StartName -cne $serviceAccount -or $probeOwnerName -cne $serviceAccount) { throw 'Minimal pywin32 service did not run under the intended virtual service identity.' }
+  Write-TelemetryRecord @{ kind = 'minimal-pywin32-service-comparison'; phase = 'running'; serviceName = $script:probeServiceName; processId = [int]$probeService.ProcessId; processImage = [string]$probeProcess.ExecutablePath; serviceIdentity = [string]$probeService.StartName; processIdentity = $probeOwnerName; interpreter = $servicePython; pywin32Version = $pythonRuntimeEvidence; productionIdentityApplicable = $false; productionIdentityReason = 'SCM virtual service accounts are name-bound; a separate probe must use its own NT SERVICE account (1057 when assigning the production service identity)' }
+  if ($probeService.StartName -cne $probeIdentity -or $probeOwnerName -cne $probeIdentity) { throw 'Minimal pywin32 service did not run under its own name-bound virtual service identity.' }
   Write-Evidence ('Minimal isolated pywin32 service reached SCM Running; PID=' + $probeService.ProcessId + '; owner=' + $probeOwnerName + '; image=' + $probeProcess.ExecutablePath + '; app and MT5 modules are not imported.')
+  Write-Evidence ('Minimal pywin32 comparison uses ' + $probeIdentity + ' because SCM rejects using the production service''s name-bound virtual account on this differently named probe; the installed service is separately verified under ' + $serviceAccount + '.')
   Stop-Service -Name $script:probeServiceName -ErrorAction Stop
   $stopDeadline = [DateTime]::UtcNow.AddSeconds(20)
   do {
@@ -731,9 +743,17 @@ try {
   if ($LASTEXITCODE -ne 0) { throw 'Provisioning-only service dependencies failed to install.' }
   $pythonInfoCode = 'import importlib.metadata, sys, win32service; print("python=" + sys.version.split()[0] + "; pywin32_version=" + importlib.metadata.version("pywin32") + "; pywin32_path=" + str(win32service.__file__) + "; base_prefix=" + sys.base_prefix)'
   $pythonRuntimeEvidence = Invoke-PythonCapture $servicePython @('-c', $pythonInfoCode)
-  $pythonBasePrefix = Invoke-PythonCapture $servicePython @('-c', 'import sys; print(sys.base_prefix)')
-  $basePythonDll = Join-Path $pythonBasePrefix 'python311.dll'
-  Write-TelemetryRecord @{ kind = 'python-runtime-layout'; selectedInterpreter = $servicePython; venvRoot = $environmentDirectory; basePrefix = $pythonBasePrefix; basePythonDll = $basePythonDll; basePythonDllExists = (Test-Path -LiteralPath $basePythonDll -PathType Leaf); pythonRuntimeEvidence = $pythonRuntimeEvidence }
+  $runtimeResolver = Join-Path $repoRoot 'scripts\mt5-bridge\Resolve-PythonRuntime.py'
+  $runtimeLayoutJson = Invoke-PythonCapture $servicePython @($runtimeResolver)
+  $runtimeLayout = $runtimeLayoutJson | ConvertFrom-Json -ErrorAction Stop
+  $pythonBasePrefix = [IO.Path]::GetFullPath([string]$runtimeLayout.base_prefix)
+  $basePythonDll = [IO.Path]::GetFullPath([string]$runtimeLayout.python_dll)
+  $pythonRuntimeDllName = [IO.Path]::GetFileName($basePythonDll)
+  if (-not (Test-Path -LiteralPath $basePythonDll -PathType Leaf) -or
+      [IO.Path]::GetDirectoryName($basePythonDll) -ine $pythonBasePrefix) {
+    throw 'Selected Python runtime DLL is missing or does not resolve from the selected sys.base_prefix.'
+  }
+  Write-TelemetryRecord @{ kind = 'python-runtime-layout'; selectedInterpreter = $servicePython; venvRoot = $environmentDirectory; basePrefix = $pythonBasePrefix; basePythonDll = $basePythonDll; basePythonDllExists = $true; pythonRuntimeEvidence = $pythonRuntimeEvidence }
   $serviceModulePreflight = Invoke-PythonCapture $servicePython @('-c', 'import sys; sys.path.insert(0, sys.argv[1]); import windows_service; print("windows_service import succeeded")', $bridgeDirectory)
 
   $config = [ordered]@{
@@ -755,6 +775,7 @@ try {
   Write-Evidence 'Mode: provisioning-only; no broker/server, terminal, TLS listener, journal, or execution settings supplied.'
   $firewallRuleId = 'VeltrixEyeMT5Bridge-mTLS-allowlist'
   $firewallBefore = @(Get-NetFirewallRule | Select-Object -ExpandProperty Name | Sort-Object -Unique)
+  $machinePathBefore = [Environment]::GetEnvironmentVariable('Path', 'Machine')
   if (@($firewallBefore | Where-Object { $_ -eq $firewallRuleId }).Count -ne 0) {
     throw 'Owned bridge firewall rule unexpectedly existed before installation.'
   }
@@ -775,6 +796,17 @@ try {
   }
   $serviceInstalled = $true
   $service = Get-CimInstance Win32_Service -Filter "Name='$serviceName'"
+  $serviceRegistryPath = "HKLM:\SYSTEM\CurrentControlSet\Services\$serviceName"
+  $serviceEnvironment = @(Get-ItemPropertyValue -LiteralPath $serviceRegistryPath -Name Environment -ErrorAction Stop)
+  $expectedServicePath = 'PATH=' + $pythonBasePrefix
+  if ($serviceEnvironment.Count -ne 1 -or $serviceEnvironment[0] -cne $expectedServicePath) {
+    throw 'Per-service runtime PATH does not exactly match the selected interpreter sys.base_prefix.'
+  }
+  if ([Environment]::GetEnvironmentVariable('Path', 'Machine') -cne $machinePathBefore) {
+    throw 'Installer changed the machine-wide PATH; refusing to continue.'
+  }
+  Write-TelemetryRecord @{ kind = 'service-runtime-environment'; registryValue = 'Environment'; registryType = 'REG_MULTI_SZ'; pathValue = $serviceEnvironment[0]; matchesSelectedBasePrefix = $true; machinePathUnchanged = $true }
+  Write-Evidence ('SCM service-specific PATH is scoped to selected sys.base_prefix=' + $pythonBasePrefix + '; machine-wide PATH is unchanged.')
   Write-TelemetryRecord @{ kind = 'service-install-sequence'; phase = 'registered'; completedAtUtc = [DateTimeOffset]::UtcNow.ToString('o'); startedAtUtc = $installStartedAtUtc; serviceImage = [string]$service.PathName; serviceIdentity = [string]$service.StartName; serviceState = [string]$service.State; serviceType = [string]$service.ServiceType }
   $rootAcl = Get-Acl -LiteralPath $root
   $rootRule = [Security.AccessControl.FileSystemAccessRule]::new($serviceAccount, 'ReadAndExecute',
@@ -812,7 +844,7 @@ try {
   $script:startupDiagnostics.Add(("Service SCM fields: type={0}; startMode={1}; startName={2}; imageExists={3}" -f
     $service.ServiceType, $service.StartMode, $service.StartName,
     (Test-Path -LiteralPath $serviceImage -PathType Leaf)))
-  foreach ($filePath in @($root, $bridgeDirectory, $environmentDirectory, $configDirectory, $serviceImage, $servicePython, $configPath, $pythonBasePrefix, (Join-Path $pythonBasePrefix 'python311.dll'))) {
+  foreach ($filePath in @($root, $bridgeDirectory, $environmentDirectory, $configDirectory, $serviceImage, $servicePython, $configPath, $pythonBasePrefix, $basePythonDll)) {
     if (Test-Path -LiteralPath $filePath) {
       $fileAcl = Get-Acl -LiteralPath $filePath
       $allFileAces = @($fileAcl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]))
@@ -1064,7 +1096,15 @@ try {
   $ownerName = if ($serviceOwner.Domain) { $serviceOwner.Domain + '\' + $serviceOwner.User } else { $serviceOwner.User }
   Write-Evidence ("Installed process identity: pid={0}; owner={1}; image={2}" -f $service.ProcessId, $ownerName, $serviceProcess.ExecutablePath.Replace($root, '[TEST_ROOT]'))
   if ($ownerName -cne $serviceAccount) { throw 'Running service process owner did not match the configured virtual service identity.' }
+  $runtimeSelectionEvents = @(Get-WinEvent -FilterHashtable @{ LogName = 'Application'; StartTime = $runStartedAt } -ErrorAction SilentlyContinue |
+    Where-Object { $_.Message -match 'loaded-python-dll-selection' })
+  if (-not @($runtimeSelectionEvents | Where-Object { $_.Message -match 'matches-selected-base-prefix=true' }).Count) {
+    throw 'Running service did not report loading the selected Python runtime DLL from its actual sys.base_prefix.'
+  }
+  Write-Evidence ('Installed process loaded its Python runtime DLL from selected sys.base_prefix=' + $pythonBasePrefix + '; SCM owner is the intended virtual service identity.')
   Write-Evidence 'Installed service started; provisioning startup also validates the service SID in the actual process token before creating its pipe.'
+  $stage = 'run minimal pywin32 comparison under a matching virtual service identity'
+  Invoke-MinimalPywin32ServiceDiagnostic
   $stage = 'verify named-pipe DACL and remote-client rejection'
   Assert-PipeAcl
   $stage = 'verify unprivileged local-client rejection'
@@ -1145,6 +1185,9 @@ try {
   if (@(Compare-Object -ReferenceObject $firewallBefore -DifferenceObject $firewallFinal).Count -ne 0) {
     throw 'Installer removal did not restore the original Windows firewall rule set.'
   }
+  if ([Environment]::GetEnvironmentVariable('Path', 'Machine') -cne $machinePathBefore) {
+    throw 'Machine-wide PATH differs from its pre-test value after service removal.'
+  }
   if (-not (Test-Path -LiteralPath $journalSentinel) -or -not (Test-Path -LiteralPath $backupSentinel)) {
     throw 'Service removal did not preserve journal/backup sentinel data.'
   }
@@ -1181,7 +1224,7 @@ try {
       }
       Write-Evidence ('Pre-start SCM evidence was recorded before the start request; count=' + $script:startupDiagnostics.Count)
       try {
-        $baseDll = Join-Path $pythonBasePrefix 'python311.dll'
+        $baseDll = $basePythonDll
         foreach ($path in @($pythonBasePrefix, $baseDll)) {
           if (Test-Path -LiteralPath $path) {
             $acl = Get-Acl -LiteralPath $path
@@ -1263,7 +1306,7 @@ try {
             Where-Object {
               ($_.ProviderName -match 'Service Control Manager' -and ($_.Id -in @(7000, 7001, 7009, 7011, 7023, 7024, 7026, 7027, 7031, 7034, 7036, 7038, 7041, 7045) -or ($_.Message -and $_.Message.Contains($serviceName)))) -or
               ($_.ProviderName -match 'Python|User Profile|CodeIntegrity|AppLocker|Application Error|Windows Error Reporting|.NET Runtime' -and ($_.Level -le 3 -or $_.Id -in @(1500, 1509, 1511, 1515, 1530, 1534, 3033, 3077, 8004))) -or
-              ($_.Message -and ($_.Message.Contains($serviceName) -or $_.Message.Contains($serviceImage) -or $_.Message.Contains('pythonservice.exe') -or $_.Message.Contains('python311.dll')))
+              ($_.Message -and ($_.Message.Contains($serviceName) -or $_.Message.Contains($serviceImage) -or $_.Message.Contains('pythonservice.exe') -or $_.Message.Contains($pythonRuntimeDllName)))
             } | Sort-Object TimeCreated -Descending | Select-Object -First 20)
           foreach ($event in $events) {
             $message = ([string]$event.Message).Replace($syntheticSecret, '[REDACTED]').Replace($root, '[TEST_ROOT]')

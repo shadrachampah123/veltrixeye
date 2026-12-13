@@ -319,6 +319,7 @@ jobs:
           $summaryPath = Join-Path $directory 'process-monitor-summary.json'
           $pmlPath = Join-Path $directory 'process-monitor-full.pml'
           $telemetryPath = Join-Path $directory 'startup-telemetry.jsonl'
+          $runtimeLayoutRecord = $null
           if (Test-Path -LiteralPath $telemetryPath) {
             foreach ($line in Get-Content -LiteralPath $telemetryPath) {
               try { $record = $line | ConvertFrom-Json -ErrorAction Stop } catch { continue }
@@ -327,6 +328,7 @@ jobs:
                 Write-Output ('::notice title=Native DLL-loader trace status::' + $body)
               }
               if ($record.kind -eq 'python-runtime-layout') {
+                $runtimeLayoutRecord = $record
                 $body = $line.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
                 Write-Output ('::notice title=Installed service Python runtime layout::' + $body)
               }
@@ -361,6 +363,29 @@ jobs:
           $failed = @($rows | Where-Object { $_.Result -match '(?i)NOT FOUND|PATH NOT FOUND|ACCESS DENIED|BAD IMAGE|INVALID IMAGE|NAME COLLISION|SHARING VIOLATION' })
           $loads = @($rows | Where-Object { $_.Operation -match '(?i)^Load Image$' })
           $lifecycle = @($rows | Where-Object { $_.Operation -match '(?i)^Process Start$|^Process Create$|^Process Exit$' })
+          if (-not $runtimeLayoutRecord -or -not $runtimeLayoutRecord.basePythonDll) {
+            Write-Output '::error title=Native DLL-loader evidence incomplete::Selected interpreter runtime layout was not recorded.'
+            exit 1
+          }
+          $rootPidStrings = @($traceResult.rootPids | ForEach-Object { [string]$_ })
+          $selectedRuntimeDll = [string]$runtimeLayoutRecord.basePythonDll
+          $runtimeDllLoadEvents = @($rows | Where-Object {
+            $_.Operation -eq 'Load Image' -and $_.Result -eq 'SUCCESS' -and
+            $_.PID -in $rootPidStrings -and $_.Path -ieq $selectedRuntimeDll
+          })
+          if ($runtimeDllLoadEvents.Count -eq 0) {
+            Write-Output ('::error title=Native DLL-loader evidence incomplete::No successful Load Image event for selected runtime DLL ' + $selectedRuntimeDll + ' under the service host PID; raw PML retained.')
+            exit 1
+          }
+          $executableStartEvents = @($traceSummary.processEvents | Where-Object {
+            $_.pid -in $rootPidStrings -and $_.processName -match '(?i)^pythonservice\.exe$' -and $_.operation -match '(?i)^Process Start$|^Process Create$'
+          })
+          if ($executableStartEvents.Count -eq 0) {
+            Write-Output '::error title=Native DLL-loader evidence incomplete::Service executable process-start evidence was not found for a root PID; raw PML retained.'
+            exit 1
+          }
+          Write-Output ('::notice title=Selected Python runtime DLL load verified::dll=' + $selectedRuntimeDll + '; successful service-host Load Image events=' + $runtimeDllLoadEvents.Count)
+          Write-Output ('::notice title=Service executable start verified::processEvents=' + $executableStartEvents.Count + '; rootPids=' + ($rootPidStrings -join ','))
           Write-Output ('::notice title=Native DLL-loader trace counts::serviceProcessTreeEvents=' + $rows.Count + '; rootPids=' + (@($traceResult.rootPids) -join ',') + '; childPids=' + (@($traceResult.processTreePids | Where-Object { $_ -notin $traceResult.rootPids }) -join ',') + '; failedFileEvents=' + $failed.Count + '; loadedImageEvents=' + $loads.Count + '; lifecycleEvents=' + $lifecycle.Count + '; unfiltered PML and PID-filtered evidence are retained in the telemetry artifact')
           foreach ($rootPid in @($traceResult.rootPids)) {
             $rootEvents = @($traceSummary.processEvents | Where-Object { $_.pid -eq [string]$rootPid })
@@ -402,7 +427,7 @@ jobs:
           if (Test-Path -LiteralPath $path) {
             foreach ($line in Get-Content -LiteralPath $path) {
               try { $record = $line | ConvertFrom-Json -ErrorAction Stop } catch { continue }
-              if ($record.kind -notin @('diagnostic-host','service-install-sequence','interactive-pythonservice-comparison','minimal-pywin32-service-comparison','scm-state-transition','scm-start-request','scm-start-result','independent-process-trace-start','independent-process-trace-decode','independent-process-etw-event','wmi-process-start')) { continue }
+              if ($record.kind -notin @('diagnostic-host','service-install-sequence','service-runtime-environment','interactive-pythonservice-comparison','minimal-pywin32-service-comparison','scm-state-transition','scm-start-request','scm-start-result','independent-process-trace-start','independent-process-trace-decode','independent-process-etw-event','wmi-process-start')) { continue }
               $label = [string]$record.kind
               if ($record.kind -eq 'independent-process-etw-event') { $label += ' PID ' + $record.processId + ' event ' + $record.eventId }
               $json = $line

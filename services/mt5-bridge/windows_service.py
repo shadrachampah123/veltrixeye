@@ -88,7 +88,15 @@ if os.name == "nt":
             length = kernel32.GetModuleFileNameW(module, buffer, len(buffer)) if module else 0
             if not length or length >= len(buffer):
                 raise OSError(ctypes.get_last_error(), "loaded Python DLL path unavailable")
-            check_file("loaded-python-dll", buffer.value)
+            loaded_dll = os.path.abspath(buffer.value)
+            selected_base = os.path.normcase(os.path.abspath(sys.base_prefix))
+            loaded_directory = os.path.normcase(os.path.dirname(loaded_dll))
+            matches_selected_base = loaded_directory == selected_base
+            _startup_marker("loaded-python-dll-selection",
+                            "matches-selected-base-prefix=" + str(matches_selected_base).lower())
+            if not matches_selected_base:
+                raise RuntimeError("loaded Python DLL is outside selected sys.base_prefix")
+            check_file("loaded-python-dll", loaded_dll)
         except Exception as exc:
             error_code = int(getattr(exc, "winerror", None) or getattr(exc, "errno", None) or 0)
             _startup_marker("token-read-loaded-python-dll", f"result=unavailable; osError={error_code}")
