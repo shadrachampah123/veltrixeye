@@ -47,6 +47,11 @@ $script:telemetryJsonl = Join-Path $script:telemetryDirectory 'startup-telemetry
 $script:processTraceName = $null
 $script:processTracePath = $null
 $script:processTraceActive = $false
+$script:nativeLoaderExecutable = $null
+$script:nativeLoaderProcess = $null
+$script:nativeLoaderPmlPath = $null
+$script:nativeLoaderCaptureActive = $false
+$script:nativeLoaderStopped = $false
 $script:startupEventsCollected = $false
 $script:telemetrySummary = @()
 $script:startRequestTelemetryRecorded = $false
@@ -115,6 +120,92 @@ function Capture-HostTelemetryBaseline {
   Write-Evidence 'Captured existing audit policy and event-channel availability; audit policy was not modified.'
   $auditNotice = (($auditReadStatuses.ToArray()) -join '; ').Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
   Write-Output ('::notice title=Existing Windows audit policy::Read-only baseline captured before testing; no audit setting changed; ' + $auditNotice)
+}
+function Start-NativeDllLoaderTrace {
+  $archivePath = Join-Path $script:telemetryDirectory 'ProcessMonitor.zip'
+  $toolDirectory = Join-Path $script:telemetryDirectory 'procmon-tool'
+  $script:nativeLoaderPmlPath = Join-Path $script:telemetryDirectory 'process-monitor-full.pml'
+  $downloadUri = 'https://download.sysinternals.com/files/ProcessMonitor.zip'
+  try {
+    Invoke-WebRequest -Uri $downloadUri -OutFile $archivePath -UseBasicParsing -ErrorAction Stop
+    Expand-Archive -LiteralPath $archivePath -DestinationPath $toolDirectory -Force
+    $script:nativeLoaderExecutable = Join-Path $toolDirectory 'Procmon64.exe'
+    if (-not (Test-Path -LiteralPath $script:nativeLoaderExecutable -PathType Leaf)) {
+      throw 'Official Process Monitor archive did not contain Procmon64.exe.'
+    }
+    $signature = Get-AuthenticodeSignature -FilePath $script:nativeLoaderExecutable
+    if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch '(?i)Microsoft Corporation') {
+      throw 'Process Monitor Authenticode signature was not valid for Microsoft Corporation.'
+    }
+    $version = (Get-Item -LiteralPath $script:nativeLoaderExecutable).VersionInfo.FileVersion
+    $script:nativeLoaderProcess = Start-Process -FilePath $script:nativeLoaderExecutable `
+      -ArgumentList @('/AcceptEula', '/Quiet', '/Minimized', '/BackingFile', $script:nativeLoaderPmlPath) `
+      -WindowStyle Hidden -PassThru
+    $ready = $false
+    for ($attempt = 0; $attempt -lt 30; $attempt++) {
+      Start-Sleep -Milliseconds 500
+      if (Test-Path -LiteralPath $script:nativeLoaderPmlPath -PathType Leaf) { $ready = $true; break }
+      if ($script:nativeLoaderProcess.HasExited) { throw ('Procmon exited before capture started; exitCode=' + $script:nativeLoaderProcess.ExitCode) }
+    }
+    if (-not $ready) { throw 'Procmon did not create its backing trace within 15 seconds.' }
+    $script:nativeLoaderCaptureActive = $true
+    Write-TelemetryRecord @{ kind = 'native-dll-loader-trace-start'; tool = 'Sysinternals Process Monitor'; version = $version; signer = $signature.SignerCertificate.Subject; signatureStatus = [string]$signature.Status; captureStartedAtUtc = [DateTimeOffset]::UtcNow.ToString('o'); pmlPath = $script:nativeLoaderPmlPath; active = $true; commandLineAuditChanged = $false }
+    Write-Evidence ('Native Process Monitor capture started before service installation; version=' + $version + '; Microsoft signature verified.')
+  } catch {
+    Write-TelemetryRecord @{ kind = 'native-dll-loader-trace-start'; tool = 'Sysinternals Process Monitor'; active = $false; failureType = $_.Exception.GetType().FullName; failureMessage = [string]$_.Exception.Message; downloadUri = $downloadUri; commandLineAuditChanged = $false }
+    throw ('Native DLL-loader diagnostics unavailable before service installation: ' + $_.Exception.Message)
+  } finally {
+    Remove-Item -LiteralPath $archivePath -Force -ErrorAction SilentlyContinue
+  }
+}
+function Stop-NativeDllLoaderTrace {
+  if ($script:nativeLoaderStopped -or -not $script:nativeLoaderExecutable) { return }
+  $script:nativeLoaderStopped = $true
+  $stoppedAt = [DateTimeOffset]::UtcNow.ToString('o')
+  try {
+    if ($script:nativeLoaderCaptureActive) {
+      $stopOutput = @(& $script:nativeLoaderExecutable '/Terminate' 2>&1 | ForEach-Object { [string]$_ })
+      $stopExitCode = $LASTEXITCODE
+      $script:nativeLoaderCaptureActive = $false
+      if ($stopExitCode -ne 0) { throw ('Procmon terminate failed with exit code ' + $stopExitCode + ': ' + ($stopOutput -join '; ')) }
+    }
+    if (-not (Test-Path -LiteralPath $script:nativeLoaderPmlPath -PathType Leaf)) {
+      throw 'Procmon backing trace is missing after capture stopped.'
+    }
+    $fullCsv = Join-Path $script:telemetryDirectory 'process-monitor-export-full.csv'
+    $filteredCsv = Join-Path $script:telemetryDirectory 'process-monitor-pythonservice.csv'
+    $exportArguments = '/AcceptEula /Quiet /OpenLog "' + $script:nativeLoaderPmlPath + '" /SaveAs "' + $fullCsv + '"'
+    $export = Start-Process -FilePath $script:nativeLoaderExecutable -ArgumentList $exportArguments -WindowStyle Hidden -Wait -PassThru
+    if ($export.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $fullCsv -PathType Leaf)) {
+      throw ('Procmon CSV export failed; exitCode=' + $export.ExitCode)
+    }
+    $rows = @(Import-Csv -LiteralPath $fullCsv)
+    if ($rows.Count -gt 0 -and -not ($rows[0].PSObject.Properties.Name -contains 'Process Name')) {
+      throw ('Unexpected Procmon CSV schema: ' + ($rows[0].PSObject.Properties.Name -join ','))
+    }
+    $serviceRows = @($rows | Where-Object { $_.'Process Name' -ieq 'pythonservice.exe' })
+    if ($serviceRows.Count -gt 0) { $serviceRows | Export-Csv -LiteralPath $filteredCsv -NoTypeInformation -Encoding utf8 }
+    $failedRows = @($serviceRows | Where-Object { $_.Result -match '(?i)NOT FOUND|ACCESS DENIED|BAD IMAGE|INVALID IMAGE|NAME COLLISION' })
+    $loadRows = @($serviceRows | Where-Object { $_.Operation -match '(?i)^Load Image$|^Process Start$|^Process Exit$' })
+    Write-TelemetryRecord @{ kind = 'native-dll-loader-trace-result'; status = 'complete'; tool = 'Sysinternals Process Monitor'; stoppedAtUtc = $stoppedAt; sourceEventCount = $rows.Count; processEventCount = $serviceRows.Count; failedFileEventCount = $failedRows.Count; loadAndLifecycleEventCount = $loadRows.Count; csvPath = $filteredCsv; csvColumns = $(if ($rows.Count -gt 0) { @($rows[0].PSObject.Properties.Name) } else { @() }); captureStartBeforeInstall = $true }
+    Write-Evidence ('Native Process Monitor trace exported; pythonservice events=' + $serviceRows.Count + '; failed file events=' + $failedRows.Count + '; image/lifecycle events=' + $loadRows.Count)
+    $shown = 0
+    foreach ($row in @($loadRows + $failedRows | Sort-Object 'Time of Day', PID, Operation, Path -Unique | Select-Object -First 80)) {
+      $body = ('time=' + $row.'Time of Day' + '; pid=' + $row.PID + '; operation=' + $row.Operation + '; path=' + $row.Path + '; result=' + $row.Result + '; detail=' + $row.Detail).Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+      Write-Output ('::notice title=Procmon pythonservice event::' + $body)
+      $shown++
+    }
+    if ($shown -eq 0) { Write-Evidence 'No pythonservice.exe rows were present in the Process Monitor export.' }
+    Remove-Item -LiteralPath $fullCsv, $script:nativeLoaderPmlPath -Force -ErrorAction SilentlyContinue
+  } catch {
+    Write-TelemetryRecord @{ kind = 'native-dll-loader-trace-result'; status = 'unavailable'; tool = 'Sysinternals Process Monitor'; stoppedAtUtc = $stoppedAt; exceptionType = $_.Exception.GetType().FullName; message = [string]$_.Exception.Message; pmlPath = $script:nativeLoaderPmlPath }
+    Write-Evidence ('Native Process Monitor trace could not be exported: ' + $_.Exception.GetType().Name + '; ' + $_.Exception.Message)
+    Remove-Item -LiteralPath (Join-Path $script:telemetryDirectory 'process-monitor-export-full.csv') -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $script:nativeLoaderPmlPath -Force -ErrorAction SilentlyContinue
+  } finally {
+    Remove-Item -LiteralPath (Join-Path $script:telemetryDirectory 'procmon-tool') -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath (Join-Path $script:telemetryDirectory 'ProcessMonitor.zip') -Force -ErrorAction SilentlyContinue
+  }
 }
 function Start-IndependentProcessTrace {
   $script:processTraceName = 'VeltrixEyeProc' + [guid]::NewGuid().ToString('N')
@@ -334,7 +425,7 @@ function Record-ServiceProcessStartEvent($ProcessStartEvent) {
       FirstObservedAtUtc = [DateTimeOffset]::UtcNow.ToString('o'); ExecutablePath = $startedImage
       Identity = $startedUser; AliveAtFirstObservation = [bool]$startedProcess
       LastSeenAtUtc = $(if ($startedProcess) { [DateTimeOffset]::UtcNow.ToString('o') } else { $null })
-      ExitedAtUtc = $null
+      ExitedAtUtc = $(if (-not $startedProcess) { [DateTimeOffset]::UtcNow.ToString('o') } else { $null })
     }
     Write-Evidence ("Process-start event: createdUTC={0}; observedUTC={1}; name={2}; pid={3}; parentPid={4}; image={5}; identity={6}; aliveAtObservation={7}" -f
       $processCreatedAt, $script:observedProcessRecords[$startedPid].FirstObservedAtUtc,
@@ -564,6 +655,9 @@ try {
   if (@($firewallBefore | Where-Object { $_ -eq $firewallRuleId }).Count -ne 0) {
     throw 'Owned bridge firewall rule unexpectedly existed before installation.'
   }
+
+  $stage = 'start native loader diagnostics'
+  Start-NativeDllLoaderTrace
 
   $stage = 'run project service installer'
   $previousInstallerDiagnostics = $env:VELTRIXEYE_INSTALLER_DIAGNOSTICS
@@ -804,8 +898,12 @@ try {
         Write-Evidence ("Observed service process exited: UTC={0}; pid={1}; lastSeenUTC={2}." -f $record.ExitedAtUtc, $record.ProcessId, $record.LastSeenAtUtc)
       }
     }
+    if (@($script:observedProcessRecords.Values | Where-Object { $_.ExitedAtUtc }).Count -gt 0) {
+      Stop-NativeDllLoaderTrace
+    }
     Start-Sleep -Milliseconds 200
   }
+  Stop-NativeDllLoaderTrace
   if ($script:startJob.State -notin @('Completed', 'Failed', 'Stopped')) {
     Stop-Job -Job $script:startJob -ErrorAction SilentlyContinue
     $script:startFailureAt = [DateTimeOffset]::UtcNow.ToString('o')
@@ -1089,6 +1187,7 @@ try {
   Write-Output ('::error title=Installed provisioning service failure::' + $annotationMessage)
   throw
 } finally {
+  try { Stop-NativeDllLoaderTrace } catch { Write-TelemetryRecord @{ kind = 'native-dll-loader-trace-finally-failure'; exceptionType = $_.Exception.GetType().FullName; message = $_.Exception.Message } }
   try { Collect-WindowsStartupEvents } catch { Write-TelemetryRecord @{ kind = 'windows-event-collection-failure'; exceptionType = $_.Exception.GetType().FullName; message = $_.Exception.Message } }
   if ($script:startJob) {
     if ($script:startJob.State -notin @('Completed', 'Failed', 'Stopped')) { Stop-Job -Job $script:startJob -ErrorAction SilentlyContinue }
