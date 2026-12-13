@@ -315,7 +315,7 @@ try {
     if ($pythonMetadata.pywin32 -ne '306') { throw ('Expected pywin32 306, got ' + $pythonMetadata.pywin32) }
     'Python ' + $pythonMetadata.sys_version + '; pywin32=' + $pythonMetadata.pywin32
   }
-  $pythonServiceCandidate = & $script:pythonExe -c 'import pathlib,win32; root=pathlib.Path(win32.__file__).resolve().parent; matches=[p for p in root.rglob("*") if p.is_file() and p.name.lower()=="pythonservice.exe"]; print(matches[0] if matches else "")'
+  $pythonServiceCandidate = & $script:pythonExe -c 'import pathlib,win32; roots=[pathlib.Path(p).resolve() for p in win32.__path__]; matches=[p for root in roots for p in root.rglob("*") if p.is_file() and p.name.lower()=="pythonservice.exe"]; print(matches[0] if matches else "")'
   $script:pythonServiceExe = ([string]$pythonServiceCandidate).Trim()
   $report.python.pythonServiceExe = $script:pythonServiceExe
   Invoke-Test 'pythonservice-exe-resource-discovery' {
