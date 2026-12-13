@@ -41,7 +41,7 @@ class PythonRuntimeResolutionTests(unittest.TestCase):
             with self.assertRaisesRegex(FileNotFoundError, "no alternate Python installation was searched") as raised:
                 runtime.resolve_runtime_dll(str(selected_base), 3, 11)
 
-            self.assertIn(str(selected_base / "python311.dll"), str(raised.exception))
+            self.assertIn(str(selected_base.resolve() / "python311.dll"), str(raised.exception))
             self.assertNotIn(str(alternate_base), str(raised.exception))
 
     def test_actual_interpreter_uses_sys_base_prefix_without_fallback(self):
