@@ -277,8 +277,19 @@ jobs:
             exit $exitCode
           }
 
-      - name: Test Procmon PID-tree evidence filter on Windows
-        run: python -m unittest discover -s scripts/mt5-bridge -p 'test_*.py' -v
+      - name: Test Procmon PID-tree and runtime resolver checks on Windows
+        shell: pwsh
+        run: |
+          $output = @(& python -m unittest discover -s scripts/mt5-bridge -p 'test_*.py' -v 2>&1)
+          $exitCode = $LASTEXITCODE
+          $output | ForEach-Object { Write-Output $_ }
+          if ($exitCode -ne 0) {
+            $details = ($output | ForEach-Object { [string]$_ }) -join "`n"
+            if ($details.Length -gt 12000) { $details = $details.Substring($details.Length - 12000) }
+            $details = $details.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+            Write-Output "::error title=Windows PID-tree/runtime resolver regression test details::$details"
+            exit $exitCode
+          }
 
       - name: Parse Windows service and firewall scripts
         shell: pwsh
