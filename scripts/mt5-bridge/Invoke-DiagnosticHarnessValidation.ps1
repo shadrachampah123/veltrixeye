@@ -6,6 +6,7 @@ $script:cleanup = [ordered]@{ syntheticSecretsRedacted = 0; binaryWithSyntheticS
 $script:failures = [Collections.Generic.List[string]]::new()
 $script:diagPath = Join-Path $env:RUNNER_TEMP ('vx-diagnostic-harness-' + $env:GITHUB_RUN_ID)
 if (Test-Path -LiteralPath $script:diagPath) { throw 'Refusing a pre-existing independent harness evidence directory.' }
+New-Item -ItemType Directory -Path $script:diagPath -ErrorAction Stop | Out-Null
 $script:serviceName = 'VxDiagHarness' + [guid]::NewGuid().ToString('N').Substring(0, 10)
 $script:serviceOwnershipMarker = [guid]::NewGuid().ToString('N')
 $script:probeUser = 'vxdh' + [guid]::NewGuid().ToString('N').Substring(0, 10)
@@ -22,13 +23,14 @@ $script:procmonStarted = $false
 $script:wmiSourceId = 'VxDiagnosticHarness-' + [guid]::NewGuid().ToString('N')
 $script:syntheticSecret = [guid]::NewGuid().ToString('N') + '-synthetic-only'
 $script:writeFailureObserved = $false
-  $script:unrelatedPid = $null
-  $script:unrelatedProcess = $null
-  $script:scmPid = $null
+$script:unrelatedPid = $null
+$script:unrelatedProcess = $null
+$script:scmPid = $null
 $script:childPid = $null
 $script:serviceSid = $null
-$script:pythonExe = (Get-Command python.exe -ErrorAction Stop).Source
+$script:pythonExe = $null
 $script:pythonServiceExe = $null
+$script:stagedRuntimeFiles = @()
 $script:machinePathBefore = [Environment]::GetEnvironmentVariable('Path', 'Machine')
 $script:pmlPath = Join-Path $script:diagPath 'process-monitor-full.pml'
 $script:fullCsvPath = Join-Path $script:diagPath 'process-monitor-export-full.csv'
@@ -42,7 +44,15 @@ $script:sentinelPath = Join-Path $script:diagPath ('capture-probe-' + [guid]::Ne
 $script:probeExe = Join-Path $script:diagPath 'unauthorized-write-probe.ps1'
 $script:cleanupActions = [Collections.Generic.List[object]]::new()
 
+function Protect-DiagnosticText([string]$Text) {
+  $safe = [string]$Text
+  if ($script:syntheticSecret) { $safe = $safe.Replace($script:syntheticSecret, '[REDACTED]') }
+  $safe = [regex]::Replace($safe, '(?i)(--?(?:password|token|secret|api[_-]?(?:key|token)|private[_-]?key)(?:=|\s+))("[^"]*"|''[^'']*''|\S+)', '$1[REDACTED]')
+  $safe = [regex]::Replace($safe, '(?i)\b(password|token|secret|api[_-]?(?:key|token)|private[_-]?key)\s*([=:])\s*("[^"]*"|''[^'']*''|[^\s,;]+)', '$1$2[REDACTED]')
+  return ($safe -replace '[\r\n]+', ' ')
+}
 function Add-TestResult([string]$Name, [bool]$Passed, [string]$Detail) {
+  $Detail = Protect-DiagnosticText $Detail
   $record = [ordered]@{ name = $Name; passed = $Passed; detail = $Detail; completedAtUtc = [DateTimeOffset]::UtcNow.ToString('o') }
   $script:tests.Add($record)
   if (-not $Passed) { $script:failures.Add($Name + ': ' + $Detail) }
@@ -53,7 +63,7 @@ function Invoke-Test([string]$Name, [scriptblock]$Action) {
     $detail = & $Action
     Add-TestResult $Name $true ([string]$detail)
   } catch {
-    $safe = $_.Exception.GetType().Name + ': ' + ([string]$_.Exception.Message -replace '[\r\n]+', ' ')
+    $safe = Protect-DiagnosticText ($_.Exception.GetType().Name + ': ' + [string]$_.Exception.Message)
     Add-TestResult $Name $false $safe
   }
 }
@@ -266,19 +276,20 @@ if __name__ == "__main__":
 }
 
 $report = [ordered]@{
+  reportKind = 'harness-validation'
+  outcome = 'running'
   workflow = 'independent-diagnostic-harness-validation'
   eventName = $env:GITHUB_EVENT_NAME
-  ref = $env:HARNESS_SOURCE_REF
-  workflowRef = $env:GITHUB_REF
-  commitSha = $env:HARNESS_SOURCE_SHA
+  ref = $env:GITHUB_REF
+  commitSha = $env:GITHUB_SHA
   runId = $env:GITHUB_RUN_ID
   runUrl = ($env:GITHUB_SERVER_URL.TrimEnd('/') + '/' + $env:GITHUB_REPOSITORY + '/actions/runs/' + $env:GITHUB_RUN_ID)
   runner = [ordered]@{ imageOS = $env:ImageOS; imageVersion = $env:ImageVersion; os = $null; osVersion = $null; architecture = $env:PROCESSOR_ARCHITECTURE }
-  python = [ordered]@{ executable = $script:pythonExe; version = $null; pywin32Version = $null; basePrefix = $null; pythonServiceExe = $null }
+  python = [ordered]@{ executable = $script:pythonExe; version = $null; pywin32Version = $null; basePrefix = $null; pythonServiceExe = $null; postinstallExecuted = $false; postinstallReason = $null; postinstallScript = $null; postinstallDestination = $null; postinstallArgv = @(); postinstallReturnCode = $null; postinstallStdout = $null; postinstallStderr = $null; stagedRuntimeFiles = @(); bundledPythonServiceExe = $null; pywin32DistributionPath = $null }
   eventLog = [ordered]@{ sourceName = $script:sourceName; messageFile = $null; createdByTest = $false; eventObserved = $false; cleanupRemovedOwnedSource = $false; preexistingSourcePreserved = $false }
   service = [ordered]@{ name = $script:serviceName; account = ('NT SERVICE\' + $script:serviceName); actualTokenAccount = $null; sid = $null; processId = $null; childProcessId = $null; wmiPids = @(); unrelatedPid = $null; processFilterRoots = @(); cleanupRemoved = $false }
   diagnosticDirectory = [ordered]@{ path = $script:diagPath; allowedSids = @(); aclVerified = $false; serviceWriteVerified = $false; unauthorizedWriteDenied = $false }
-  evidence = [ordered]@{ pmlPath = $script:pmlPath; pmlSha256 = $null; pmlExcludedFromArtifact = $true; filteredCsv = $script:filteredCsvPath; manifest = $script:manifestPath; scanTextUtf8Detected = $false; scanTextUtf16Detected = $false; scanBinaryDetected = $false; writeFailureWasClear = $false; survivesCleanup = $false }
+  evidence = [ordered]@{ pmlPath = $script:pmlPath; pmlSha256 = $null; pmlExcludedFromArtifact = $true; filteredCsv = $script:filteredCsvPath; manifest = $script:manifestPath; scanTextUtf8Detected = $false; scanTextUtf16Detected = $false; scanBinaryDetected = $false; writeFailureWasClear = $false; survivesCleanup = $false; manifestIntegrityVerified = $false; missingFiles = @() }
   cleanup = $script:cleanup
   tests = $script:tests
   failures = @()
@@ -287,8 +298,7 @@ $report = [ordered]@{
 try {
   Invoke-Test 'manual-dispatch-and-branch-guard' {
     if ($env:GITHUB_EVENT_NAME -ne 'workflow_dispatch') { throw 'Only workflow_dispatch is permitted.' }
-    if ($env:HARNESS_SOURCE_REF -ne 'refs/heads/arena/de61c393-veltrixeye') { throw 'Harness checkout is restricted to the current PR branch.' }
-    if (-not $env:HARNESS_SOURCE_SHA -or $env:HARNESS_SOURCE_SHA -notmatch '^[0-9a-f]{40}$') { throw 'Harness source commit SHA is missing or invalid.' }
+    if ($env:GITHUB_REF -ne 'refs/heads/arena/de61c393-veltrixeye') { throw 'Harness workflow is restricted to the current PR branch.' }
     if (Get-Service -Name 'VeltrixEyeMT5Bridge' -ErrorAction SilentlyContinue) { throw 'Bridge service exists on runner; refusing to touch it.' }
     if (Test-Path -LiteralPath (Join-Path $env:GITHUB_WORKSPACE 'scripts\mt5-bridge\Install-BridgeService.ps1')) {
       if (Select-String -LiteralPath $PSCommandPath -Pattern 'Install-BridgeService\.ps1\s+-|Test-InstalledProvisioningService\.ps1\s*$' -Quiet) {
@@ -305,26 +315,71 @@ try {
     if ($env:ImageOS -notmatch '(?i)windows2022|win22') { throw ('Unexpected hosted runner image: ' + $env:ImageOS) }
     $osInfo.Caption + '; build=' + $osInfo.BuildNumber + '; image=' + $env:ImageOS + '; imageVersion=' + $env:ImageVersion
   }
-  $pyInfo = & $script:pythonExe -c 'import importlib.metadata,json,platform,sys; print(json.dumps({"version":platform.python_version(),"sys_version":sys.version,"pywin32":importlib.metadata.version("pywin32")}))'
-  $pythonMetadata = $pyInfo | ConvertFrom-Json -ErrorAction Stop
-  $report.python.version = [string]$pythonMetadata.sys_version
-  $report.python.pywin32Version = [string]$pythonMetadata.pywin32
-  $report.python.basePrefix = [string](& $script:pythonExe -c 'import sys; print(sys.base_prefix)')
-  Invoke-Test 'pinned-python-and-pywin32' {
-    if ($pythonMetadata.version -ne '3.11.9') { throw ('Expected Python 3.11.9, got ' + $pythonMetadata.version) }
-    if ($pythonMetadata.pywin32 -ne '306') { throw ('Expected pywin32 306, got ' + $pythonMetadata.pywin32) }
-    'Python ' + $pythonMetadata.sys_version + '; pywin32=' + $pythonMetadata.pywin32
+  $script:pythonExe = (Get-Command python.exe -ErrorAction Stop).Source
+  $report.python.executable = $script:pythonExe
+  $runtimePreparationScript = Join-Path $env:GITHUB_WORKSPACE 'scripts\mt5-bridge\Prepare-Pywin32ValidationRuntime.py'
+  $runtimeOutput = @(& $script:pythonExe $runtimePreparationScript 2>&1 | ForEach-Object { [string]$_ })
+  $runtimeExit = $LASTEXITCODE
+  $runtimeInfo = $null
+  foreach ($line in $runtimeOutput) {
+    try {
+      $candidate = ConvertFrom-Json -InputObject $line -ErrorAction Stop
+      if ($candidate.PSObject.Properties.Name -contains 'ok') { $runtimeInfo = $candidate }
+    } catch { }
   }
-  $postInstallOutput = @(& $script:pythonExe -c 'import importlib.util,subprocess,sys; spec=importlib.util.find_spec("pywin32_postinstall"); assert spec is not None, "pywin32_postinstall module is missing"; subprocess.run([sys.executable,spec.origin,"-install"],check=True)' 2>&1 | ForEach-Object { [string]$_ })
-  if ($LASTEXITCODE -ne 0) { throw ('pywin32 post-install preparation failed: ' + ($postInstallOutput -join ' ')) }
-  $pythonServiceCandidate = & $script:pythonExe -c 'import pathlib,sys,win32serviceutil; resolver=getattr(win32serviceutil,"LocatePythonServiceExe",None); candidate=resolver() if callable(resolver) else None; roots=[pathlib.Path(sys.prefix),pathlib.Path(sys.base_prefix)]; matches=[pathlib.Path(candidate).resolve()] if candidate and pathlib.Path(candidate).is_file() else [root / "pythonservice.exe" for root in roots if (root / "pythonservice.exe").is_file()]; print(matches[0] if matches else "")'
-  $script:pythonServiceExe = ([string]$pythonServiceCandidate).Trim()
+  if ($runtimeInfo) {
+    $report.python.version = [string]$runtimeInfo.pythonVersion
+    $report.python.pywin32Version = [string]$runtimeInfo.pywin32Version
+    $report.python.basePrefix = [string]$runtimeInfo.pythonBasePrefix
+    $report.python.pythonServiceExe = [string]$runtimeInfo.pythonServiceExe
+    $report.python.postinstallExecuted = [bool]$runtimeInfo.postinstallExecuted
+    $report.python.postinstallReason = [string]$runtimeInfo.postinstallReason
+    $report.python.stagedRuntimeFiles = @($runtimeInfo.stagedRuntimeFiles)
+    $script:stagedRuntimeFiles = @($runtimeInfo.stagedRuntimeFiles)
+    $report.python.postinstallScript = [string]$runtimeInfo.postinstallScript
+    $report.python.postinstallDestination = [string]$runtimeInfo.postinstallDestination
+    $report.python.postinstallArgv = @($runtimeInfo.postinstallArgv)
+    $report.python.postinstallReturnCode = $runtimeInfo.postinstallReturnCode
+    $report.python.postinstallStdout = [string]$runtimeInfo.postinstallStdout
+    $report.python.postinstallStderr = [string]$runtimeInfo.postinstallStderr
+    $report.python.bundledPythonServiceExe = [string]$runtimeInfo.bundledPythonServiceExe
+    $report.python.pywin32DistributionPath = [string]$runtimeInfo.pywin32DistributionPath
+  }
+  $pythonVersionValid = $runtimeInfo -and [string]$runtimeInfo.pythonVersionShort -eq '3.11.9'
+  $pywin32VersionValid = $runtimeInfo -and [string]$runtimeInfo.pywin32Version -eq '306'
+  $pinnedOk = [bool]($pythonVersionValid -and $pywin32VersionValid)
+  $pinDetail = if ($runtimeInfo) {
+    'Python=' + [string]$runtimeInfo.pythonVersion + '; pywin32=' + [string]$runtimeInfo.pywin32Version
+  } else {
+    'Python metadata could not be read: ' + (($runtimeOutput | Select-Object -Last 8) -join ' ')
+  }
+  Add-TestResult 'pinned-python-and-pywin32' $pinnedOk $pinDetail
+  if (-not $pinnedOk) {
+    $prepDetail = if ($runtimeInfo) { [string]$runtimeInfo.error } else { $pinDetail }
+    Add-TestResult 'pywin32-runtime-preparation' $false $prepDetail
+    throw 'Python 3.11.9 and pywin32 306 are required; refusing service setup.'
+  }
+  if ($runtimeExit -ne 0 -or -not $runtimeInfo.ok) {
+    $stage = if ($runtimeInfo.stage) { [string]$runtimeInfo.stage } else { 'unknown-stage' }
+    $errorText = if ($runtimeInfo.error) { [string]$runtimeInfo.error } else { ($runtimeOutput | Select-Object -Last 12) -join ' ' }
+    $trace = if ($runtimeInfo.traceback) { [string]$runtimeInfo.traceback } else { '' }
+    $detail = ('stage=' + $stage + '; exit=' + $runtimeExit + '; error=' + $errorText + '; traceback=' + $trace)
+    if ($detail.Length -gt 6000) { $detail = $detail.Substring(0, 6000) }
+    Add-TestResult 'pywin32-runtime-preparation' $false $detail
+    throw ('pywin32 runtime preparation failed at ' + $stage + '.')
+  }
+  Add-TestResult 'pywin32-runtime-preparation' $true (
+    'postinstall=' + [string]$runtimeInfo.postinstallScript + '; destination=' +
+    [string]$runtimeInfo.postinstallDestination + '; exit=' + [string]$runtimeInfo.postinstallReturnCode
+  )
+  $script:pythonServiceExe = [string]$runtimeInfo.pythonServiceExe
   $report.python.pythonServiceExe = $script:pythonServiceExe
-  Invoke-Test 'pythonservice-exe-resource-discovery' {
-    if (-not $script:pythonServiceExe -or -not (Test-Path -LiteralPath $script:pythonServiceExe -PathType Leaf)) { throw 'pywin32 wheel did not provide pythonservice.exe.' }
-    'exact resource image=' + $script:pythonServiceExe
-  }
-  if (-not $script:pythonServiceExe) { throw 'Cannot proceed without the exact pywin32 pythonservice.exe resource.' }
+  $pythonServiceExact = (Test-Path -LiteralPath $script:pythonServiceExe -PathType Leaf) -and
+    ([IO.Path]::GetFullPath($script:pythonServiceExe) -ieq [IO.Path]::GetFullPath((Join-Path $runtimeInfo.pythonExecPrefix 'pythonservice.exe')))
+  Add-TestResult 'pythonservice-exe-resource-discovery' $pythonServiceExact (
+    'resolved exact selected-interpreter host=' + $script:pythonServiceExe + '; bundled=' + [string]$runtimeInfo.bundledPythonServiceExe
+  )
+  if (-not $pythonServiceExact) { throw 'Cannot continue without the exact validated pywin32 pythonservice.exe for the selected interpreter.' }
   $script:eventMarker = 'VX-DIAG-HARNESS-' + [guid]::NewGuid().ToString('N')
   $eventPath = $script:sourcePath
   if (Test-Path -LiteralPath $eventPath) {
@@ -364,7 +419,6 @@ try {
     'owned test source removed; source outside owner scope remained until its separate cleanup'
   }
   $script:eventSourceOwnedForCleanup = $script:sourceCreatedByTest
-  New-Item -ItemType Directory -Path $script:diagPath -ErrorAction Stop | Out-Null
   $script:probeUserPassword = ([guid]::NewGuid().ToString('N') + '!aA9')
   $script:probeUserSecurePassword = ConvertTo-SecureString $script:probeUserPassword -AsPlainText -Force
   $existingProbeUser = Get-LocalUser -Name $script:probeUser -ErrorAction SilentlyContinue
@@ -558,8 +612,9 @@ catch { exit 22 }
     'UTF-8/UTF-16/binary secret scan detected across chunk boundary; injected file write failure returned DIAGNOSTIC_WRITE_FAILED'
   }
 } catch {
-  $script:failures.Add('harness-abort: ' + $_.Exception.GetType().Name + ': ' + ([string]$_.Exception.Message -replace '[\r\n]+', ' '))
-  Write-Error ('Harness stopped safely: ' + $_.Exception.GetType().Name + ': ' + $_.Exception.Message) -ErrorAction Continue
+  $safeAbort = Protect-DiagnosticText ('harness-abort: ' + $_.Exception.GetType().Name + ': ' + [string]$_.Exception.Message)
+  $script:failures.Add($safeAbort)
+  Write-Error (Protect-DiagnosticText ('Harness stopped safely: ' + $_.Exception.GetType().Name + ': ' + $_.Exception.Message)) -ErrorAction Continue
 } finally {
   if ($script:unrelatedProcess) {
     try {
@@ -648,6 +703,22 @@ catch { exit 22 }
     $script:failures.Add('cleanup-python-event-source: ' + $_.Exception.GetType().Name + ': ' + $_.Exception.Message)
     Add-TestResult 'python-service-source-cleanup' $false ('cleanup error: ' + $_.Exception.GetType().Name)
   }
+  $script:cleanup.runtimeFilesRemoved = $true
+  foreach ($runtimeFile in @($script:stagedRuntimeFiles)) {
+    try {
+      $runtimePath = [string]$runtimeFile.path
+      if (-not (Test-Path -LiteralPath $runtimePath -PathType Leaf)) { throw 'Runtime file disappeared before cleanup verification.' }
+      $currentHash = (Get-FileHash -LiteralPath $runtimePath -Algorithm SHA256).Hash
+      if ($currentHash -cne [string]$runtimeFile.sha256) { throw 'Runtime file changed after harness staging; refusing deletion or claiming preservation.' }
+      if ($runtimeFile.createdByHarness) {
+        Remove-Item -LiteralPath $runtimePath -Force -ErrorAction Stop
+        if (Test-Path -LiteralPath $runtimePath) { throw 'Harness-created runtime file remains after cleanup.' }
+      }
+    } catch {
+      $script:cleanup.runtimeFilesRemoved = $false
+      $script:failures.Add('cleanup-pywin32-runtime-file: ' + $_.Exception.GetType().Name + ': ' + ([string]$_.Exception.Message -replace '[\\r\\n]+', ' '))
+    }
+  }
   try {
     if ($script:procmonExe -and (Test-Path -LiteralPath $script:pmlPath) -and -not (Test-Path -LiteralPath $script:fullCsvPath)) {
       $export = Start-Process -FilePath $script:procmonExe -ArgumentList @('/AcceptEula', '/Quiet', '/OpenLog', ('"' + $script:pmlPath + '"'), '/SaveAs', ('"' + $script:fullCsvPath + '"')) -WindowStyle Hidden -Wait -PassThru
@@ -697,8 +768,10 @@ catch { exit 22 }
       if (-not $evidenceSurvived) { $script:failures.Add('evidence-survival: filtered evidence missing after normal cleanup') }
       $report.cleanup = $script:cleanup
       $report.tests = @($script:tests.ToArray())
-      $report.failures = @($script:failures.ToArray())
+      $report.failures = @($script:failures | ForEach-Object { Protect-DiagnosticText ([string]$_) })
+      $report.outcome = if ($script:failures.Count -eq 0 -and @($script:tests | Where-Object { -not $_.passed }).Count -eq 0) { 'passed' } else { 'failed' }
       $report.evidence.pmlExcludedFromArtifact = $true
+      $report.evidence.missingFiles = @($requiredEvidence | Where-Object { -not (Test-Path -LiteralPath $_ -PathType Leaf) } | ForEach-Object { [IO.Path]::GetFileName($_) })
       Write-DurableText $script:reportPath ($report | ConvertTo-Json -Depth 12)
 
       $manifestFiles = @()
@@ -708,16 +781,19 @@ catch { exit 22 }
           $manifestFiles += [ordered]@{ path = $item.Name; bytes = [long]$item.Length; sha256 = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash }
         }
       }
-      $hashesMatch = ($manifestFiles.Count -eq 4)
+      $hashesMatch = @($manifestFiles | Where-Object { $_.path -eq 'validation-report.json' }).Count -eq 1
       foreach ($entry in $manifestFiles) {
         $path = Join-Path $script:diagPath $entry.path
-        if (-not (Test-Path -LiteralPath $path) -or (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -cne $entry.sha256) { $hashesMatch = $false }
+        if (-not (Test-Path -LiteralPath $path -PathType Leaf) -or (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -cne $entry.sha256) { $hashesMatch = $false }
       }
+      if ($report.outcome -eq 'passed' -and $manifestFiles.Count -ne 4) { $hashesMatch = $false }
+      $script:cleanup.includedEvidenceHashesMatch = [bool]$hashesMatch
+      $report.evidence.manifestIntegrityVerified = [bool]$hashesMatch
+      $report.cleanup = $script:cleanup
       if (-not $hashesMatch) {
-        $script:failures.Add('evidence-manifest: included file hashes did not match immediately before manifest write')
-        $report.evidence.survivesCleanup = $false
-        $report.cleanup.includedEvidenceHashesMatch = $false
-        $report.failures = @($script:failures.ToArray())
+        $script:failures.Add('evidence-manifest: one or more available evidence hashes/sizes could not be verified')
+        $report.outcome = 'failed'
+        $report.failures = @($script:failures | ForEach-Object { Protect-DiagnosticText ([string]$_) })
         Write-DurableText $script:reportPath ($report | ConvertTo-Json -Depth 12)
         $reportEntry = @($manifestFiles | Where-Object { $_.path -eq 'validation-report.json' } | Select-Object -First 1)
         if ($reportEntry.Count -gt 0) {
@@ -726,8 +802,10 @@ catch { exit 22 }
         }
       }
       $manifest = [ordered]@{
+        manifestKind = 'harness-evidence-manifest'
+        outcome = $report.outcome
         createdAtUtc = [DateTimeOffset]::UtcNow.ToString('o')
-        commitSha = $env:HARNESS_SOURCE_SHA
+        commitSha = $env:GITHUB_SHA
         runUrl = $report.runUrl
         runner = $report.runner
         python = $report.python
@@ -737,20 +815,46 @@ catch { exit 22 }
         cleanup = $script:cleanup
       }
       Write-DurableText $script:manifestPath ($manifest | ConvertTo-Json -Depth 12)
-      $finalManifestHash = (Get-FileHash -LiteralPath $script:manifestPath -Algorithm SHA256).Hash
-      Write-Host ('MANIFEST_SHA256=' + $finalManifestHash)
-      Write-Host ('RUN_URL=' + $report.runUrl)
-      Write-Host ('SOURCE_COMMIT_SHA=' + $env:HARNESS_SOURCE_SHA)
-      foreach ($entry in $manifestFiles) { Write-Host ('EVIDENCE_SHA256 ' + $entry.path + '=' + $entry.sha256) }
       if (-not (Test-Path -LiteralPath $script:pmlPath)) { Write-Host 'PML_LOCAL_STATE=not-present-or-removed-after-secret-scan' }
     }
   } catch { $script:failures.Add('cleanup-evidence-manifest: ' + $_.Exception.GetType().Name + ': ' + $_.Exception.Message) }
 }
 $report.tests = @($script:tests.ToArray())
-$report.failures = @($script:failures.ToArray())
+$report.failures = @($script:failures | ForEach-Object { Protect-DiagnosticText ([string]$_) })
 $report.cleanup = $script:cleanup
+$report.outcome = if ($script:failures.Count -eq 0 -and @($script:tests | Where-Object { -not $_.passed }).Count -eq 0) { 'passed' } else { 'failed' }
+if (Test-Path -LiteralPath $script:diagPath -PathType Container) {
+  try {
+    Write-DurableText $script:reportPath ($report | ConvertTo-Json -Depth 12)
+    if (Test-Path -LiteralPath $script:manifestPath -PathType Leaf) {
+      $finalManifest = Get-Content -LiteralPath $script:manifestPath -Raw | ConvertFrom-Json -ErrorAction Stop
+      $reportEntry = @($finalManifest.files | Where-Object { [string]$_.path -eq 'validation-report.json' } | Select-Object -First 1)
+      if ($reportEntry.Count -eq 1) {
+        $reportEntry[0].sha256 = (Get-FileHash -LiteralPath $script:reportPath -Algorithm SHA256).Hash
+        $reportEntry[0].bytes = (Get-Item -LiteralPath $script:reportPath).Length
+      }
+      $finalManifest.outcome = $report.outcome
+      $finalManifest.cleanup = $script:cleanup
+      $finalManifest.evidenceSurvivedServiceAndIdentityCleanup = [bool]$report.evidence.survivesCleanup
+      Write-DurableText $script:manifestPath ($finalManifest | ConvertTo-Json -Depth 12)
+      Write-Host ('MANIFEST_SHA256=' + (Get-FileHash -LiteralPath $script:manifestPath -Algorithm SHA256).Hash)
+      Write-Host ('REPORT_SHA256=' + (Get-FileHash -LiteralPath $script:reportPath -Algorithm SHA256).Hash)
+      foreach ($entry in $finalManifest.files) { Write-Host ('EVIDENCE_SHA256 ' + $entry.path + '=' + $entry.sha256 + '; bytes=' + $entry.bytes) }
+    }
+  } catch {
+    $script:failures.Add('final-report-integrity-write: ' + $_.Exception.GetType().Name + ': ' + ([string]$_.Exception.Message -replace '[\r\n]+', ' '))
+    $report.outcome = 'failed'
+    $report.failures = @($script:failures | ForEach-Object { Protect-DiagnosticText ([string]$_) })
+    Write-Error ('Final failure report or manifest update failed: ' + $_.Exception.GetType().Name) -ErrorAction Continue
+    try { Write-DurableText $script:reportPath ($report | ConvertTo-Json -Depth 12) } catch { Write-Error 'Unable to persist the final failure report.' -ErrorAction Continue }
+  }
+  $report.tests = @($script:tests.ToArray())
+  $report.failures = @($script:failures | ForEach-Object { Protect-DiagnosticText ([string]$_) })
+  $report.cleanup = $script:cleanup
+  $report.outcome = if ($script:failures.Count -eq 0 -and @($script:tests | Where-Object { -not $_.passed }).Count -eq 0) { 'passed' } else { 'failed' }
+}
 if ($script:failures.Count -gt 0 -or @($script:tests | Where-Object { -not $_.passed }).Count -gt 0) {
-  Write-Error ('Independent diagnostic harness validation FAILED: ' + (@($script:failures) -join '; ')) -ErrorAction Continue
+  Write-Error ('Independent diagnostic harness validation FAILED: ' + (@($script:failures | ForEach-Object { Protect-DiagnosticText ([string]$_) }) -join '; ')) -ErrorAction Continue
   exit 1
 }
 Write-Host 'Independent diagnostic harness validation PASSED.'

@@ -21,26 +21,35 @@ concurrency:
 
 jobs:
   validate:
-    if: github.event_name == 'workflow_dispatch' && github.event.inputs.run_validation == 'validate-only' && github.ref == 'refs/heads/main'
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.event.inputs.run_validation == 'validate-only' &&
+      github.ref == 'refs/heads/arena/de61c393-veltrixeye'
     name: validate isolated Windows diagnostics
     runs-on: windows-2022
     timeout-minutes: 40
+    outputs:
+      report_staged: ${{ steps.stage.outputs.report_staged }}
+      report_kind: ${{ steps.stage.outputs.report_kind }}
     steps:
-      - name: Checkout exact PR source branch
+      - name: Checkout exact dispatched PR commit
         uses: actions/checkout@v4
         with:
-          ref: arena/de61c393-veltrixeye
+          ref: ${{ github.sha }}
           persist-credentials: false
 
-      - name: Record exact harness source identity
-        id: source
+      - name: Verify exact branch and source commit
         shell: pwsh
+        env:
+          EXPECTED_REF: refs/heads/arena/de61c393-veltrixeye
+          EXPECTED_SHA: ${{ github.sha }}
+          ACTUAL_REF: ${{ github.ref }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $sha = (git rev-parse HEAD).Trim()
-          if ($sha -notmatch '^[0-9a-f]{40}$') { throw 'Checked-out source SHA is invalid.' }
-          if ((git branch --show-current).Trim() -cne 'arena/de61c393-veltrixeye') { throw 'Unexpected checked-out source branch.' }
-          "source_sha=$sha" >> $env:GITHUB_OUTPUT
+          if ($env:ACTUAL_REF -cne $env:EXPECTED_REF) { throw "Unexpected workflow ref: $env:ACTUAL_REF" }
+          $checkedOut = (git rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $checkedOut -cne $env:EXPECTED_SHA) { throw "Checkout SHA mismatch: $checkedOut versus $env:EXPECTED_SHA" }
+          Write-Host "VALIDATED_SOURCE_SHA=$checkedOut"
 
       - name: Set up pinned Python
         uses: actions/setup-python@v5
@@ -53,80 +62,290 @@ jobs:
           $ErrorActionPreference = 'Stop'
           python -m pip install --disable-pip-version-check --no-input 'pywin32==306'
           python --version
-          python -c 'import importlib.metadata,sys; print("Python full version:",sys.version); print("pywin32:",importlib.metadata.version("pywin32"))'
+          python -m pip show pywin32
+
+      - name: Run pywin32 runtime and argument-vector regression tests
+        shell: pwsh
+        run: python -m unittest discover -s scripts/mt5-bridge -p test_prepare_pywin32_runtime.py -v
+
+      - name: Static guard against inline Python command strings
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $harness = Get-Content -LiteralPath 'scripts/mt5-bridge/Invoke-DiagnosticHarnessValidation.ps1' -Raw
+          if ($harness -match '(?i)&\s+\$script:pythonExe\s+-c\b') { throw 'Harness must not embed inline Python source in a PowerShell native-command string.' }
+          if (-not (Test-Path -LiteralPath 'scripts/mt5-bridge/Prepare-Pywin32ValidationRuntime.py' -PathType Leaf)) { throw 'Required pywin32 preparation helper is missing.' }
+          Write-Host 'Static Python invocation guard passed.'
 
       - name: Run isolated diagnostic-harness validation (never install bridge)
+        id: harness
         shell: pwsh
         env:
           GITHUB_EVENT_NAME: ${{ github.event_name }}
           GITHUB_REF: ${{ github.ref }}
+          GITHUB_SHA: ${{ github.sha }}
           GITHUB_RUN_ID: ${{ github.run_id }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           GITHUB_SERVER_URL: ${{ github.server_url }}
-          HARNESS_SOURCE_REF: refs/heads/arena/de61c393-veltrixeye
-          HARNESS_SOURCE_SHA: ${{ steps.source.outputs.source_sha }}
-        run: ./scripts/mt5-bridge/Invoke-DiagnosticHarnessValidation.ps1
+        run: '& ./scripts/mt5-bridge/Invoke-DiagnosticHarnessValidation.ps1'
 
-      - name: Stage only the reviewed redacted evidence allowlist
+      - name: Publish redacted harness failure details
+        if: always()
+        shell: pwsh
+        env:
+          HARNESS_REPORT_DIR: ${{ runner.temp }}/vx-diagnostic-harness-${{ github.run_id }}
+          HARNESS_STEP_RESULT: ${{ steps.harness.outcome }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $reportPath = Join-Path $env:HARNESS_REPORT_DIR 'validation-report.json'
+          if (-not (Test-Path -LiteralPath $reportPath -PathType Leaf)) {
+            $line = "::error title=Harness report unavailable::Validation step result=$env:HARNESS_STEP_RESULT; no report was written before the failure."
+            Write-Host $line
+            Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value "## Harness report unavailable`n`nValidation step result: **$env:HARNESS_STEP_RESULT**. The validation script did not produce a report."
+            exit 0
+          }
+          try { $report = Get-Content -LiteralPath $reportPath -Raw | ConvertFrom-Json -ErrorAction Stop }
+          catch {
+            $line = "::error title=Harness report malformed::validation-report.json could not be parsed; step result=$env:HARNESS_STEP_RESULT"
+            Write-Host $line
+            Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value "## Harness report malformed`n`nThe staged report file is not valid JSON."
+            exit 0
+          }
+          foreach ($failure in @($report.failures)) {
+            $message = ([string]$failure -replace '[\r\n]+', ' ' -replace '%', '%25' -replace ':', '%3A')
+            if ($message.Length -gt 1800) { $message = $message.Substring(0, 1800) }
+            Write-Host "::error title=Harness validation failure::$message"
+          }
+          $identity = ('OS=' + [string]$report.runner.os + '; image=' + [string]$report.runner.imageOS + '; imageVersion=' + [string]$report.runner.imageVersion + '; Python=' + [string]$report.python.version + '; pywin32=' + [string]$report.python.pywin32Version)
+          $identity = $identity -replace '[\r\n]+', ' ' -replace '%', '%25'
+          Write-Host "::notice title=Validation runtime identity::$identity"
+          $summary = [ordered]@{
+            outcome = [string]$report.outcome
+            sourceCommit = [string]$report.commitSha
+            validationStepResult = $env:HARNESS_STEP_RESULT
+            failures = @($report.failures)
+            failedTests = @($report.tests | Where-Object { -not $_.passed } | ForEach-Object { $_.name })
+          }
+          $summaryText = '## Harness result' + [Environment]::NewLine + [Environment]::NewLine + '```json' + [Environment]::NewLine + ($summary | ConvertTo-Json -Depth 8) + [Environment]::NewLine + '```'
+          Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value $summaryText
+
+      - name: Stage only redacted allowlisted evidence or a bootstrap failure envelope
+        id: stage
         if: always()
         shell: pwsh
         env:
           HARNESS_EVIDENCE_DIR: ${{ runner.temp }}/vx-diagnostic-harness-${{ github.run_id }}
+          HARNESS_STEP_RESULT: ${{ steps.harness.outcome }}
+          SOURCE_SHA: ${{ github.sha }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          SERVER_URL: ${{ github.server_url }}
+          REPOSITORY: ${{ github.repository }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $source = $env:HARNESS_EVIDENCE_DIR
-          $stage = Join-Path $env:RUNNER_TEMP 'diagnostic-harness-artifact'
-          New-Item -ItemType Directory -Path $stage -Force | Out-Null
-          $allowed = @('validation-report.json','evidence-manifest.json','process-monitor-service-process-tree.csv','process-monitor-summary.json','wmi-process-attribution.json')
-          foreach ($name in $allowed) { $candidate = Join-Path $source $name; if (Test-Path -LiteralPath $candidate -PathType Leaf) { Copy-Item -LiteralPath $candidate -Destination (Join-Path $stage $name) -Force } }
-          if (Test-Path -LiteralPath (Join-Path $source 'process-monitor-full.pml')) { Write-Host 'Raw PML remains local and is not staged.' }
+          $stage = Join-Path $env:RUNNER_TEMP ('diagnostic-harness-artifact-' + $env:RUN_ID + '-' + $env:RUN_ATTEMPT)
+          if (Test-Path -LiteralPath $stage) { throw 'Refusing a pre-existing artifact staging directory.' }
+          New-Item -ItemType Directory -Path $stage -ErrorAction Stop | Out-Null
+          $allowed = @(
+            'validation-report.json',
+            'evidence-manifest.json',
+            'process-monitor-service-process-tree.csv',
+            'process-monitor-summary.json',
+            'wmi-process-attribution.json'
+          )
+          foreach ($name in $allowed) {
+            $candidate = Join-Path $env:HARNESS_EVIDENCE_DIR $name
+            if (Test-Path -LiteralPath $candidate -PathType Leaf) {
+              Copy-Item -LiteralPath $candidate -Destination (Join-Path $stage $name) -ErrorAction Stop
+            }
+          }
+          $reportPath = Join-Path $stage 'validation-report.json'
+          if (-not (Test-Path -LiteralPath $reportPath -PathType Leaf)) {
+            $bootstrapReport = [ordered]@{
+              reportKind = 'workflow-bootstrap-failure'
+              outcome = 'unavailable'
+              generatedAtUtc = [DateTimeOffset]::UtcNow.ToString('o')
+              commitSha = $env:SOURCE_SHA
+              runUrl = ($env:SERVER_URL.TrimEnd('/') + '/' + $env:REPOSITORY + '/actions/runs/' + $env:RUN_ID)
+              validationStepResult = $env:HARNESS_STEP_RESULT
+              failures = @('Harness did not produce validation-report.json; this is a bootstrap/report-generation failure, not a passed validation.')
+            }
+            [IO.File]::WriteAllText($reportPath, ($bootstrapReport | ConvertTo-Json -Depth 8), [Text.UTF8Encoding]::new($false))
+          }
+          $manifestPath = Join-Path $stage 'evidence-manifest.json'
+          if (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf)) {
+            $manifestFiles = @()
+            foreach ($file in Get-ChildItem -LiteralPath $stage -File -Force) {
+              if ($file.Name -eq 'evidence-manifest.json') { continue }
+              $manifestFiles += [ordered]@{ path = $file.Name; bytes = [long]$file.Length; sha256 = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash }
+            }
+            $fallbackManifest = [ordered]@{
+              manifestKind = 'workflow-fallback-evidence-manifest'
+              outcome = 'validation-report-preserved-without-native-manifest'
+              commitSha = $env:SOURCE_SHA
+              createdAtUtc = [DateTimeOffset]::UtcNow.ToString('o')
+              files = $manifestFiles
+              excludedPml = [ordered]@{ name = 'process-monitor-full.pml'; excludedFromArtifact = $true }
+            }
+            [IO.File]::WriteAllText($manifestPath, ($fallbackManifest | ConvertTo-Json -Depth 8), [Text.UTF8Encoding]::new($false))
+          }
+          $report = Get-Content -LiteralPath $reportPath -Raw | ConvertFrom-Json -ErrorAction Stop
+          "report_staged=true" >> $env:GITHUB_OUTPUT
+          "report_kind=$($report.reportKind)" >> $env:GITHUB_OUTPUT
+          Write-Host ('STAGED_REPORT_KIND=' + [string]$report.reportKind)
+          Write-Host ('STAGED_REPORT_OUTCOME=' + [string]$report.outcome)
+          if ($report.reportKind -eq 'workflow-bootstrap-failure') { throw ('Harness did not write its own report; validation step result=' + $env:HARNESS_STEP_RESULT) }
+          if ($report.reportKind -cne 'harness-validation') { throw ('Unexpected validation report kind: ' + [string]$report.reportKind) }
+          if ($report.outcome -cne 'passed' -or $env:HARNESS_STEP_RESULT -ne 'success') { throw ('Harness validation failure preserved for fresh-runner verification; outcome=' + [string]$report.outcome + '; step=' + $env:HARNESS_STEP_RESULT) }
 
-      - name: Upload redacted harness evidence (exclude raw PML)
+      - name: Upload only reviewed redacted harness evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: independent-diagnostic-harness-validation-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/diagnostic-harness-artifact/**
-          if-no-files-found: warn
+          path: |
+            ${{ runner.temp }}/diagnostic-harness-artifact-${{ github.run_id }}-${{ github.run_attempt }}/**
+            !${{ runner.temp }}/diagnostic-harness-artifact-${{ github.run_id }}-${{ github.run_attempt }}/**/*.pml
+          if-no-files-found: error
           retention-days: 7
 
   verify-artifact:
-    if: always() && github.event_name == 'workflow_dispatch' && github.event.inputs.run_validation == 'validate-only' && github.ref == 'refs/heads/main'
+    if: always() && github.event_name == 'workflow_dispatch' && github.event.inputs.run_validation == 'validate-only' && github.ref == 'refs/heads/arena/de61c393-veltrixeye'
     name: verify uploaded artifact on fresh Windows runner
     needs: [validate]
     runs-on: windows-2022
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
-      - name: Checkout exact PR source branch independently
-        uses: actions/checkout@v4
-        with:
-          ref: arena/de61c393-veltrixeye
-          persist-credentials: false
-
       - name: Download this run's isolated evidence artifact
+        id: download
+        continue-on-error: true
         uses: actions/download-artifact@v4
         with:
           name: independent-diagnostic-harness-validation-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/downloaded-diagnostic-harness
 
-      - name: Verify artifact contents and all manifest hashes
+      - name: Verify artifact contents, outcome and all manifest hashes
+        if: always()
+        id: verify
         shell: pwsh
+        env:
+          VALIDATION_JOB_RESULT: ${{ needs.validate.result }}
+          VALIDATION_REPORT_STAGED: ${{ needs.validate.outputs.report_staged }}
+          SOURCE_SHA: ${{ github.sha }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          SERVER_URL: ${{ github.server_url }}
+          REPOSITORY: ${{ github.repository }}
+          DOWNLOAD_STEP_OUTCOME: ${{ steps.download.outcome }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $root = Join-Path $env:RUNNER_TEMP 'downloaded-diagnostic-harness'
-          $sourceSha = (git rev-parse HEAD).Trim()
-          if ($sourceSha -notmatch '^[0-9a-f]{40}$') { throw 'Independent source checkout SHA is invalid.' }
-          if ((git branch --show-current).Trim() -cne 'arena/de61c393-veltrixeye') { throw 'Independent verifier checked out an unexpected branch.' }
-          $required = @('validation-report.json','evidence-manifest.json','process-monitor-service-process-tree.csv','process-monitor-summary.json','wmi-process-attribution.json')
-          foreach ($name in $required) { if (-not (Test-Path -LiteralPath (Join-Path $root $name) -PathType Leaf)) { throw "Required artifact file missing: $name" } }
-          $actualFiles = @(Get-ChildItem -LiteralPath $root -File -Recurse -Force | ForEach-Object { $_.Name } | Sort-Object)
-          if (($actualFiles -join "`n") -cne (@($required | Sort-Object) -join "`n")) { throw 'Artifact file set differs from the reviewed exact allowlist.' }
-          $manifest = Get-Content -LiteralPath (Join-Path $root 'evidence-manifest.json') -Raw | ConvertFrom-Json -ErrorAction Stop
-          $report = Get-Content -LiteralPath (Join-Path $root 'validation-report.json') -Raw | ConvertFrom-Json -ErrorAction Stop
-          if ([string]$manifest.commitSha -cne $sourceSha -or [string]$report.commitSha -cne $sourceSha) { throw 'Artifact commit identity differs from independently checked-out source commit.' }
-          if (@($report.failures).Count -ne 0 -or @($report.tests | Where-Object { -not $_.passed }).Count -ne 0) { throw 'Harness report contains failures or failed tests.' }
-          foreach ($entry in $manifest.files) { $path = [string]$entry.path; if ([IO.Path]::GetFileName($path) -cne $path) { throw 'Manifest path is not a basename.' }; $file = Join-Path $root $path; if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Manifest evidence missing: $path" }; if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -cne [string]$entry.sha256) { throw "Manifest hash mismatch: $path" }; if ([long](Get-Item -LiteralPath $file).Length -ne [long]$entry.bytes) { throw "Manifest size mismatch: $path" } }
-          if ($manifest.excludedPml.excludedFromArtifact -ne $true) { throw 'Raw PML exclusion was not recorded.' }
-          Write-Host ('VERIFIED_SOURCE_SHA=' + $sourceSha)
-          Write-Host ('VERIFIED_MANIFEST_SHA256=' + (Get-FileHash -LiteralPath (Join-Path $root 'evidence-manifest.json') -Algorithm SHA256).Hash)
+          try {
+            $root = Join-Path $env:RUNNER_TEMP 'downloaded-diagnostic-harness'
+            if (-not (Test-Path -LiteralPath $root -PathType Container)) {
+              if ($env:VALIDATION_REPORT_STAGED -eq 'true') { throw "Artifact download failed ($env:DOWNLOAD_STEP_OUTCOME) although the validator staged a report; this is an artifact transport/retention failure." }
+              throw "No artifact directory was downloaded ($env:DOWNLOAD_STEP_OUTCOME); validation job result=$env:VALIDATION_JOB_RESULT and report_staged=$env:VALIDATION_REPORT_STAGED."
+            }
+            $reportPath = Join-Path $root 'validation-report.json'
+            $manifestPath = Join-Path $root 'evidence-manifest.json'
+            if (-not (Test-Path -LiteralPath $reportPath -PathType Leaf)) {
+              if ($env:VALIDATION_REPORT_STAGED -eq 'true' -and $env:DOWNLOAD_STEP_OUTCOME -ne 'success') { throw 'Artifact transport failure: validator staged a report, but the downloaded artifact does not contain it.' }
+              throw 'Malformed artifact: validation-report.json is missing.'
+            }
+            if (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf)) { throw 'Malformed artifact: evidence-manifest.json is missing.' }
+            $actual = @(Get-ChildItem -LiteralPath $root -File -Recurse -Force)
+            $allowed = @('validation-report.json','evidence-manifest.json','process-monitor-service-process-tree.csv','process-monitor-summary.json','wmi-process-attribution.json')
+            $unexpected = @($actual | Where-Object { $_.Name -notin $allowed })
+            if ($unexpected.Count -gt 0) { throw ('Forbidden or unexpected artifact files: ' + (($unexpected | ForEach-Object Name) -join ',')) }
+            $forbidden = @($actual | Where-Object { $_.Name -match '(?i)\.pml$|ProcessMonitor\.zip|process-monitor-export-full\.csv' })
+            if ($forbidden.Count -gt 0) { throw ('Raw/unfiltered artifact files found: ' + (($forbidden | ForEach-Object Name) -join ',')) }
+            try {
+              $report = Get-Content -LiteralPath $reportPath -Raw | ConvertFrom-Json -ErrorAction Stop
+              $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json -ErrorAction Stop
+            } catch { throw ('Malformed JSON artifact: ' + $_.Exception.Message) }
+            if ([string]$report.commitSha -cne $env:SOURCE_SHA -or [string]$manifest.commitSha -cne $env:SOURCE_SHA) { throw 'Artifact source commit does not equal the exact dispatched branch HEAD.' }
+            if ($manifest.manifestKind -notin @('harness-evidence-manifest','workflow-fallback-evidence-manifest')) { throw 'Malformed artifact manifest kind.' }
+            $manifestNames = @($manifest.files | ForEach-Object { [string]$_.path } | Sort-Object)
+            if (@($manifestNames | Where-Object { [IO.Path]::GetFileName($_) -cne $_ }).Count -gt 0) { throw 'Manifest contains a non-basename path.' }
+            foreach ($entry in $manifest.files) {
+              $filePath = Join-Path $root ([string]$entry.path)
+              if (-not (Test-Path -LiteralPath $filePath -PathType Leaf)) { throw "Manifest file missing from artifact: $($entry.path)" }
+              $item = Get-Item -LiteralPath $filePath
+              $hash = (Get-FileHash -LiteralPath $filePath -Algorithm SHA256).Hash
+              if ($hash -cne [string]$entry.sha256 -or [long]$item.Length -ne [long]$entry.bytes) { throw "Manifest hash/size mismatch: $($entry.path)" }
+            }
+            foreach ($file in $actual | Where-Object { $_.Extension -match '(?i)\.json|\.csv|\.txt|\.log|\.xml' }) {
+              $text = [IO.File]::ReadAllText($file.FullName)
+              if ($text.Contains('-synthetic-only')) { throw "Synthetic secret marker leaked into artifact: $($file.Name)" }
+              $sensitivePatterns = @(
+                '(?i)\b(password|token|secret|api[_-]?(?:key|token)|private[_-]?key)\s*[:=]\s*("[^"]*"|''[^'']*''|[^\s,;]+)',
+                '(?i)--?(?:password|token|secret|api[-_]?(?:key|token)|private[-_]?key)(?:=|\s+)("[^"]*"|''[^'']*''|[^\s,;]+)'
+              )
+              foreach ($pattern in $sensitivePatterns) {
+                foreach ($match in [regex]::Matches($text, $pattern)) {
+                  if ($match.Value -notmatch '\[REDACTED\]') { throw "Unredacted sensitive-looking value found in artifact: $($file.Name)" }
+                }
+              }
+            }
+            $artifactNames = @($actual | ForEach-Object { $_.Name } | Sort-Object)
+            $expectedArtifactNames = @(@($manifestNames) + @('evidence-manifest.json') | Sort-Object)
+            if (($artifactNames -join "`n") -cne ($expectedArtifactNames -join "`n")) { throw 'Artifact file set differs from manifest plus manifest file.' }
+            $manifestHash = (Get-FileHash -LiteralPath $manifestPath -Algorithm SHA256).Hash
+            $reportHash = (Get-FileHash -LiteralPath $reportPath -Algorithm SHA256).Hash
+            if ($report.reportKind -eq 'workflow-bootstrap-failure') { throw ('Harness bootstrap/report-generation failure: ' + (@($report.failures) -join '; ')) }
+            if ($report.reportKind -cne 'harness-validation') { throw ('Unrecognized validation report kind: ' + [string]$report.reportKind) }
+            if ($report.outcome -cne 'passed') {
+              if ($env:VALIDATION_JOB_RESULT -eq 'success') { throw 'Harness report says failed but the validation job reports success.' }
+              throw ('Genuine harness validation failure; failures=' + (@($report.failures) -join '; ') + '; failedTests=' + (@($report.tests | Where-Object { -not $_.passed } | ForEach-Object { $_.name }) -join ','))
+            }
+            if ($env:VALIDATION_JOB_RESULT -ne 'success') { throw "Harness report says passed but validation job result is $env:VALIDATION_JOB_RESULT." }
+            if ($manifest.manifestKind -ne 'harness-evidence-manifest') { throw 'A successful harness run must contain its native evidence manifest.' }
+            $required = @('validation-report.json','evidence-manifest.json','process-monitor-service-process-tree.csv','process-monitor-summary.json','wmi-process-attribution.json')
+            if (($artifactNames -join ',') -cne (@($required | Sort-Object) -join ',')) { throw 'Successful artifact does not have the exact reviewed five-file allowlist.' }
+            if (@($report.failures).Count -ne 0 -or @($report.tests | Where-Object { -not $_.passed }).Count -ne 0) { throw 'Successful report contains test failures.' }
+            if (-not $report.evidence.survivesCleanup -or -not $report.evidence.manifestIntegrityVerified -or -not $report.cleanup.includedEvidenceHashesMatch) { throw 'Evidence survival or manifest integrity was not verified.' }
+            if (-not $report.evidence.scanTextUtf8Detected -or -not $report.evidence.scanTextUtf16Detected -or -not $report.evidence.scanBinaryDetected -or -not $report.evidence.writeFailureWasClear) { throw 'Synthetic secret-scan or write-failure contract evidence is incomplete.' }
+            if (-not $report.cleanup.serviceRemoved -or -not $report.cleanup.probeUserRemoved -or -not $report.cleanup.machinePathUnchanged -or -not $report.cleanup.runtimeFilesRemoved) { throw 'Service, probe-user, staged pywin32 runtime-file or machine PATH cleanup verification failed.' }
+            if ($report.python.postinstallExecuted -ne $false) { throw 'Broad pywin32 post-install was not explicitly avoided.' }
+            if (-not $report.cleanup.testEventSourceCleanupVerified -or [int]$report.cleanup.testEventSourcesCreated -ne [int]$report.cleanup.testEventSourcesRemoved) { throw 'Harness-owned Event Log source cleanup was not verified.' }
+            if ($report.service.unrelatedPid -and -not $report.cleanup.unrelatedProcessRemoved) { throw 'Unrelated same-image test process cleanup was not verified.' }
+            $requiredTests = @('pinned-python-and-pywin32','pywin32-runtime-preparation','pythonservice-exe-resource-discovery','event-log-source-registration','event-log-owned-source-create-remove-and-preserve','diagnostic-directory-exact-acl','procmon-same-image-unrelated-pid-exclusion-fixture','service-file-write-through-restricted-acl','unauthorized-identity-write-denied','wmi-scm-procmon-pid-attribution','event-log-report-from-harmless-service','secret-scan-and-write-failure-contract','python-service-source-cleanup')
+            $completedTests = @($report.tests | ForEach-Object { [string]$_.name })
+            $missingTests = @($requiredTests | Where-Object { $_ -notin $completedTests })
+            if ($missingTests.Count -gt 0) { throw ('Required validation tests missing from report: ' + ($missingTests -join ',')) }
+            if ($manifest.excludedPml.name -cne 'process-monitor-full.pml' -or $manifest.excludedPml.excludedFromArtifact -ne $true) { throw 'Manifest does not attest raw PML exclusion.' }
+            $receiptDir = Join-Path $env:RUNNER_TEMP 'artifact-verification-receipt'
+            New-Item -ItemType Directory -Path $receiptDir -Force | Out-Null
+            $receipt = [ordered]@{
+              verifiedAtUtc = [DateTimeOffset]::UtcNow.ToString('o')
+              runId = $env:RUN_ID
+              runAttempt = $env:RUN_ATTEMPT
+              sourceCommit = $env:SOURCE_SHA
+              windows = (Get-CimInstance Win32_OperatingSystem | Select-Object -ExpandProperty Caption)
+              manifestSha256 = $manifestHash
+              validationReportSha256 = $reportHash
+              files = @($manifest.files)
+              rawPmlAbsent = $true
+              requiredEvidenceIncluded = $true
+            }
+            [IO.File]::WriteAllText((Join-Path $receiptDir 'artifact-verification-receipt.json'), ($receipt | ConvertTo-Json -Depth 10), [Text.UTF8Encoding]::new($false))
+            Write-Host ('VERIFIED_SOURCE_SHA=' + $env:SOURCE_SHA)
+            Write-Host ('VERIFIED_MANIFEST_SHA256=' + $manifestHash)
+            Write-Host ('VERIFIED_REPORT_SHA256=' + $reportHash)
+            foreach ($entry in $manifest.files) { Write-Host ('VERIFIED_FILE ' + $entry.path + ' SHA256=' + $entry.sha256 + ' BYTES=' + $entry.bytes) }
+            $verificationSummary = '## Artifact verification passed' + [Environment]::NewLine + [Environment]::NewLine + 'Source commit: `' + $env:SOURCE_SHA + '`; manifest SHA-256: `' + $manifestHash + '`; report SHA-256: `' + $reportHash + '`.'
+            Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value $verificationSummary
+          } catch {
+            $message = ([string]$_.Exception.Message -replace '[\r\n]+', ' ' -replace '%', '%25')
+            if ($message.Length -gt 1800) { $message = $message.Substring(0, 1800) }
+            Write-Host "::error title=Artifact verification failure::$message"
+            throw
+          }
 
+      - name: Upload fresh-runner artifact verification receipt
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: independent-diagnostic-harness-artifact-receipt-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/artifact-verification-receipt/artifact-verification-receipt.json
+          if-no-files-found: warn
+          retention-days: 7

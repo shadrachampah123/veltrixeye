@@ -40,13 +40,26 @@ $script:startJob = $null
 $script:startResult = $null
 $script:serviceStateSnapshots = [Collections.Generic.List[object]]::new()
 $script:observedProcessRecords = @{}
+$script:scmTargetPidHints = @()
 $script:observedStartPending = $false
 $script:observedRunning = $false
 $script:telemetryDirectory = Join-Path $env:RUNNER_TEMP 'veltrixeye-service-startup-telemetry'
 $script:telemetryJsonl = Join-Path $script:telemetryDirectory 'startup-telemetry.jsonl'
+$script:eventSourceName = 'Python Service'
+$script:eventSourceRegistryPath = 'HKLM:\SYSTEM\CurrentControlSet\Services\EventLog\Application\Python Service'
+$script:eventSourceCreatedByHarness = $false
+$script:eventSourceRegistrationComplete = $false
+$script:eventSourceMessageFile = $null
+$script:diagnosticAllowedSids = @()
+$script:diagnosticDirectoryAclVerified = $false
+$script:diagnosticRedactionActions = [Collections.Generic.List[object]]::new()
+$script:diagnosticOutputScanComplete = $false
+$script:diagnosticSecretFound = $false
+$script:telemetryWriteFailed = $false
 $script:processTraceName = $null
 $script:processTracePath = $null
 $script:processTraceActive = $false
+$script:processTraceStopped = $false
 $script:nativeLoaderExecutable = $null
 $script:nativeLoaderProcess = $null
 $script:nativeLoaderPmlPath = $null
@@ -68,10 +81,167 @@ function Write-TelemetryRecord([hashtable]$Record) {
   try {
     if (-not $Record.ContainsKey('recordedAtUtc')) { $Record['recordedAtUtc'] = [DateTimeOffset]::UtcNow.ToString('o') }
     $json = $Record | ConvertTo-Json -Depth 12 -Compress
+    $json = Protect-DiagnosticText $json
     Add-Content -LiteralPath $script:telemetryJsonl -Value $json -Encoding utf8
   } catch {
-    Write-Warning ('Startup telemetry record could not be saved: ' + $_.Exception.GetType().Name)
+    $script:telemetryWriteFailed = $true
+    $writeError = Protect-DiagnosticText ([string]$_.Exception.Message)
+    Write-Warning ('Startup telemetry write failed: ' + $_.Exception.GetType().Name + '; ' + $writeError)
   }
+}
+function Add-ScmTargetProcessPid([int]$ProcessId, [string]$Source) {
+  if ($ProcessId -le 0) { throw 'Cannot record a nonpositive SCM service process ID.' }
+  if ($script:scmTargetPidHints -notcontains $ProcessId) {
+    $allTargetPids = @($script:scmTargetPidHints) + @($ProcessId)
+    $script:scmTargetPidHints = @($allTargetPids | Sort-Object -Unique)
+  }
+  Write-TelemetryRecord @{ kind = 'scm-target-process-pids'; pids = $script:scmTargetPidHints; source = $Source }
+}
+function Protect-DiagnosticText([string]$Text) {
+  if ($null -eq $Text) { return '' }
+  $safe = $Text.Replace($syntheticSecret, '[REDACTED]').Replace($root, '[TEST_ROOT]')
+  $safe = $safe -replace '(?i)("(?:password|token|secret|api[_-]?(?:key|token)|private[_-]?key)"\s*:\s*")[^"]*(")', '$1[REDACTED]$2'
+  $safe = $safe -replace '(?i)(--?(?:password|token|secret|api[-_]?(?:key|token)|private[-_]?key)(?:=|\s+))("[^"]*"|\S+)', '$1[REDACTED]'
+  $safe = $safe -replace '(?i)\b(password|token|secret|api[_-]?(?:key|token)|private[_-]?key)\s*([=:])\s*[^\s,;"}]+', '$1$2[REDACTED]'
+  return $safe
+}
+function Write-DurableDiagnosticText([string]$Path, [string]$Text) {
+  $bytes = [Text.UTF8Encoding]::new($false).GetBytes($Text)
+  $stream = [IO.FileStream]::new($Path, [IO.FileMode]::Create, [IO.FileAccess]::Write, [IO.FileShare]::Read)
+  try {
+    $stream.Write($bytes, 0, $bytes.Length)
+    $stream.Flush($true)
+  } finally {
+    $stream.Dispose()
+  }
+}
+function Set-DiagnosticItemAcl([string]$Path, [bool]$IsDirectory, [string[]]$AllowedSidValues) {
+  $acl = Get-Acl -LiteralPath $Path -ErrorAction Stop
+  $existingExplicit = @($acl.GetAccessRules($true, $false, [Security.Principal.SecurityIdentifier]))
+  if ($existingExplicit.Count -gt 0) { throw ('Refusing diagnostic path with pre-existing explicit ACEs: ' + $Path) }
+  $acl.SetAccessRuleProtection($true, $false)
+  foreach ($sidValue in $AllowedSidValues) {
+    $sid = [Security.Principal.SecurityIdentifier]::new($sidValue)
+    if ($IsDirectory) {
+      $rule = [Security.AccessControl.FileSystemAccessRule]::new($sid, [Security.AccessControl.FileSystemRights]::FullControl,
+        [Security.AccessControl.InheritanceFlags]'ContainerInherit, ObjectInherit',
+        [Security.AccessControl.PropagationFlags]::None, [Security.AccessControl.AccessControlType]::Allow)
+    } else {
+      $rule = [Security.AccessControl.FileSystemAccessRule]::new($sid, [Security.AccessControl.FileSystemRights]::FullControl,
+        [Security.AccessControl.AccessControlType]::Allow)
+    }
+    $acl.AddAccessRule($rule)
+  }
+  Set-Acl -LiteralPath $Path -AclObject $acl -ErrorAction Stop
+  $verify = Get-Acl -LiteralPath $Path -ErrorAction Stop
+  $rules = @($verify.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]))
+  $actualSids = @($rules | ForEach-Object { $_.IdentityReference.Value } | Sort-Object -Unique)
+  $expectedSids = @($AllowedSidValues | Sort-Object -Unique)
+  if (-not $verify.AreAccessRulesProtected -or $rules.Count -ne $expectedSids.Count -or
+      ($actualSids -join ',') -cne ($expectedSids -join ',') -or
+      @($rules | Where-Object { $_.AccessControlType -ne [Security.AccessControl.AccessControlType]::Allow -or
+        $_.FileSystemRights -ne [Security.AccessControl.FileSystemRights]::FullControl }).Count -gt 0) {
+    throw ('Diagnostic path ACL does not match the explicit allowlist: ' + $Path)
+  }
+}
+function Assert-DiagnosticOutputAcls {
+  $expectedSids = @($script:diagnosticAllowedSids | Sort-Object -Unique)
+  $directoryAcl = Get-Acl -LiteralPath $script:telemetryDirectory -ErrorAction Stop
+  $directoryRules = @($directoryAcl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]))
+  $directorySids = @($directoryRules | ForEach-Object { $_.IdentityReference.Value } | Sort-Object -Unique)
+  if (-not $directoryAcl.AreAccessRulesProtected -or $directoryRules.Count -ne $expectedSids.Count -or
+      ($directorySids -join ',') -cne ($expectedSids -join ',') -or
+      @($directoryRules | Where-Object { $_.IsInherited -or $_.AccessControlType -ne [Security.AccessControl.AccessControlType]::Allow -or
+        $_.FileSystemRights -ne [Security.AccessControl.FileSystemRights]::FullControl }).Count -gt 0) {
+    throw 'Diagnostic directory DACL no longer matches the protected exact allowlist.'
+  }
+  foreach ($directory in Get-ChildItem -LiteralPath $script:telemetryDirectory -Directory -Recurse -Force) {
+    $acl = Get-Acl -LiteralPath $directory.FullName -ErrorAction Stop
+    $rules = @($acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]))
+    $sids = @($rules | ForEach-Object { $_.IdentityReference.Value } | Sort-Object -Unique)
+    if ($rules.Count -ne $expectedSids.Count -or ($sids -join ',') -cne ($expectedSids -join ',') -or
+        @($rules | Where-Object { $_.AccessControlType -ne [Security.AccessControl.AccessControlType]::Allow -or
+          $_.FileSystemRights -ne [Security.AccessControl.FileSystemRights]::FullControl }).Count -gt 0) {
+      throw ('Diagnostic evidence subdirectory ACL is not restricted to the configured allowlist: ' + $directory.Name)
+    }
+  }
+  foreach ($file in Get-ChildItem -LiteralPath $script:telemetryDirectory -File -Recurse -Force) {
+    $acl = Get-Acl -LiteralPath $file.FullName -ErrorAction Stop
+    $rules = @($acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]))
+    $sids = @($rules | ForEach-Object { $_.IdentityReference.Value } | Sort-Object -Unique)
+    if ($rules.Count -ne $expectedSids.Count -or ($sids -join ',') -cne ($expectedSids -join ',') -or
+        @($rules | Where-Object { $_.AccessControlType -ne [Security.AccessControl.AccessControlType]::Allow -or
+          $_.FileSystemRights -ne [Security.AccessControl.FileSystemRights]::FullControl }).Count -gt 0) {
+      throw ('Diagnostic evidence file ACL is not restricted to the configured allowlist: ' + $file.Name)
+    }
+  }
+  $script:diagnosticDirectoryAclVerified = $true
+}
+function Test-FileContainsSyntheticSecret([string]$Path) {
+  $stream = [IO.File]::OpenRead($Path)
+  $buffer = [byte[]]::new(65536)
+  $carry = [byte[]]::new(0)
+  $overlap = [Math]::Max(16, $syntheticSecret.Length * 2 + 4)
+  try {
+    while (($read = $stream.Read($buffer, 0, $buffer.Length)) -gt 0) {
+      $window = [byte[]]::new($carry.Length + $read)
+      if ($carry.Length -gt 0) { [Array]::Copy($carry, 0, $window, 0, $carry.Length) }
+      [Array]::Copy($buffer, 0, $window, $carry.Length, $read)
+      $utf16Found = [Text.Encoding]::Unicode.GetString($window).Contains($syntheticSecret)
+      if (-not $utf16Found -and $window.Length -gt 1) {
+        $utf16Found = [Text.Encoding]::Unicode.GetString($window, 1, $window.Length - 1).Contains($syntheticSecret)
+      }
+      if ([Text.Encoding]::UTF8.GetString($window).Contains($syntheticSecret) -or $utf16Found) { return $true }
+      $keep = [Math]::Min($overlap, $window.Length)
+      $carry = [byte[]]::new($keep)
+      if ($keep -gt 0) { [Array]::Copy($window, $window.Length - $keep, $carry, 0, $keep) }
+    }
+  } finally {
+    $stream.Dispose()
+  }
+  return $false
+}
+function Sanitize-DiagnosticOutputDirectory {
+  foreach ($file in Get-ChildItem -LiteralPath $script:telemetryDirectory -File -Recurse -Force) {
+    $extension = $file.Extension.ToLowerInvariant()
+    $isText = $extension -in @('.jsonl', '.json', '.csv', '.txt', '.xml', '.log')
+    $containsSynthetic = $false
+    if ($isText) {
+      $bytes = [IO.File]::ReadAllBytes($file.FullName)
+      $utf8Text = [Text.Encoding]::UTF8.GetString($bytes)
+      $utf16Text = [Text.Encoding]::Unicode.GetString($bytes)
+      $containsSynthetic = $utf8Text.Contains($syntheticSecret) -or $utf16Text.Contains($syntheticSecret)
+      $useUtf16 = ($bytes.Length -ge 2 -and $bytes[0] -eq 0xff -and $bytes[1] -eq 0xfe) -or
+        ($utf16Text.Contains($syntheticSecret) -and -not $utf8Text.Contains($syntheticSecret))
+      $text = if ($useUtf16) { $utf16Text } else { $utf8Text }
+      $safeText = Protect-DiagnosticText $text
+      if ($safeText -cne $text) {
+        $originalHash = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash
+        [IO.File]::WriteAllText($file.FullName, $safeText, [Text.UTF8Encoding]::new($false))
+        $script:diagnosticRedactionActions.Add([ordered]@{
+          path = $file.Name
+          originalSha256 = $originalHash
+          sanitizedSha256 = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash
+          action = 'redacted-text-file-before-artifact'
+          observedAtUtc = [DateTimeOffset]::UtcNow.ToString('o')
+        })
+      }
+    } else {
+      $containsSynthetic = Test-FileContainsSyntheticSecret $file.FullName
+      if ($containsSynthetic) {
+        $originalHash = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash
+        Remove-Item -LiteralPath $file.FullName -Force -ErrorAction Stop
+        $script:diagnosticRedactionActions.Add([ordered]@{
+          path = $file.Name
+          originalSha256 = $originalHash
+          action = 'removed-binary-containing-synthetic-secret-before-artifact'
+          observedAtUtc = [DateTimeOffset]::UtcNow.ToString('o')
+        })
+      }
+    }
+    if ($containsSynthetic) { $script:diagnosticSecretFound = $true }
+  }
+  $script:diagnosticOutputScanComplete = $true
 }
 function Invoke-TelemetryCommand([string]$Executable, [string[]]$Arguments) {
   try {
@@ -198,9 +368,7 @@ function Stop-NativeDllLoaderTrace {
       throw ('Procmon CSV export failed; exitCode=' + $export.ExitCode)
     }
     $pidHintsPath = Join-Path $script:telemetryDirectory 'service-process-pid-hints.json'
-    $pidHints = @($script:observedProcessRecords.Values | Where-Object {
-      $_.ProcessName -ieq 'pythonservice.exe' -or $_.ExecutablePath -match '(?i)pythonservice\.exe$'
-    } | ForEach-Object { [int]$_.ProcessId } | Sort-Object -Unique)
+    $pidHints = @($script:scmTargetPidHints | ForEach-Object { [int]$_ } | Sort-Object -Unique)
     $pidHintsJson = ConvertTo-Json -InputObject ([int[]]$pidHints) -Compress
     Set-Content -LiteralPath $pidHintsPath -Value $pidHintsJson -Encoding ascii
     $filterScript = Join-Path $repoRoot 'scripts\mt5-bridge\filter_procmon_process_tree.py'
@@ -232,7 +400,8 @@ function Start-IndependentProcessTrace {
   else { Write-Evidence ('Independent Kernel-Process ETW trace unavailable; logman exit=' + $result.ExitCode) }
 }
 function Stop-IndependentProcessTrace {
-  if (-not $script:processTraceName) { return }
+  if ($script:processTraceStopped -or -not $script:processTraceName) { return }
+  $script:processTraceStopped = $true
   if ($script:processTraceActive) {
     $result = Invoke-TelemetryCommand 'logman.exe' @('stop', $script:processTraceName, '-ets')
     Write-TelemetryRecord @{ kind = 'independent-process-trace-stop'; session = $script:processTraceName; exitCode = $result.ExitCode; output = $result.Output }
@@ -255,6 +424,8 @@ function Stop-IndependentProcessTrace {
   try {
     $matchedCount = 0
     $trackedProcessIds = @{}
+    $scmPidSet = @{}
+    foreach ($targetPid in $script:scmTargetPidHints) { $scmPidSet[[string][int]$targetPid] = $true }
     foreach ($traceEvent in Get-WinEvent -Path $script:processTracePath -Oldest -ErrorAction Stop) {
       $xml = [xml]$traceEvent.ToXml()
       $eventData = @{}
@@ -266,8 +437,10 @@ function Stop-IndependentProcessTrace {
       $pidValue = @($eventData.GetEnumerator() | Where-Object { $_.Key -match '^(?i:ProcessID|ProcessId|PID)$' } | Select-Object -First 1 | ForEach-Object { $_.Value }) | Select-Object -First 1
       $parentValue = @($eventData.GetEnumerator() | Where-Object { $_.Key -match '(?i)Parent.*ProcessID|ParentProcessId|CreatorProcessId' } | Select-Object -First 1 | ForEach-Object { $_.Value }) | Select-Object -First 1
       $matchesServiceImage = ($imageText -match '(?i)pythonservice\.exe|python\.exe' -or $imageText -like ('*' + $root + '*'))
-      if ($matchesServiceImage -and $pidValue) { $trackedProcessIds[[string]$pidValue] = $true }
-      if (-not $matchesServiceImage -and (-not $pidValue -or -not $trackedProcessIds.ContainsKey([string]$pidValue))) { continue }
+      $isScmRoot = ($pidValue -and $matchesServiceImage -and $scmPidSet.ContainsKey([string]$pidValue))
+      $isScmDescendant = ($pidValue -and $parentValue -and $trackedProcessIds.ContainsKey([string]$parentValue))
+      if ($isScmRoot -or $isScmDescendant) { $trackedProcessIds[[string]$pidValue] = $true }
+      if (-not $pidValue -or -not $trackedProcessIds.ContainsKey([string]$pidValue)) { continue }
       Write-TelemetryRecord @{ kind = 'independent-process-etw-event'; provider = [string]$traceEvent.ProviderName; eventId = [int]$traceEvent.Id; timeCreatedUtc = $traceEvent.TimeCreated.ToUniversalTime().ToString('o'); processId = $pidValue; parentProcessId = $parentValue; image = $imageText; eventData = $eventData }
       $etwNotice = ('UTC=' + $traceEvent.TimeCreated.ToUniversalTime().ToString('o') + '; eventID=' + $traceEvent.Id + '; PID=' + $pidValue + '; parentPID=' + $parentValue + '; image=' + $imageText).Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
       Write-Output ('::notice title=Kernel process ETW event::' + $etwNotice)
@@ -316,7 +489,7 @@ function Collect-WindowsStartupEvents {
             if ($newImage -match '(?i)pythonservice\.exe|python\.exe' -or $newImage.StartsWith($root, [StringComparison]::OrdinalIgnoreCase)) { $relevant = $true }
           }
         } else {
-          $relevant = ($searchText -match ('(?i)VeltrixEyeMT5Bridge|pythonservice\.exe|' + [regex]::Escape($pythonRuntimeDllName) + '|Application Error|Windows Error Reporting|CodeIntegrity|AppLocker|User Profile Service'))
+          $relevant = ($searchText -match ('(?i)VeltrixEyeMT5Bridge|Python Service|pythonservice\.exe|' + [regex]::Escape($pythonRuntimeDllName) + '|Application Error|Windows Error Reporting|CodeIntegrity|AppLocker|User Profile Service'))
         }
         if (-not $relevant) { continue }
         $message = $message.Replace($syntheticSecret, '[REDACTED]')
@@ -523,23 +696,31 @@ function Record-ServiceProcessStartEvent($ProcessStartEvent) {
   }
   $startedProcess = Get-CimInstance Win32_Process -Filter ("ProcessId={0}" -f $startedPid) -ErrorAction SilentlyContinue
   $startedOwner = if ($startedProcess) { Invoke-CimMethod -InputObject $startedProcess -MethodName GetOwner -ErrorAction SilentlyContinue } else { $null }
+  $startedOwnerSid = if ($startedProcess) { Invoke-CimMethod -InputObject $startedProcess -MethodName GetOwnerSid -ErrorAction SilentlyContinue } else { $null }
   $startedUser = if ($startedOwner -and $startedOwner.Domain) { $startedOwner.Domain + '\' + $startedOwner.User } elseif ($startedOwner) { $startedOwner.User } else { '[process exited before identity query]' }
-  $startedImage = if ($startedProcess -and $startedProcess.ExecutablePath) { ([string]$startedProcess.ExecutablePath).Replace($root, '[TEST_ROOT]') } else { '[process exited before image query]' }
+  $eventSid = [string]$ProcessStartEvent.Sid
+  $startedSid = if ($startedOwnerSid -and [int]$startedOwnerSid.ReturnValue -eq 0) { [string]$startedOwnerSid.Sid } elseif ($eventSid -match '^S-\d-(?:\d+-)+\d+$') { $eventSid } else { '[process exited or SID query unavailable]' }
+  if ($startedUser -eq '[process exited before identity query]' -and $eventSid -match '^S-\d-(?:\d+-)+\d+$') {
+    try { $startedUser = ([Security.Principal.SecurityIdentifier]::new($eventSid)).Translate([Security.Principal.NTAccount]).Value } catch { }
+  }
+  $startedImage = if ($startedProcess -and $startedProcess.ExecutablePath) { Protect-DiagnosticText ([string]$startedProcess.ExecutablePath) } else { '[process exited before image query]' }
+  $startedCommandLine = if ($startedProcess -and $startedProcess.CommandLine) { Protect-DiagnosticText ([string]$startedProcess.CommandLine) } else { '[process exited before command-line query]' }
   if (-not $script:observedProcessRecords.ContainsKey($startedPid)) {
     $script:observedProcessRecords[$startedPid] = [pscustomobject]@{
       ProcessName = [string]$ProcessStartEvent.ProcessName; ProcessId = $startedPid
       IdentityMatchesServiceAccount = $(if ($startedUser -like '*\*') { $startedUser -ieq $serviceAccount } else { $null })
       ParentProcessId = [int]$ProcessStartEvent.ParentProcessID; ProcessCreatedAtUtc = $processCreatedAt
       FirstObservedAtUtc = [DateTimeOffset]::UtcNow.ToString('o'); ExecutablePath = $startedImage
-      Identity = $startedUser; AliveAtFirstObservation = [bool]$startedProcess
+      CommandLine = $startedCommandLine; Identity = $startedUser; IdentitySid = $startedSid; AliveAtFirstObservation = [bool]$startedProcess
       LastSeenAtUtc = $(if ($startedProcess) { [DateTimeOffset]::UtcNow.ToString('o') } else { $null })
       ExitedAtUtc = $(if (-not $startedProcess) { [DateTimeOffset]::UtcNow.ToString('o') } else { $null })
     }
-    Write-Evidence ("Process-start event: createdUTC={0}; observedUTC={1}; name={2}; pid={3}; parentPid={4}; image={5}; identity={6}; aliveAtObservation={7}" -f
+    Write-Evidence ("Process-start event: createdUTC={0}; observedUTC={1}; name={2}; pid={3}; parentPid={4}; image={5}; identity={6}; SID={7}; commandLine={8}; aliveAtObservation={9}" -f
       $processCreatedAt, $script:observedProcessRecords[$startedPid].FirstObservedAtUtc,
-      $ProcessStartEvent.ProcessName, $startedPid, $ProcessStartEvent.ParentProcessID, $startedImage, $startedUser, [bool]$startedProcess)
-    Write-TelemetryRecord @{ kind = 'wmi-process-start'; provider = 'Win32_ProcessStartTrace'; eventCreatedAtUtc = $processCreatedAt; observedAtUtc = $script:observedProcessRecords[$startedPid].FirstObservedAtUtc; processName = [string]$ProcessStartEvent.ProcessName; processId = $startedPid; parentProcessId = [int]$ProcessStartEvent.ParentProcessID; executablePath = $startedImage; identity = $startedUser; observerRegisteredAtUtc = $script:startEventRegisteredAt; startRequestAtUtc = $script:startRequestIssuedAt }
-    $wmiNotice = ('createdUTC=' + $processCreatedAt + '; observedUTC=' + $script:observedProcessRecords[$startedPid].FirstObservedAtUtc + '; image=' + $startedImage + '; PID=' + $startedPid + '; parentPID=' + $ProcessStartEvent.ParentProcessID + '; identity=' + $startedUser).Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+      $ProcessStartEvent.ProcessName, $startedPid, $ProcessStartEvent.ParentProcessID, $startedImage, $startedUser, $startedSid, $startedCommandLine, [bool]$startedProcess)
+    Write-Evidence ("Process identity SID: pid={0}; account={1}; SID={2}" -f $startedPid, $startedUser, $startedSid)
+    Write-TelemetryRecord @{ kind = 'wmi-process-start'; provider = 'Win32_ProcessStartTrace'; eventCreatedAtUtc = $processCreatedAt; observedAtUtc = $script:observedProcessRecords[$startedPid].FirstObservedAtUtc; processName = [string]$ProcessStartEvent.ProcessName; processId = $startedPid; parentProcessId = [int]$ProcessStartEvent.ParentProcessID; executablePath = $startedImage; commandLine = $startedCommandLine; identity = $startedUser; identitySid = $startedSid; observerRegisteredAtUtc = $script:startEventRegisteredAt; startRequestAtUtc = $script:startRequestIssuedAt }
+    $wmiNotice = ('createdUTC=' + $processCreatedAt + '; observedUTC=' + $script:observedProcessRecords[$startedPid].FirstObservedAtUtc + '; image=' + $startedImage + '; PID=' + $startedPid + '; parentPID=' + $ProcessStartEvent.ParentProcessID + '; identity=' + $startedUser + '; SID=' + $startedSid).Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
     Write-Output ('::notice title=WMI process-start event::' + $wmiNotice)
   }
 }
@@ -707,9 +888,15 @@ try {
   Write-Evidence 'Unprivileged local client was rejected by the pipe DACL or administrator/elevation check.'
 }
 
-New-Item -ItemType Directory -Path $script:telemetryDirectory -Force | Out-Null
-Capture-HostTelemetryBaseline
+if (Test-Path -LiteralPath $script:telemetryDirectory) {
+  throw ('Refusing to reuse a pre-existing diagnostic output directory: ' + $script:telemetryDirectory)
+}
+New-Item -ItemType Directory -Path $script:telemetryDirectory -ErrorAction Stop | Out-Null
 try {
+  $diagnosticRunnerSid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+  $script:diagnosticAllowedSids = @('S-1-5-18', 'S-1-5-32-544', $diagnosticRunnerSid) | Sort-Object -Unique
+  Set-DiagnosticItemAcl $script:telemetryDirectory $true $script:diagnosticAllowedSids
+  Capture-HostTelemetryBaseline
   $stage = 'preflight repository sources'
   if (-not (Test-Path -LiteralPath $sourceBridge -PathType Container)) {
     throw "Bridge source directory is missing: $sourceBridge"
@@ -741,7 +928,7 @@ try {
   $stage = 'install isolated Windows dependencies'
   & $servicePython -m pip install --disable-pip-version-check --no-input 'pywin32==306'
   if ($LASTEXITCODE -ne 0) { throw 'Provisioning-only service dependencies failed to install.' }
-  $pythonInfoCode = 'import importlib.metadata, sys, win32service; print("python=" + sys.version.split()[0] + "; pywin32_version=" + importlib.metadata.version("pywin32") + "; pywin32_path=" + str(win32service.__file__) + "; base_prefix=" + sys.base_prefix)'
+  $pythonInfoCode = 'import importlib.metadata,json,platform,struct,sys,win32service; print(json.dumps({"python_version":sys.version,"python_implementation":platform.python_implementation(),"architecture_bits":struct.calcsize("P")*8,"machine":platform.machine(),"pywin32_version":importlib.metadata.version("pywin32"),"pywin32_path":str(win32service.__file__),"base_prefix":sys.base_prefix},separators=(",",":")))'
   $pythonRuntimeEvidence = Invoke-PythonCapture $servicePython @('-c', $pythonInfoCode)
   $runtimeResolver = Join-Path $repoRoot 'scripts\mt5-bridge\Resolve-PythonRuntime.py'
   $runtimeLayoutJson = Invoke-PythonCapture $servicePython @($runtimeResolver)
@@ -807,6 +994,65 @@ try {
   }
   Write-TelemetryRecord @{ kind = 'service-runtime-environment'; registryValue = 'Environment'; registryType = 'REG_MULTI_SZ'; pathValue = $serviceEnvironment[0]; matchesSelectedBasePrefix = $true; machinePathUnchanged = $true }
   Write-Evidence ('SCM service-specific PATH is scoped to selected sys.base_prefix=' + $pythonBasePrefix + '; machine-wide PATH is unchanged.')
+
+  # Restrict already-created diagnostics before collecting service startup.
+  # PythonService.exe does not write files; the native observer and runner do.
+  $stage = 'secure diagnostics and pre-register pywin32 Event Log source'
+  $serviceSid = ([Security.Principal.NTAccount]::new($serviceAccount)).Translate([Security.Principal.SecurityIdentifier]).Value
+  foreach ($existingEvidence in Get-ChildItem -LiteralPath $script:telemetryDirectory -File -Recurse -Force) {
+    Set-DiagnosticItemAcl $existingEvidence.FullName $false $script:diagnosticAllowedSids
+  }
+  Assert-DiagnosticOutputAcls
+
+  # pywin32 306 calls CheckRegisterEventSourceFile before ReportEvent. In the
+  # pythonservice.exe entry point, GetModuleFileName(NULL) selects the host EXE
+  # as its message resource; servicemanager.pyd is not the right pre-startup
+  # resource. Pre-register only on this fresh disposable runner so the service
+  # SID can use RegisterEventSource without needing HKLM write access.
+  $serviceImageText = [string]$service.PathName
+  if ($serviceImageText -match '^\s*"([^"]+)"') {
+    $script:eventSourceMessageFile = [IO.Path]::GetFullPath($Matches[1])
+  } elseif ($serviceImageText -match '^\s*(\S+\.exe)(?:\s|$)') {
+    $script:eventSourceMessageFile = [IO.Path]::GetFullPath($Matches[1])
+  } else {
+    throw 'SCM service image does not expose an unambiguous executable path for Event Log message resources.'
+  }
+  if ([IO.Path]::GetFileName($script:eventSourceMessageFile) -ine 'pythonservice.exe' -or
+      -not (Test-Path -LiteralPath $script:eventSourceMessageFile -PathType Leaf)) {
+    throw ('SCM Python Service Event Log message resource is missing or unexpected: ' + $script:eventSourceMessageFile)
+  }
+  if (Test-Path -LiteralPath $script:eventSourceRegistryPath) {
+    $existingEventSource = Get-ItemProperty -LiteralPath $script:eventSourceRegistryPath -ErrorAction Stop
+    if ([string]$existingEventSource.EventMessageFile -ine $script:eventSourceMessageFile -or
+        [int]$existingEventSource.TypesSupported -ne 7) {
+      throw 'Existing Python Service Event Log source differs from the exact expected values; refusing to modify it.'
+    }
+  } else {
+    New-Item -Path $script:eventSourceRegistryPath -ErrorAction Stop | Out-Null
+    $script:eventSourceCreatedByHarness = $true
+    New-ItemProperty -Path $script:eventSourceRegistryPath -Name EventMessageFile `
+      -Value $script:eventSourceMessageFile -PropertyType String -ErrorAction Stop | Out-Null
+    New-ItemProperty -Path $script:eventSourceRegistryPath -Name TypesSupported `
+      -Value 7 -PropertyType DWord -ErrorAction Stop | Out-Null
+  }
+  $verifiedEventSource = Get-ItemProperty -LiteralPath $script:eventSourceRegistryPath -ErrorAction Stop
+  if ([string]$verifiedEventSource.EventMessageFile -ine $script:eventSourceMessageFile -or
+      [int]$verifiedEventSource.TypesSupported -ne 7) {
+    throw 'Python Service Event Log source values did not verify after pre-registration.'
+  }
+  $script:eventSourceRegistrationComplete = $true
+  Write-TelemetryRecord @{
+    kind = 'pywin32-event-source-preregistered'
+    recordedAtUtc = [DateTimeOffset]::UtcNow.ToString('o')
+    sourceName = $script:eventSourceName
+    registryPath = $script:eventSourceRegistryPath
+    eventMessageFile = $script:eventSourceMessageFile
+    typesSupported = [int]$verifiedEventSource.TypesSupported
+    createdByHarness = $script:eventSourceCreatedByHarness
+    serviceSid = $serviceSid
+    sourceRevision = $env:GITHUB_SHA
+  }
+  Write-Evidence ('Pre-registered pywin32 Event Log source on disposable runner; source=' + $script:eventSourceName + '; message module=' + $script:eventSourceMessageFile + '; harnessCreated=' + $script:eventSourceCreatedByHarness + '.')
   Write-TelemetryRecord @{ kind = 'service-install-sequence'; phase = 'registered'; completedAtUtc = [DateTimeOffset]::UtcNow.ToString('o'); startedAtUtc = $installStartedAtUtc; serviceImage = [string]$service.PathName; serviceIdentity = [string]$service.StartName; serviceState = [string]$service.State; serviceType = [string]$service.ServiceType }
   $rootAcl = Get-Acl -LiteralPath $root
   $rootRule = [Security.AccessControl.FileSystemAccessRule]::new($serviceAccount, 'ReadAndExecute',
@@ -1081,10 +1327,38 @@ try {
         $failedService.ProcessId, $failedService.ExitCode, $failedService.ServiceSpecificExitCode, $script:observedStartPending, $script:observedRunning)
     }
   }
+  $scmPidCandidates = [Collections.Generic.HashSet[int]]::new()
+  if ($script:startResult) {
+    try {
+      $scmWindowStart = [DateTimeOffset]::Parse([string]$script:startResult.StartRequestedAtUtc).AddSeconds(-2)
+      $scmWindowEnd = [DateTimeOffset]::Parse([string]$script:startResult.CompletedAtUtc).AddSeconds(2)
+      foreach ($snapshot in $script:serviceStateSnapshots) {
+        $snapshotTime = [DateTimeOffset]::Parse([string]$snapshot.ObservedAtUtc)
+        if ([int]$snapshot.ProcessId -gt 0 -and $snapshotTime -ge $scmWindowStart -and $snapshotTime -le $scmWindowEnd) {
+          $null = $scmPidCandidates.Add([int]$snapshot.ProcessId)
+        }
+      }
+      foreach ($record in $script:observedProcessRecords.Values) {
+        if ($record.ProcessName -ine 'pythonservice.exe' -or [string]$record.ProcessCreatedAtUtc -like '[*') { continue }
+        $createdAt = [DateTimeOffset]::Parse([string]$record.ProcessCreatedAtUtc)
+        if ($createdAt -ge $scmWindowStart -and $createdAt -le $scmWindowEnd) {
+          $null = $scmPidCandidates.Add([int]$record.ProcessId)
+        }
+      }
+    } catch {
+      Write-Evidence ('Could not normalize the SCM process start window for PID selection: ' + $_.Exception.GetType().Name)
+    }
+  }
+  $script:scmTargetPidHints = @($scmPidCandidates | Sort-Object -Unique)
+  $scmRequestAtUtc = if ($script:startResult) { [string]$script:startResult.StartRequestedAtUtc } else { $null }
+  $scmCompletedAtUtc = if ($script:startResult) { [string]$script:startResult.CompletedAtUtc } else { $null }
+  Write-TelemetryRecord @{ kind = 'scm-target-process-pids'; pids = $script:scmTargetPidHints; selection = 'SCM service ProcessId snapshots and pythonservice.exe WMI starts within the Start-Service request window'; startRequestAtUtc = $scmRequestAtUtc; startCompletedAtUtc = $scmCompletedAtUtc }
   $startResult = $script:startResult
   if (-not $startResult -or -not $startResult.Succeeded) {
     $chainText = if ($startResult -and $startResult.Chain) { @($startResult.Chain) -join ' -> ' } else { 'no structured exception details returned' }
     $startFailure = if ($startResult) { ($startResult.Type + ': ' + $chainText).Replace($root, '[TEST_ROOT]').Replace($syntheticSecret, '[REDACTED]') } else { 'SCM start job returned no structured result.' }
+    try { Stop-NativeDllLoaderTrace } catch { Write-TelemetryRecord @{ kind = 'native-dll-loader-trace-finally-failure'; exceptionType = $_.Exception.GetType().FullName; message = Protect-DiagnosticText ([string]$_.Exception.Message) } }
+    try { Stop-IndependentProcessTrace } catch { Write-TelemetryRecord @{ kind = 'independent-process-trace-finally-failure'; exceptionType = $_.Exception.GetType().FullName; message = Protect-DiagnosticText ([string]$_.Exception.Message) } }
     try { Invoke-InteractiveServiceHostDiagnostic } catch { Write-TelemetryRecord @{ kind = 'interactive-pythonservice-comparison'; status = 'unavailable'; exceptionType = $_.Exception.GetType().FullName; message = [string]$_.Exception.Message } }
     try { Invoke-MinimalPywin32ServiceDiagnostic } catch { Write-TelemetryRecord @{ kind = 'minimal-pywin32-service-comparison'; status = 'failed-or-unavailable'; serviceName = $script:probeServiceName; exceptionType = $_.Exception.GetType().FullName; message = [string]$_.Exception.Message } }
     throw $startFailure
@@ -1092,10 +1366,14 @@ try {
   $service = Wait-ServiceState 'Running' 30
   $serviceProcess = Get-CimInstance Win32_Process -Filter ("ProcessId={0}" -f [int]$service.ProcessId) -ErrorAction SilentlyContinue
   if (-not $serviceProcess) { throw 'SCM reported Running without a queryable service process.' }
+  Add-ScmTargetProcessPid ([int]$service.ProcessId) 'initial Win32_Service.ProcessId after SCM Running'
   $serviceOwner = Invoke-CimMethod -InputObject $serviceProcess -MethodName GetOwner -ErrorAction Stop
+  $serviceOwnerSid = Invoke-CimMethod -InputObject $serviceProcess -MethodName GetOwnerSid -ErrorAction Stop
   $ownerName = if ($serviceOwner.Domain) { $serviceOwner.Domain + '\' + $serviceOwner.User } else { $serviceOwner.User }
-  Write-Evidence ("Installed process identity: pid={0}; owner={1}; image={2}" -f $service.ProcessId, $ownerName, $serviceProcess.ExecutablePath.Replace($root, '[TEST_ROOT]'))
-  if ($ownerName -cne $serviceAccount) { throw 'Running service process owner did not match the configured virtual service identity.' }
+  $ownerSid = if ([int]$serviceOwnerSid.ReturnValue -eq 0) { [string]$serviceOwnerSid.Sid } else { '[GetOwnerSid failed]' }
+  Write-Evidence ("Installed process identity: pid={0}; owner={1}; SID={2}; image={3}" -f $service.ProcessId, $ownerName, $ownerSid, $serviceProcess.ExecutablePath.Replace($root, '[TEST_ROOT]'))
+  Write-TelemetryRecord @{ kind = 'scm-running-process-identity'; processId = [int]$service.ProcessId; account = $ownerName; sid = $ownerSid; executablePath = Protect-DiagnosticText ([string]$serviceProcess.ExecutablePath); matchesConfiguredServiceAccount = ($ownerName -ceq $serviceAccount); matchesConfiguredServiceSid = ($ownerSid -ceq $serviceSid) }
+  if ($ownerName -cne $serviceAccount -or $ownerSid -cne $serviceSid) { throw 'Running service process account/SID did not match the configured virtual service identity.' }
   $runtimeSelectionEvents = @(Get-WinEvent -FilterHashtable @{ LogName = 'Application'; StartTime = $runStartedAt } -ErrorAction SilentlyContinue |
     Where-Object { $_.Message -match 'loaded-python-dll-selection' })
   if (-not @($runtimeSelectionEvents | Where-Object { $_.Message -match 'matches-selected-base-prefix=true' }).Count) {
@@ -1125,6 +1403,7 @@ try {
 
   Start-Service -Name $serviceName
   $service = Wait-ServiceState 'Running' 30
+  Add-ScmTargetProcessPid ([int]$service.ProcessId) 'controlled service restart Win32_Service.ProcessId'
   Invoke-ServicePipe 'store' $syntheticSecret
   Write-Evidence 'Controlled service restart recovered the provisioning pipe and repeated service-context Credential Manager read-back.'
 
@@ -1142,6 +1421,7 @@ try {
     }
   } while ([DateTime]::UtcNow -lt $recoveryDeadline)
   if (-not $recovered) { throw 'SCM did not recover the service after controlled process failure within 45 seconds.' }
+  Add-ScmTargetProcessPid ([int]$recovered.ProcessId) 'SCM recovery Win32_Service.ProcessId after controlled process failure'
   Invoke-ServicePipe 'store' $syntheticSecret
   Write-Evidence 'SCM recovered the installed service after controlled process termination; new service process passed identity validation and Credential Manager read-back.'
 
@@ -1258,9 +1538,9 @@ try {
           $stateSnapshot.Win32ExitCode, $stateSnapshot.ServiceSpecificExitCode, $stateSnapshot.CheckPoint, $stateSnapshot.WaitHint))
       }
       foreach ($processRecord in $script:observedProcessRecords.Values) {
-        $recordText = ('name={0}; pid={1}; parentPid={2}; createdUTC={3}; firstObservedUTC={4}; image={5}; identity={6}; identityMatchesServiceAccount={7}; aliveAtFirstObservation={8}; lastSeenUTC={9}; exitedUTC={10}' -f
+        $recordText = ('name={0}; pid={1}; parentPid={2}; createdUTC={3}; firstObservedUTC={4}; image={5}; commandLine={6}; identity={7}; identitySid={8}; identityMatchesServiceAccount={9}; aliveAtFirstObservation={10}; lastSeenUTC={11}; exitedUTC={12}' -f
           $processRecord.ProcessName, $processRecord.ProcessId, $processRecord.ParentProcessId, $processRecord.ProcessCreatedAtUtc,
-          $processRecord.FirstObservedAtUtc, $processRecord.ExecutablePath, $processRecord.Identity,
+          $processRecord.FirstObservedAtUtc, $processRecord.ExecutablePath, $processRecord.CommandLine, $processRecord.Identity, $processRecord.IdentitySid,
           $processRecord.IdentityMatchesServiceAccount, $processRecord.AliveAtFirstObservation, $processRecord.LastSeenAtUtc, $processRecord.ExitedAtUtc)
         $recordText = $recordText.Replace($root, '[TEST_ROOT]').Replace($syntheticSecret, '[REDACTED]')
         Write-Output ('::error title=Observed service process::' + $recordText)
@@ -1348,7 +1628,7 @@ try {
   $script:startEventRegistered = $false
   $stage = 'bounded cleanup'
   $cleanupComplete = $true
-  $registeredService = Get-Service -Name $serviceName -ErrorAction SilentlyContinue
+  $registeredService = if ($serviceInstalled) { Get-Service -Name $serviceName -ErrorAction SilentlyContinue } else { $null }
   if ($credentialMayExist -and -not $registeredService) { $cleanupComplete = $false }
   if ($registeredService) {
     try {
@@ -1405,17 +1685,140 @@ try {
     }
   }
   if ($script:probeServiceScript) { Remove-Item -LiteralPath $script:probeServiceScript -Force -ErrorAction SilentlyContinue }
-  try { Stop-NativeDllLoaderTrace } catch { Write-TelemetryRecord @{ kind = 'native-dll-loader-trace-finally-failure'; exceptionType = $_.Exception.GetType().FullName; message = $_.Exception.Message } }
+  try { Stop-NativeDllLoaderTrace } catch { Write-TelemetryRecord @{ kind = 'native-dll-loader-trace-finally-failure'; exceptionType = $_.Exception.GetType().FullName; message = Protect-DiagnosticText ([string]$_.Exception.Message) } }
+  if ($script:eventSourceCreatedByHarness) {
+    try {
+      if (Test-Path -LiteralPath $script:eventSourceRegistryPath) {
+        $sourceNow = Get-ItemProperty -LiteralPath $script:eventSourceRegistryPath -ErrorAction Stop
+        $unexpectedSourceValues = @($sourceNow.PSObject.Properties | Where-Object {
+          $_.Name -notlike 'PS*' -and $_.Name -notin @('EventMessageFile', 'TypesSupported')
+        } | ForEach-Object { $_.Name })
+        if ($sourceNow.PSObject.Properties['EventMessageFile'] -and [string]$sourceNow.EventMessageFile -cne $script:eventSourceMessageFile) { $unexpectedSourceValues += 'EventMessageFile' }
+        if ($sourceNow.PSObject.Properties['TypesSupported'] -and [int]$sourceNow.TypesSupported -ne 7) { $unexpectedSourceValues += 'TypesSupported' }
+        if ($script:eventSourceRegistrationComplete -and
+            (-not $sourceNow.PSObject.Properties['EventMessageFile'] -or -not $sourceNow.PSObject.Properties['TypesSupported'])) {
+          $unexpectedSourceValues += 'required-value-missing'
+        }
+        if ($unexpectedSourceValues.Count -gt 0) {
+          throw ('Event source changed after harness creation; leaving it intact: ' + ($unexpectedSourceValues -join ','))
+        }
+        Remove-Item -LiteralPath $script:eventSourceRegistryPath -Recurse -Force -ErrorAction Stop
+      }
+      if (Test-Path -LiteralPath $script:eventSourceRegistryPath) { throw 'Harness-created Python Service Event Log source remains registered.' }
+      Write-TelemetryRecord @{ kind = 'pywin32-event-source-cleanup'; completedAtUtc = [DateTimeOffset]::UtcNow.ToString('o'); createdByHarness = $true; removed = $true; registryPath = $script:eventSourceRegistryPath }
+    } catch {
+      $cleanupComplete = $false
+      Write-TelemetryRecord @{ kind = 'pywin32-event-source-cleanup'; completedAtUtc = [DateTimeOffset]::UtcNow.ToString('o'); createdByHarness = $true; removed = $false; exceptionType = $_.Exception.GetType().FullName; message = Protect-DiagnosticText ([string]$_.Exception.Message) }
+    }
+  } else {
+    Write-TelemetryRecord @{ kind = 'pywin32-event-source-cleanup'; completedAtUtc = [DateTimeOffset]::UtcNow.ToString('o'); createdByHarness = $false; removed = $false; preexistingSourcePreserved = $true }
+  }
   if ($probeUserCreated) {
     Remove-LocalUser -Name $probeUser -ErrorAction SilentlyContinue
     if (Get-LocalUser -Name $probeUser -ErrorAction SilentlyContinue) { $cleanupComplete = $false }
   }
+  try {
+    Sanitize-DiagnosticOutputDirectory
+    Assert-DiagnosticOutputAcls
+  } catch {
+    $script:diagnosticOutputScanComplete = $false
+    $cleanupComplete = $false
+    Write-TelemetryRecord @{ kind = 'diagnostic-output-scan'; completedAtUtc = [DateTimeOffset]::UtcNow.ToString('o'); scanComplete = $false; exceptionType = $_.Exception.GetType().FullName; message = Protect-DiagnosticText ([string]$_.Exception.Message) }
+  }
+  $manifestError = $null
+  try {
+    $manifestEntries = @()
+    foreach ($evidencePath in @(
+        $script:telemetryJsonl,
+        $script:nativeLoaderPmlPath,
+        (Join-Path $script:telemetryDirectory 'process-monitor-service-process-tree.csv'),
+        (Join-Path $script:telemetryDirectory 'process-monitor-summary.json'),
+        $script:processTracePath)) {
+      if ($evidencePath -and (Test-Path -LiteralPath $evidencePath -PathType Leaf)) {
+        $evidenceFile = Get-Item -LiteralPath $evidencePath
+        $manifestEntries += [ordered]@{
+          path = $evidenceFile.FullName
+          bytes = [long]$evidenceFile.Length
+          lastWriteTimeUtc = $evidenceFile.LastWriteTimeUtc.ToString('o')
+          sha256 = (Get-FileHash -LiteralPath $evidenceFile.FullName -Algorithm SHA256).Hash
+        }
+      } else {
+        $manifestEntries += [ordered]@{ path = [string]$evidencePath; present = $false }
+      }
+    }
+    $checkoutSha = '[git rev-parse unavailable]'
+    try {
+      $shaOutput = @(& git -C $repoRoot rev-parse HEAD 2>&1)
+      if ($LASTEXITCODE -eq 0) { $checkoutSha = [string]$shaOutput[0] }
+    } catch { }
+    $manifest = [ordered]@{
+      createdAtUtc = [DateTimeOffset]::UtcNow.ToString('o')
+      checkoutCommitSha = $checkoutSha
+      githubSha = $env:GITHUB_SHA
+      githubRunId = $env:GITHUB_RUN_ID
+      serviceName = $serviceName
+      serviceIdentity = $serviceAccount
+      pythonRuntimeEvidence = $pythonRuntimeEvidence
+      eventSource = [ordered]@{
+        name = $script:eventSourceName
+        registryPath = $script:eventSourceRegistryPath
+        eventMessageFile = $script:eventSourceMessageFile
+        createdByHarness = $script:eventSourceCreatedByHarness
+        cleanupAttempted = $true
+      }
+      diagnosticAllowedSids = $script:diagnosticAllowedSids
+      diagnosticDirectoryAclVerified = $script:diagnosticDirectoryAclVerified
+      diagnosticFilesAclVerified = $script:diagnosticDirectoryAclVerified
+      outputScanComplete = $false
+      telemetryWriteFailed = $script:telemetryWriteFailed
+      syntheticSecretObservedAndRedacted = $script:diagnosticSecretFound
+      ephemeralCleanupCompleteBeforeApplicationRootRemoval = $cleanupComplete
+      redactionActions = @($script:diagnosticRedactionActions.ToArray())
+      evidence = $manifestEntries
+    }
+    $manifestPath = Join-Path $script:telemetryDirectory 'diagnostic-manifest.json'
+    $manifestJson = $manifest | ConvertTo-Json -Depth 10
+    if ($manifestJson.Contains($syntheticSecret)) { $script:diagnosticSecretFound = $true }
+    $manifestJson = Protect-DiagnosticText $manifestJson
+    Write-DurableDiagnosticText $manifestPath $manifestJson
+    foreach ($finalFile in Get-ChildItem -LiteralPath $script:telemetryDirectory -File -Recurse -Force) {
+      if (Test-FileContainsSyntheticSecret $finalFile.FullName) {
+        throw ('Synthetic credential remains in final diagnostic file: ' + $finalFile.Name)
+      }
+    }
+    $manifest['outputScanComplete'] = $true
+    $manifest['syntheticSecretObservedAndRedacted'] = $script:diagnosticSecretFound
+    $manifestJson = Protect-DiagnosticText ($manifest | ConvertTo-Json -Depth 10)
+    Write-DurableDiagnosticText $manifestPath $manifestJson
+    $manifestBytes = [IO.File]::ReadAllBytes($manifestPath)
+    if ([Text.Encoding]::UTF8.GetString($manifestBytes).Contains($syntheticSecret) -or
+        [Text.Encoding]::Unicode.GetString($manifestBytes).Contains($syntheticSecret)) {
+      throw 'Synthetic credential remains in the final diagnostic manifest.'
+    }
+    Assert-DiagnosticOutputAcls
+    $manifestHash = (Get-FileHash -LiteralPath $manifestPath -Algorithm SHA256).Hash
+    Write-Evidence ('Diagnostic manifest and evidence hashes written before temporary application root removal; checkout SHA=' + $checkoutSha + '; manifest SHA256=' + $manifestHash)
+  } catch {
+    $manifestError = $_.Exception
+    Write-Output ('::error title=Diagnostic manifest failure::' + (Protect-DiagnosticText ([string]$_.Exception.Message)))
+  }
   Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
+  $applicationRootRemoved = -not (Test-Path -LiteralPath $root)
+  if (-not $applicationRootRemoved) { $cleanupComplete = $false }
   if ($cleanupComplete) {
-    Write-Evidence 'Ephemeral service, local probe account, package, and temporary files cleaned up.'
+    Write-Evidence 'Ephemeral service, local probe account, package, and temporary application files cleaned up.'
     Write-Output '::notice title=Installed-service cleanup::Ephemeral service, probe account, and test files cleanup completed.'
   } else {
-    Write-Error 'Ephemeral verification cleanup was incomplete; inspect the disposable runner state before disposal.'
     Write-Output '::error title=Installed-service cleanup::Ephemeral test cleanup was incomplete.'
+  }
+  if ($script:diagnosticSecretFound) {
+    Write-Output '::error title=Diagnostic redaction failure::The synthetic secret appeared in a diagnostic file; output was sanitized/removed and the run must be treated as failed.'
+  }
+  if ($manifestError) { throw ('Diagnostic manifest failed: ' + $manifestError.GetType().Name) }
+  if ($script:telemetryWriteFailed) { throw 'One or more startup telemetry writes failed; diagnostics are incomplete.' }
+  if (-not $cleanupComplete) { throw 'Ephemeral verification cleanup was incomplete.' }
+  if ($script:diagnosticSecretFound) { throw 'Synthetic credential appeared in the diagnostic output directory.' }
+  if (-not $script:diagnosticOutputScanComplete -or -not $script:diagnosticDirectoryAclVerified) {
+    throw 'Diagnostic output scanning or ACL verification did not complete.'
   }
 }

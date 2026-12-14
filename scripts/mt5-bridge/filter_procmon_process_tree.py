@@ -18,6 +18,17 @@ from typing import Any
 REQUIRED_COLUMNS = {"PID", "Process Name", "Operation", "Path", "Result", "Detail"}
 PROCESS_START_OPERATIONS = {"process start", "process create"}
 PARENT_PID = re.compile(r"(?i)Parent PID:\s*(\d+)")
+SENSITIVE_ARGUMENT = re.compile(
+    r"(?i)(--?(?:password|token|secret|api[_-]?(?:key|token)|private[_-]?key)(?:=|\s+))(?:\"[^\"]*\"|'[^']*'|[^\s,;]+)"
+)
+SENSITIVE_ASSIGNMENT = re.compile(
+    r"(?i)\b(password|token|secret|api[_-]?(?:key|token)|private[_-]?key)\s*([=:])\s*(?:\"[^\"]*\"|'[^']*'|[^\s,;]+)"
+)
+
+
+def redact_sensitive_text(value: str) -> str:
+    value = SENSITIVE_ARGUMENT.sub(lambda match: match.group(1) + "[REDACTED]", value or "")
+    return SENSITIVE_ASSIGNMENT.sub(lambda match: match.group(1) + match.group(2) + "[REDACTED]", value)
 
 
 def normalize_windows_path(value: str) -> str:
@@ -124,6 +135,7 @@ def filter_csv(
                 parent = PARENT_PID.search(detail)
                 env_index = detail.casefold().find("environment:")
                 safe_detail = detail[:env_index] + "Environment: [REDACTED]" if env_index >= 0 else "[REDACTED: Process Start detail may contain environment values]"
+                safe_detail = redact_sensitive_text(safe_detail)
                 process_events.append({"time": row.get("Time of Day", ""), "pid": pid, "processName": row.get("Process Name", ""), "operation": operation, "path": path, "result": result, "parentPid": parent.group(1) if parent else "", "detail": safe_detail})
             elif operation.casefold() == "process exit":
                 process_events.append({"time": row.get("Time of Day", ""), "pid": pid, "processName": row.get("Process Name", ""), "operation": operation, "path": path, "result": result, "parentPid": "", "detail": detail})
@@ -138,7 +150,7 @@ def filter_csv(
                     entry["paths"].append(path)
             if operation.casefold() in PROCESS_START_OPERATIONS:
                 env_index = detail.casefold().find("environment:")
-                row["Detail"] = (
+                row["Detail"] = redact_sensitive_text(
                     detail[:env_index] + "Environment: [REDACTED]"
                     if env_index >= 0
                     else "[REDACTED: Process Start detail may contain environment values]"

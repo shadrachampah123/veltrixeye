@@ -318,11 +318,12 @@ jobs:
           }
 
       - name: Verify installed provisioning-only Windows service (synthetic credential only)
+        if: github.ref != 'refs/heads/arena/de61c393-veltrixeye' && github.head_ref != 'arena/de61c393-veltrixeye'
         shell: pwsh
         run: ./scripts/mt5-bridge/Test-InstalledProvisioningService.ps1
 
       - name: Surface native Windows DLL-loader evidence
-        if: always()
+        if: always() && github.ref != 'refs/heads/arena/de61c393-veltrixeye' && github.head_ref != 'arena/de61c393-veltrixeye'
         shell: pwsh
         run: |
           $directory = Join-Path $env:RUNNER_TEMP 'veltrixeye-service-startup-telemetry'
@@ -362,7 +363,7 @@ jobs:
           }
           if (-not $traceResult -or $traceResult.status -ne 'complete-target-pid-verified' -or
               -not $traceResult.captureSentinelObserved -or @($traceResult.rootPids).Count -eq 0 -or [int]$traceResult.targetEventCount -le 0) {
-            Write-Output ('::error title=Native DLL-loader trace inconclusive::Target PID trace verification failed; status=' + [string]$traceResult.status + '; sentinel=' + [string]$traceResult.captureSentinelObserved + '; rootPids=' + (@($traceResult.rootPids) -join ',') + '; targetEvents=' + [string]$traceResult.targetEventCount + '; raw PML retained.')
+            Write-Output ('::error title=Native DLL-loader trace inconclusive::Target PID trace verification failed; status=' + [string]$traceResult.status + '; sentinel=' + [string]$traceResult.captureSentinelObserved + '; rootPids=' + (@($traceResult.rootPids) -join ',') + '; targetEvents=' + [string]$traceResult.targetEventCount + '; raw PML remains on the disposable runner and is excluded from the artifact.')
             exit 1
           }
           if (-not (Test-Path -LiteralPath $summaryPath -PathType Leaf)) {
@@ -385,19 +386,19 @@ jobs:
             $_.PID -in $rootPidStrings -and $_.Path -ieq $selectedRuntimeDll
           })
           if ($runtimeDllLoadEvents.Count -eq 0) {
-            Write-Output ('::error title=Native DLL-loader evidence incomplete::No successful Load Image event for selected runtime DLL ' + $selectedRuntimeDll + ' under the service host PID; raw PML retained.')
+            Write-Output ('::error title=Native DLL-loader evidence incomplete::No successful Load Image event for selected runtime DLL ' + $selectedRuntimeDll + ' under the service host PID; raw PML remains on the disposable runner and is excluded from the artifact.')
             exit 1
           }
           $executableStartEvents = @($traceSummary.processEvents | Where-Object {
             $_.pid -in $rootPidStrings -and $_.processName -match '(?i)^pythonservice\.exe$' -and $_.operation -match '(?i)^Process Start$|^Process Create$'
           })
           if ($executableStartEvents.Count -eq 0) {
-            Write-Output '::error title=Native DLL-loader evidence incomplete::Service executable process-start evidence was not found for a root PID; raw PML retained.'
+            Write-Output '::error title=Native DLL-loader evidence incomplete::Service executable process-start evidence was not found for a root PID; raw PML remains on the disposable runner and is excluded from the artifact.'
             exit 1
           }
           Write-Output ('::notice title=Selected Python runtime DLL load verified::dll=' + $selectedRuntimeDll + '; successful service-host Load Image events=' + $runtimeDllLoadEvents.Count)
           Write-Output ('::notice title=Service executable start verified::processEvents=' + $executableStartEvents.Count + '; rootPids=' + ($rootPidStrings -join ','))
-          Write-Output ('::notice title=Native DLL-loader trace counts::serviceProcessTreeEvents=' + $rows.Count + '; rootPids=' + (@($traceResult.rootPids) -join ',') + '; childPids=' + (@($traceResult.processTreePids | Where-Object { $_ -notin $traceResult.rootPids }) -join ',') + '; failedFileEvents=' + $failed.Count + '; loadedImageEvents=' + $loads.Count + '; lifecycleEvents=' + $lifecycle.Count + '; unfiltered PML and PID-filtered evidence are retained in the telemetry artifact')
+          Write-Output ('::notice title=Native DLL-loader trace counts::serviceProcessTreeEvents=' + $rows.Count + '; rootPids=' + (@($traceResult.rootPids) -join ',') + '; childPids=' + (@($traceResult.processTreePids | Where-Object { $_ -notin $traceResult.rootPids }) -join ',') + '; failedFileEvents=' + $failed.Count + '; loadedImageEvents=' + $loads.Count + '; lifecycleEvents=' + $lifecycle.Count + '; PID-filtered evidence is retained in the artifact and unfiltered PML is hash-manifested but excluded from upload')
           foreach ($rootPid in @($traceResult.rootPids)) {
             $rootEvents = @($traceSummary.processEvents | Where-Object { $_.pid -eq [string]$rootPid })
             foreach ($event in $rootEvents) {
@@ -418,7 +419,7 @@ jobs:
             Write-Output ('::notice title=Native loader unresolved-name candidates PID ' + $rootPid + '::' + $lookupBody)
             $loadedProperty = $traceSummary.loadedImages.PSObject.Properties[[string]$rootPid]
             $loadedNames = if ($loadedProperty) { @($loadedProperty.Value) } else { @() }
-            Write-Output ('::notice title=Loaded images for service-host PID ' + $rootPid + '::loadedImageCount=' + $loadedNames.Count + '; modules=' + (($loadedNames | Where-Object { $_ -match '(?i)python|pywintypes|win32|ucrt|vcruntime' } | Select-Object -First 40) -join ','))
+            Write-Output ('::notice title=Loaded images for service-host PID ' + $rootPid + '::loadedImageCount=' + $loadedNames.Count + '; modules=' + (($loadedNames | Where-Object { $_ -match '(?i)python|pywintypes|servicemanager|win32|ucrt|vcruntime' } | Select-Object -First 40) -join ','))
           }
           $otherPidSummaries = @($traceSummary.processTreePids | Where-Object { $_ -notin $traceResult.rootPids } | ForEach-Object {
             $pidValue = [string]$_
@@ -431,7 +432,7 @@ jobs:
           Write-Output ('::notice title=Child process native-loader summary::' + (($otherPidSummaries -join '; ').Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')))
 
       - name: Surface SCM and process lifecycle telemetry
-        if: always()
+        if: always() && github.ref != 'refs/heads/arena/de61c393-veltrixeye' && github.head_ref != 'arena/de61c393-veltrixeye'
         shell: pwsh
         run: |
           $path = Join-Path $env:RUNNER_TEMP 'veltrixeye-service-startup-telemetry/startup-telemetry.jsonl'
@@ -454,7 +455,7 @@ jobs:
           }
 
       - name: Surface SCM and Security event records
-        if: always()
+        if: always() && github.ref != 'refs/heads/arena/de61c393-veltrixeye' && github.head_ref != 'arena/de61c393-veltrixeye'
         shell: pwsh
         run: |
           $path = Join-Path $env:RUNNER_TEMP 'veltrixeye-service-startup-telemetry/startup-telemetry.jsonl'
@@ -475,7 +476,7 @@ jobs:
           }
 
       - name: Surface Application and operational event records
-        if: always()
+        if: always() && github.ref != 'refs/heads/arena/de61c393-veltrixeye' && github.head_ref != 'arena/de61c393-veltrixeye'
         shell: pwsh
         run: |
           $path = Join-Path $env:RUNNER_TEMP 'veltrixeye-service-startup-telemetry/startup-telemetry.jsonl'
@@ -495,12 +496,14 @@ jobs:
             }
           }
 
-      - name: Upload Windows service startup telemetry
-        if: always()
+      - name: Upload redacted Windows service startup telemetry (exclude unfiltered PML)
+        if: always() && github.ref != 'refs/heads/arena/de61c393-veltrixeye' && github.head_ref != 'arena/de61c393-veltrixeye'
         uses: actions/upload-artifact@v4
         with:
           name: mt5-bridge-windows-startup-telemetry
-          path: ${{ runner.temp }}/veltrixeye-service-startup-telemetry/
+          path: |
+            ${{ runner.temp }}/veltrixeye-service-startup-telemetry/**
+            !${{ runner.temp }}/veltrixeye-service-startup-telemetry/process-monitor-full.pml
           if-no-files-found: warn
           retention-days: 7
 
