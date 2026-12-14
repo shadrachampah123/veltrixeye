@@ -315,7 +315,7 @@ try {
     if ($pythonMetadata.pywin32 -ne '306') { throw ('Expected pywin32 306, got ' + $pythonMetadata.pywin32) }
     'Python ' + $pythonMetadata.sys_version + '; pywin32=' + $pythonMetadata.pywin32
   }
-  $postInstallOutput = @(& $script:pythonExe -c 'import importlib.util,subprocess,sys; spec=importlib.util.find_spec("pywin32_postinstall"); exec("raise SystemExit('pywin32_postinstall module is missing')") if spec is None else subprocess.run([sys.executable,spec.origin,"-install"],check=True)' 2>&1 | ForEach-Object { [string]$_ })
+  $postInstallOutput = @(& $script:pythonExe -c 'import importlib.util,subprocess,sys; spec=importlib.util.find_spec("pywin32_postinstall"); assert spec is not None, "pywin32_postinstall module is missing"; subprocess.run([sys.executable,spec.origin,"-install"],check=True)' 2>&1 | ForEach-Object { [string]$_ })
   if ($LASTEXITCODE -ne 0) { throw ('pywin32 post-install preparation failed: ' + ($postInstallOutput -join ' ')) }
   $pythonServiceCandidate = & $script:pythonExe -c 'import pathlib,sys,win32serviceutil; resolver=getattr(win32serviceutil,"LocatePythonServiceExe",None); candidate=resolver() if callable(resolver) else None; roots=[pathlib.Path(sys.prefix),pathlib.Path(sys.base_prefix)]; matches=[pathlib.Path(candidate).resolve()] if candidate and pathlib.Path(candidate).is_file() else [root / "pythonservice.exe" for root in roots if (root / "pythonservice.exe").is_file()]; print(matches[0] if matches else "")'
   $script:pythonServiceExe = ([string]$pythonServiceCandidate).Trim()
