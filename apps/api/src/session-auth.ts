@@ -9,6 +9,8 @@ export interface AuthenticatedRequest extends FastifyRequest {
   user: UserDto;
   /** Raw session token (from the cookie), for session revocation operations. */
   sessionToken: string;
+  /** Server-verified database session id; never accepted from request data. */
+  sessionId: string;
 }
 
 /**
@@ -39,6 +41,7 @@ export function createSessionAuth(
     }
     (request as AuthenticatedRequest).user = ctx.users.toDto(user);
     (request as AuthenticatedRequest).sessionToken = token;
+    (request as AuthenticatedRequest).sessionId = record.id;
     return true;
   };
 }

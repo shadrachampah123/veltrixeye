@@ -23,6 +23,7 @@ import type { AppContext } from '../app.js';
 import type { AppConfig } from '../config.js';
 import { sendZodError } from '../errors.js';
 import { createSessionAuth, type AuthenticatedRequest } from '../session-auth.js';
+import { createOperatorAuth, type OperatorAuthenticatedRequest } from '../operator-auth.js';
 
 /**
  * Execution architecture routes (M8.1) — READ + configuration surface ONLY.
@@ -415,6 +416,85 @@ export async function reconciliationRoutes(
   config: AppConfig,
 ): Promise<void> {
   const requireAuth = createSessionAuth(config, ctx);
+  const requireResolveOperator = createOperatorAuth(config, ctx, 'execution.reconciliation.resolve');
+
+  // POST /api/execution/reconciliation/provider-intents/:intentId/resolve
+  // No evidence, actor, resolution, broker, or outcome is accepted from the
+  // caller. Those values come only from the verified bridge receipt and the
+  // session/permission boundary above.
+  app.post('/api/execution/reconciliation/provider-intents/:intentId/resolve', {
+    config: { rateLimit: { max: 10, timeWindow: '1 minute' } },
+  }, async (req, reply) => {
+    if (!await requireResolveOperator(req, reply)) return;
+    const operator = req as OperatorAuthenticatedRequest;
+    if (operator.operatorAuthorization.userId !== operator.user.id) {
+      return reply.code(403).send({ error: { code: 'operator_identity_mismatch', message: 'Operator identity could not be verified' } });
+    }
+    const params = req.params as { intentId?: string };
+    const intentId = params.intentId ?? '';
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(intentId)) {
+      return reply.code(400).send({ error: { code: 'invalid_intent_id', message: 'A valid mutation intent ID is required' } });
+    }
+    const body = req.body;
+    if (body !== undefined && body !== null
+      && (typeof body !== 'object' || Array.isArray(body) || Object.keys(body as Record<string, unknown>).length > 0)) {
+      return reply.code(400).send({ error: { code: 'caller_evidence_not_accepted', message: 'This endpoint accepts no caller-supplied evidence or outcome' } });
+    }
+
+    try {
+      const intent = await ctx.execution.providerMutations.getIntent(intentId);
+      if (!intent || intent.providerSlug !== 'mt5' || intent.environment !== 'demo'
+        || !intent.clientOrderId || !intent.idempotencyKey) {
+        return reply.code(404).send({ error: { code: 'mt5_mutation_not_found', message: 'Unresolved MT5 mutation was not found' } });
+      }
+      const receipt = await ctx.execution.lookupMT5SubmitReceipt(intent.clientOrderId);
+      if (!receipt) {
+        return reply.code(409).send({ error: { code: 'trusted_bridge_receipt_missing', message: 'No durable trusted bridge receipt is available; the mutation remains unresolved' } });
+      }
+      const result = await ctx.execution.providerMutations.resolveMT5BridgeReceiptByOperator({
+        intentId,
+        operatorUserId: operator.operatorAuthorization.userId,
+        operatorSessionId: operator.sessionId,
+        requestId: req.id,
+        receipt,
+        authorizeInTransaction: (executor) => ctx.operatorAuthorization.authorize({
+          sessionToken: operator.sessionToken,
+          permission: 'execution.reconciliation.resolve',
+          resourceType: 'execution.reconciliation.provider-intents.resolve',
+          resourceId: intentId,
+          requestId: req.id,
+          ip: req.ip,
+        }, executor),
+      });
+      if (result.status === 'authorization_denied') {
+        return reply.code(403).send({ error: { code: 'operator_permission_revoked', message: 'Operator permission is no longer active' } });
+      }
+      return reply.code(result.status === 'still_uncertain' ? 202 : 200).send({
+        intentId: result.intentId,
+        status: result.status,
+        outcome: result.outcome,
+        resolutionId: result.resolutionId,
+        evidenceId: result.evidenceId,
+        filledVolume: result.filledVolume,
+        averagePrice: result.averagePrice,
+      });
+    } catch (error) {
+      const code = (error as { code?: unknown } | null)?.code;
+      if (code === 'intent_not_found') {
+        return reply.code(404).send({ error: { code: 'mt5_mutation_not_found', message: 'Unresolved MT5 mutation was not found' } });
+      }
+      if (code === 'operator_permission_denied') {
+        return reply.code(403).send({ error: { code: 'operator_permission_revoked', message: 'Operator permission is no longer active' } });
+      }
+      if (code === 'bridge_receipt_stale' || code === 'bridge_receipt_replayed'
+        || code === 'bridge_receipt_mismatch' || code === 'resolution_requires_unresolved_intent') {
+        return reply.code(409).send({ error: { code: String(code), message: 'Trusted bridge evidence cannot resolve this mutation' } });
+      }
+      // Bridge/database/provider diagnostics can contain sensitive details.
+      // Return only a static error and leave Gate 9 state untouched.
+      return reply.code(503).send({ error: { code: 'trusted_reconciliation_unavailable', message: 'Trusted MT5 reconciliation is unavailable; the mutation remains unresolved' } });
+    }
+  });
 
   // GET /api/execution/reconciliation/status — aggregate status
   app.get('/api/execution/reconciliation/status', async (req, reply) => {

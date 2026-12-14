@@ -324,10 +324,10 @@ describe('Billing PR3 — 0032 file conventions and history integrity', () => {
     assert.equal(files.filter((file) => file.startsWith('0040_')).length, 1, 'exactly one 0040 migration (FX source approvals)');
     assert.equal(files.filter((file) => file.startsWith('0041_')).length, 1, 'exactly one 0041 migration (central notifications and monitoring)');
     assert.equal(files.filter((file) => file.startsWith('0042_')).length, 1, 'exactly one 0042 migration (account recovery + e-mail verification)');
-    assert.equal(
-      files.filter((file) => Number(/^(\d{4})_/.exec(file)?.[1]) > 43).length,
-      0,
-      'nothing is numbered after 0043',
+    assert.deepEqual(
+      files.slice(-4),
+      ['0044_operator_authorization.sql', '0045_operator_mt5_reconciliation.sql', '0046_mt5_receipt_identity_binding.sql', '0047_operator_reconciliation_receipt_binding.sql'],
+      '0044–0047 are the expected additive follow-ups',
     );
   });
 

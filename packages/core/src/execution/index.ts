@@ -46,6 +46,8 @@ export {
   createPaperExecutionProvider,
   type PaperSimulatorPort,
 } from './paper.js';
+export { MT5BridgeCapabilitySigner, canonicalBridgeJson, type BridgeCapabilityBinding, type BridgeCapabilityConfig, type IssuedBridgeCapability } from './mt5-bridge-capability.js';
+export { MT5BridgeHttpTransport, bridgeRequestHash, type MT5BridgeClientConfig, type MT5BridgeCapabilityIssued, type MT5BridgeSubmitReceipt, type MT5BridgeSubmitReceiptLookup } from './mt5-bridge-client.js';
 export {
   createMT5ExecutionProvider,
   normalizeMT5Error,
@@ -57,6 +59,8 @@ export {
   type MT5TransportError,
   type MT5ProviderConfig,
   type MT5ProviderOptions,
+  type MT5SubmitCapabilityContext,
+  type MT5ExpectedMutationIdentity,
   type Gate9BarrierPredicate,
   type MT5AccountSnapshot,
   type MT5SymbolSnapshot,

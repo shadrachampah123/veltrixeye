@@ -102,13 +102,14 @@ async function countUsers(emailAddress: string): Promise<number> {
 }
 
 describe('migration 0043 (legal_consents_and_data_requests)', () => {
-  test('is the newest migration, numbered after 0042 with no gap, and additive', () => {
+  test('is immutable and additive before the operator-authorization migrations', () => {
     const dir = path.join(REPO_ROOT, 'packages', 'core', 'src', 'db', 'migrations');
     const files = readdirSync(dir).filter((file) => /^\d{4}_.*\.sql$/.test(file)).sort();
-    assert.equal(files.length, 43);
-    assert.equal(files.at(-1), '0043_legal_consents_and_data_requests.sql');
-    assert.equal(files.at(-2), '0042_account_email_verification.sql');
-    const sql = readFileSync(path.join(dir, files.at(-1)!), 'utf8');
+    assert.equal(files.length, 47);
+    assert.equal(files.at(-5), '0043_legal_consents_and_data_requests.sql');
+    assert.equal(files.at(-6), '0042_account_email_verification.sql');
+    assert.deepEqual(files.slice(-4), ['0044_operator_authorization.sql', '0045_operator_mt5_reconciliation.sql', '0046_mt5_receipt_identity_binding.sql', '0047_operator_reconciliation_receipt_binding.sql']);
+    const sql = readFileSync(path.join(dir, '0043_legal_consents_and_data_requests.sql'), 'utf8');
     assert.match(sql, /CREATE TABLE legal_document_consents \(/);
     assert.match(sql, /CREATE TABLE account_data_requests \(/);
     assert.match(sql, /CREATE TRIGGER legal_document_consents_append_only/);

@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { canonicalBridgeJson } from './mt5-bridge-capability.js';
 import {
   canonicalizeMutationRequest,
   containsForbiddenAuditKey,
@@ -6,6 +7,7 @@ import {
   providerCredentialBindingSchema,
   PROVIDER_MUTATION_SECRET_MANAGER_INTEGRATED,
   PROVIDER_TERMINAL_EVIDENCE,
+  MT5_EXECUTION_PROVIDER_ID,
   normalizeSubmitOutcome,
   validateBridgeClientOrderId,
   PROVIDER_ACCEPTED_STATUSES,
@@ -20,6 +22,7 @@ import {
   type ProviderUncertaintyReason,
 } from '@veltrixeye/contracts';
 import type pg from 'pg';
+import type { MT5BridgeCapabilityIssued, MT5BridgeSubmitReceiptLookup } from './mt5-bridge-client.js';
 
 /**
  * Node-specific sha-256 of the canonical mutation request (§2).
@@ -129,6 +132,12 @@ export const PROVIDER_MUTATION_ERROR_CODES = [
   'parent_already_superseded',
   'stale_parent_intent',
   'binding_mismatch',
+  'operator_permission_denied',
+  'bridge_receipt_unavailable',
+  'bridge_receipt_missing',
+  'bridge_receipt_mismatch',
+  'bridge_receipt_stale',
+  'bridge_receipt_replayed',
 ] as const;
 export type ProviderMutationErrorCode = (typeof PROVIDER_MUTATION_ERROR_CODES)[number];
 
@@ -161,6 +170,7 @@ export interface ProviderIntentRecord {
   environment: string | null;
   accountRef: string | null;
   brokerServerRef: string | null;
+  brokerIdentity: string | null;
   credentialRef: string | null;
   credentialFingerprint: string | null;
   status: ProviderIntentState;
@@ -284,11 +294,15 @@ export interface SubmitIntentInput {
   environment: 'paper' | 'demo';
   accountRef?: string | null;
   brokerServerRef?: string | null;
+  /** Validated provider broker identity copied into the original Gate 9 intent. */
+  brokerIdentity?: string | null;
   /** Reference identifier only — never a credential value (§11). */
   credentialRef?: string | null;
   credentialFingerprint?: string | null;
   riskDecisionId?: string | null;
   riskReservationId?: string | null;
+  /** The B1 one-shot authorization id, recorded for the MT5 bridge binding. */
+  authorizationId?: string | null;
   symbol?: string | null;
   direction?: 'long' | 'short' | null;
   /** Exposure copy so a risk-TTL reclaim cannot erase mutation safety (§10). */
@@ -405,7 +419,7 @@ export type ProviderSubmitCall = (barrier: SubmitBarrier) => Promise<unknown>;
 
 const INTENT_COLUMNS = `
   id, user_id, execution_profile_id, order_id, mutation_kind, client_order_id, idempotency_key,
-  request_hash, provider_slug, environment, account_ref, broker_server_ref, credential_ref,
+  request_hash, provider_slug, environment, account_ref, broker_server_ref, broker_identity, credential_ref,
   credential_fingerprint, status, outcome, uncertainty_reason, terminal_evidence, resolution,
   parent_intent_id, root_intent_id, superseded_by_intent_id, attempt, reconciliation_required,
   reconciliation_state, risk_decision_id, state_version, submitted_at, resolved_at, created_at, updated_at`;
@@ -548,6 +562,437 @@ export class ProviderMutationLedger {
     };
   }
 
+  /**
+   * Persist the exact bridge capability binding after B1/Gate 9 consumption
+   * and before the bridge HTTP request is sent. A failed write therefore
+   * prevents any broker call, while a process restart can still match the
+   * bridge's later durable receipt to this reservation.
+   */
+  async recordMT5BridgeCapabilityIssued(binding: MT5BridgeCapabilityIssued): Promise<void> {
+    if (!binding || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(binding.capabilityJti)
+      || !/^[0-9a-f]{64}$/.test(binding.gate9RequestHash)
+      || !/^[0-9a-f]{64}$/.test(binding.bridgeRequestHash)
+      || !/^[0-9a-f]{64}$/.test(binding.idempotencyKey)
+      || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,31}$/.test(binding.brokerSymbol)
+      || (binding.side !== 'buy' && binding.side !== 'sell')
+      || !Number.isFinite(binding.requestedVolume) || binding.requestedVolume <= 0
+      || !binding.authorizationId || binding.authorizationId.length > 128
+      || !binding.broker || binding.broker.length > 128 || !binding.server || binding.server.length > 128) {
+      throw new ProviderMutationError('invalid_binding', 'MT5 bridge capability binding is malformed');
+    }
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`intent:${binding.gate9IntentId}`]);
+      const intentResult = await client.query<{
+        id: string; user_id: string; execution_profile_id: string; client_order_id: string;
+        idempotency_key: string | null; request_hash: string | null; provider_slug: string;
+        environment: string | null; account_ref: string | null; broker_server_ref: string | null;
+        broker_identity: string | null; status: ProviderIntentState; attempt: number;
+      }>(
+        `SELECT id, user_id, execution_profile_id, client_order_id, idempotency_key,
+                request_hash, provider_slug, environment, account_ref, broker_server_ref,
+                broker_identity, status, attempt
+           FROM execution_provider_intents WHERE id = $1 FOR UPDATE`,
+        [binding.gate9IntentId],
+      );
+      const intent = intentResult.rows[0];
+      if (!intent || intent.status !== 'submitting' || intent.provider_slug !== MT5_EXECUTION_PROVIDER_ID
+        || intent.environment !== 'demo' || intent.account_ref !== binding.accountRef
+        || intent.broker_identity !== binding.broker || intent.broker_server_ref !== binding.server
+        || intent.client_order_id !== binding.clientOrderId || intent.idempotency_key !== binding.idempotencyKey
+        || intent.request_hash !== binding.gate9RequestHash) {
+        throw new ProviderMutationError('invalid_binding', 'MT5 bridge capability does not match an active Gate 9 reservation', binding.gate9IntentId);
+      }
+      const reservation = await client.query<{
+        user_id: string; execution_profile_id: string; client_order_id: string; idempotency_key: string; direction: string | null; state: string;
+      }>(
+        `SELECT user_id, execution_profile_id, client_order_id, idempotency_key, direction, state
+           FROM execution_provider_mutation_reservations WHERE intent_id = $1 FOR UPDATE`,
+        [intent.id],
+      );
+      const reserved = reservation.rows[0];
+      if (!reserved || reserved.user_id !== intent.user_id || reserved.execution_profile_id !== intent.execution_profile_id
+        || reserved.client_order_id !== intent.client_order_id || reserved.idempotency_key !== intent.idempotency_key
+        || reserved.direction !== (binding.side === 'buy' ? 'long' : 'short') || reserved.state !== 'reserved') {
+        throw new ProviderMutationError('invalid_binding', 'MT5 bridge capability does not match the durable Gate 9 reservation', intent.id);
+      }
+      const authEvent = await client.query<{ authorization_id: string | null }>(
+        `SELECT detail->>'authorizationId' AS authorization_id
+           FROM execution_provider_mutation_events
+          WHERE intent_id = $1 AND to_state = 'submitting'
+          ORDER BY id ASC LIMIT 1`, [intent.id],
+      );
+      if (!authEvent.rows[0]?.authorization_id || authEvent.rows[0].authorization_id !== binding.authorizationId) {
+        throw new ProviderMutationError('invalid_binding', 'MT5 capability does not match the original B1 authorization', intent.id);
+      }
+      const prior = await client.query('SELECT 1 FROM execution_provider_bridge_capabilities WHERE intent_id = $1', [intent.id]);
+      if (prior.rows.length) {
+        throw new ProviderMutationError('invalid_binding', 'A bridge capability was already recorded for this Gate 9 intent', intent.id);
+      }
+      await client.query(
+        `INSERT INTO execution_provider_bridge_capabilities
+           (intent_id, user_id, execution_profile_id, account_ref, broker_identity, server_identity,
+            client_order_id, idempotency_key, broker_symbol, side, requested_volume,
+            gate9_request_hash, bridge_request_hash, authorization_id, capability_jti)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`,
+        [intent.id, intent.user_id, intent.execution_profile_id, binding.accountRef,
+          binding.broker, binding.server, binding.clientOrderId, binding.idempotencyKey, binding.brokerSymbol, binding.side,
+          binding.requestedVolume, binding.gate9RequestHash, binding.bridgeRequestHash,
+          binding.authorizationId, binding.capabilityJti],
+      );
+      await insertEvent(client, {
+        intentId: intent.id,
+        userId: intent.user_id,
+        executionProfileId: intent.execution_profile_id,
+        clientOrderId: intent.client_order_id,
+        idempotencyKey: intent.idempotency_key,
+        attempt: intent.attempt,
+        fromState: 'submitting',
+        toState: 'submitting',
+        actor: 'system:mt5-bridge-capability',
+        detail: { bridgeRequestHash: binding.bridgeRequestHash, capabilityJti: binding.capabilityJti },
+      });
+      await client.query('COMMIT');
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  /**
+   * Verify bridge receipt identity against the original immutable Gate 9
+   * intent, its B1 authorization event, and the capability row persisted
+   * before the bridge POST. No provider mutation or operator action occurs.
+   */
+  async verifyMT5BridgeSubmitReceipt(lookup: MT5BridgeSubmitReceiptLookup, executor: pg.Pool | pg.PoolClient = this.pool): Promise<void> {
+    const { rows } = await executor.query<{
+      intent_id: string; client_order_id: string; idempotency_key: string | null;
+      request_hash: string | null; account_ref: string | null; broker_server_ref: string | null;
+      broker_identity: string | null; authorization_id: string | null;
+      cap_account_ref: string; cap_broker_identity: string | null; cap_server_identity: string | null;
+      cap_client_order_id: string; cap_idempotency_key: string; cap_broker_symbol: string;
+      cap_requested_volume: string; cap_gate9_request_hash: string; cap_bridge_request_hash: string;
+      cap_authorization_id: string; cap_capability_jti: string;
+    }>(
+      `SELECT i.id AS intent_id, i.client_order_id, i.idempotency_key, i.request_hash,
+              i.account_ref, i.broker_server_ref, i.broker_identity,
+              (SELECT e.detail->>'authorizationId'
+                 FROM execution_provider_mutation_events e
+                WHERE e.intent_id = i.id AND e.to_state = 'submitting'
+                ORDER BY e.id ASC LIMIT 1) AS authorization_id,
+              c.account_ref AS cap_account_ref, c.broker_identity AS cap_broker_identity,
+              c.server_identity AS cap_server_identity, c.client_order_id AS cap_client_order_id,
+              c.idempotency_key AS cap_idempotency_key, c.broker_symbol AS cap_broker_symbol,
+              c.requested_volume::text AS cap_requested_volume,
+              c.gate9_request_hash AS cap_gate9_request_hash,
+              c.bridge_request_hash AS cap_bridge_request_hash,
+              c.authorization_id AS cap_authorization_id, c.capability_jti AS cap_capability_jti
+         FROM execution_provider_intents i
+         JOIN execution_provider_bridge_capabilities c ON c.intent_id = i.id
+        WHERE i.client_order_id = $1 AND i.mutation_kind = 'submit'`,
+      [lookup.receipt.clientOrderId],
+    );
+    const row = rows[0];
+    const matches = row !== undefined
+      && row.broker_identity !== null && row.broker_server_ref !== null
+      && row.cap_broker_identity !== null && row.cap_server_identity !== null
+      && row.intent_id === lookup.gate9IntentId
+      && row.client_order_id === lookup.receipt.clientOrderId
+      && row.idempotency_key === lookup.receipt.idempotencyKey
+      && row.account_ref === lookup.accountRef && row.cap_account_ref === lookup.accountRef
+      && row.broker_identity === lookup.broker && row.cap_broker_identity === lookup.broker
+      && row.broker_server_ref === lookup.server && row.cap_server_identity === lookup.server
+      && row.request_hash === lookup.gate9RequestHash && row.cap_gate9_request_hash === lookup.gate9RequestHash
+      && row.cap_client_order_id === lookup.receipt.clientOrderId
+      && row.cap_idempotency_key === lookup.receipt.idempotencyKey
+      && row.authorization_id === lookup.authorizationId
+      && row.cap_authorization_id === lookup.authorizationId
+      && row.cap_capability_jti === lookup.capabilityJti
+      && row.cap_bridge_request_hash === lookup.bridgeRequestHash
+      && lookup.receipt.symbol === row.cap_broker_symbol
+      && Number.isFinite(lookup.receipt.volume)
+      && Number(row.cap_requested_volume) === lookup.receipt.volume;
+    if (!matches) {
+      throw new ProviderMutationError('invalid_binding', 'MT5 bridge receipt did not match the original durable Gate 9 and capability identity');
+    }
+  }
+
+  /**
+   * Resolve/re-observe one MT5 mutation using a bridge lookup already fetched
+   * through the trusted mTLS client. The bridge proof covers the canonical
+   * receipt bytes; this method rechecks its Gate 9/capability binding and the
+   * operator session inside the transaction that writes evidence, state and
+   * audit. It never performs or retries a broker mutation.
+   */
+  async resolveMT5BridgeReceiptByOperator(input: {
+    intentId: string;
+    operatorUserId: string;
+    operatorSessionId: string;
+    requestId: string;
+    receipt: MT5BridgeSubmitReceiptLookup;
+    authorizeInTransaction: (executor: pg.PoolClient) => Promise<boolean>;
+  }): Promise<{
+    status: 'resolved' | 'still_uncertain' | 'already_recorded' | 'already_resolved' | 'authorization_denied';
+    intentId: string;
+    outcome: 'accepted' | 'rejected' | 'uncertain';
+    resolutionId: string | null;
+    evidenceId: string | null;
+    filledVolume: number;
+    averagePrice: number | null;
+  }> {
+    if (!/^[0-9a-f-]{36}$/i.test(input.intentId)
+      || !/^[0-9a-f-]{36}$/i.test(input.operatorUserId)
+      || !/^[0-9a-f-]{36}$/i.test(input.operatorSessionId)
+      || !input.requestId || input.requestId.length > 128
+      || !/^[0-9a-f]{64}$/.test(input.receipt.identityBinding)) {
+      throw new ProviderMutationError('operator_evidence_required', 'Trusted operator context is incomplete', input.intentId);
+    }
+
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`intent:${input.intentId}`]);
+      const allowed = await input.authorizeInTransaction(client);
+      if (!allowed) {
+        // Preserve the database-backed denied access-decision event written by
+        // the authorization function, while making no reconciliation writes.
+        await client.query('COMMIT');
+        return { status: 'authorization_denied', intentId: input.intentId, outcome: 'uncertain',
+          resolutionId: null, evidenceId: null, filledVolume: 0, averagePrice: null };
+      }
+
+      await this.verifyMT5BridgeSubmitReceipt(input.receipt, client);
+      const { rows } = await client.query<{
+        id: string; user_id: string; execution_profile_id: string; client_order_id: string;
+        idempotency_key: string; request_hash: string; provider_slug: string; environment: string;
+        account_ref: string; broker_server_ref: string; broker_identity: string; status: ProviderIntentState;
+        attempt: number; state_version: number; root_intent_id: string | null; created_at: Date;
+        reservation_id: string; reservation_user_id: string; reservation_profile_id: string;
+        reservation_client_order_id: string; reservation_idempotency_key: string;
+        reservation_symbol: string | null; reservation_direction: string | null; reservation_state: string;
+        cap_id: string; cap_user_id: string; cap_profile_id: string; cap_account_ref: string;
+        cap_broker_identity: string; cap_server_identity: string; cap_client_order_id: string;
+        cap_idempotency_key: string; cap_broker_symbol: string; cap_side: 'buy' | 'sell';
+        cap_requested_volume: string; cap_gate9_request_hash: string; cap_bridge_request_hash: string;
+        cap_authorization_id: string; cap_capability_jti: string; cap_created_at: Date;
+      }>(
+        `SELECT i.id, i.user_id, i.execution_profile_id, i.client_order_id, i.idempotency_key,
+                i.request_hash, i.provider_slug, i.environment, i.account_ref, i.broker_server_ref,
+                i.broker_identity, i.status, i.attempt, i.state_version, i.root_intent_id, i.created_at,
+                r.id AS reservation_id, r.user_id AS reservation_user_id,
+                r.execution_profile_id AS reservation_profile_id, r.client_order_id AS reservation_client_order_id,
+                r.idempotency_key AS reservation_idempotency_key, r.symbol AS reservation_symbol,
+                r.direction AS reservation_direction, r.state AS reservation_state,
+                c.id AS cap_id, c.user_id AS cap_user_id, c.execution_profile_id AS cap_profile_id,
+                c.account_ref AS cap_account_ref, c.broker_identity AS cap_broker_identity,
+                c.server_identity AS cap_server_identity, c.client_order_id AS cap_client_order_id,
+                c.idempotency_key AS cap_idempotency_key, c.broker_symbol AS cap_broker_symbol,
+                c.side AS cap_side, c.requested_volume::text AS cap_requested_volume,
+                c.gate9_request_hash AS cap_gate9_request_hash, c.bridge_request_hash AS cap_bridge_request_hash,
+                c.authorization_id AS cap_authorization_id, c.capability_jti AS cap_capability_jti,
+                c.created_at AS cap_created_at
+           FROM execution_provider_intents i
+           JOIN execution_provider_mutation_reservations r ON r.intent_id = i.id
+           JOIN execution_provider_bridge_capabilities c ON c.intent_id = i.id
+          WHERE i.id = $1
+          FOR UPDATE OF i, r`, [input.intentId],
+      );
+      const row = rows[0];
+      const lookup = input.receipt;
+      const receipt = lookup.receipt;
+      if (!row || row.provider_slug !== MT5_EXECUTION_PROVIDER_ID || row.environment !== 'demo'
+        || row.account_ref !== lookup.accountRef || row.broker_identity !== lookup.broker
+        || row.broker_server_ref !== lookup.server || row.client_order_id !== receipt.clientOrderId
+        || row.idempotency_key !== receipt.idempotencyKey || row.request_hash !== lookup.gate9RequestHash
+        || row.reservation_user_id !== row.user_id || row.reservation_profile_id !== row.execution_profile_id
+        || row.reservation_client_order_id !== row.client_order_id
+        || row.reservation_idempotency_key !== row.idempotency_key
+        || (row.status === 'submitting' && row.reservation_state !== 'reserved')
+        || (row.status === 'uncertain' && row.reservation_state !== 'uncertain')
+        || row.reservation_direction !== null && row.reservation_direction !== (row.cap_side === 'buy' ? 'long' : 'short')
+        || row.cap_user_id !== row.user_id || row.cap_profile_id !== row.execution_profile_id
+        || row.cap_account_ref !== lookup.accountRef || row.cap_broker_identity !== lookup.broker
+        || row.cap_server_identity !== lookup.server || row.cap_client_order_id !== receipt.clientOrderId
+        || row.cap_idempotency_key !== receipt.idempotencyKey
+        || row.cap_broker_symbol !== receipt.symbol || Number(row.cap_requested_volume) !== receipt.volume
+        || row.cap_gate9_request_hash !== lookup.gate9RequestHash
+        || row.cap_bridge_request_hash !== lookup.bridgeRequestHash
+        || row.cap_authorization_id !== lookup.authorizationId || row.cap_capability_jti !== lookup.capabilityJti) {
+        throw new ProviderMutationError('bridge_receipt_mismatch', 'Bridge receipt does not match the original Gate 9 reservation and capability', input.intentId);
+      }
+
+      const receiptHash = createHash('sha256').update(canonicalBridgeJson(receipt), 'utf8').digest('hex');
+      const persistedReceipt = {
+        accountRef: lookup.accountRef, broker: lookup.broker, server: lookup.server,
+        gate9IntentId: lookup.gate9IntentId, gate9RequestHash: lookup.gate9RequestHash,
+        authorizationId: lookup.authorizationId, capabilityJti: lookup.capabilityJti,
+        bridgeRequestHash: lookup.bridgeRequestHash, identityBinding: lookup.identityBinding,
+        receiptHash, receipt,
+      };
+
+      const isUncertain = receipt.outcome === 'uncertain' && receipt.outcomeUnknown === true
+        && receipt.evidence === null && receipt.providerStatus === 'uncertain'
+        && receipt.providerTicket === null && (receipt.filledVolume ?? 0) === 0
+        && (receipt.averagePrice ?? null) === null;
+      const isAccepted = receipt.outcome === 'accepted' && receipt.outcomeUnknown === false
+        && receipt.evidence === 'provider_response_verified' && !!receipt.providerTicket
+        && ['accepted', 'partial', 'filled'].includes(receipt.providerStatus ?? '')
+        && receipt.filledVolume !== undefined && receipt.filledVolume <= receipt.volume
+        && (receipt.filledVolume === 0 || receipt.averagePrice !== null && receipt.averagePrice !== undefined)
+        && (receipt.providerStatus !== 'partial' || receipt.filledVolume > 0 && receipt.filledVolume < receipt.volume)
+        && (receipt.providerStatus !== 'filled' || receipt.filledVolume === receipt.volume);
+      const isRejected = receipt.outcome === 'rejected' && receipt.outcomeUnknown === false
+        && receipt.evidence === 'provider_response_verified' && receipt.providerStatus === 'rejected'
+        && receipt.providerTicket === null && (receipt.filledVolume ?? 0) === 0
+        && (receipt.averagePrice ?? null) === null;
+      if (!isUncertain && !isAccepted && !isRejected) {
+        throw new ProviderMutationError('bridge_receipt_mismatch', 'Bridge receipt outcome is incomplete or inconsistent', input.intentId);
+      }
+      if (receipt.timeMs <= 0 || !Number.isSafeInteger(receipt.timeMs)) {
+        throw new ProviderMutationError('bridge_receipt_stale', 'Bridge receipt timestamp is invalid', input.intentId);
+      }
+
+      const duplicate = await client.query<{
+        id: string; outcome: string; filled_volume: string; average_price: string | null;
+        audit_action: string | null; resolution_id: string | null; intent_status: string;
+        intent_outcome: ProviderMutationOutcome | null; latest_resolution_id: string | null;
+      }>(
+        `SELECT e.id, e.outcome, e.filled_volume::text, e.average_price::text,
+                a.action AS audit_action, a.resolution_id, i.status AS intent_status, i.outcome AS intent_outcome,
+                (SELECT r.id FROM execution_provider_resolutions r WHERE r.intent_id = i.id ORDER BY r.created_at DESC LIMIT 1) AS latest_resolution_id
+           FROM execution_provider_operator_reconciliation_evidence e
+           JOIN execution_provider_intents i ON i.id = e.intent_id
+           LEFT JOIN execution_provider_operator_reconciliation_audit a ON a.evidence_id = e.id
+          WHERE e.intent_id = $1 AND e.bridge_request_hash = $2 AND e.bridge_time_ms = $3
+            AND e.receipt_hash = $4 AND e.identity_binding = $5 AND e.receipt = $6::jsonb`,
+        [input.intentId, lookup.bridgeRequestHash, receipt.timeMs, receiptHash, lookup.identityBinding,
+          JSON.stringify(persistedReceipt)],
+      );
+      if (duplicate.rows[0]) {
+        const prior = duplicate.rows[0];
+        const alreadyResolved = prior.audit_action === 'resolved'
+          || ['confirmed', 'rejected', 'reconciled'].includes(prior.intent_status);
+        const status = alreadyResolved ? 'already_resolved' : 'already_recorded';
+        await client.query('COMMIT');
+        return { status, intentId: input.intentId,
+          outcome: alreadyResolved ? (prior.intent_outcome ?? prior.outcome) as 'accepted' | 'rejected' | 'uncertain'
+            : prior.outcome as 'accepted' | 'rejected' | 'uncertain',
+          resolutionId: prior.resolution_id ?? prior.latest_resolution_id, evidenceId: prior.id,
+          filledVolume: Number(prior.filled_volume), averagePrice: prior.average_price === null ? null : Number(prior.average_price) };
+      }
+      if (!['submitting', 'uncertain'].includes(row.status)) {
+        throw new ProviderMutationError('resolution_requires_unresolved_intent', 'Only an unresolved MT5 mutation may be resolved', input.intentId);
+      }
+      if (receipt.timeMs < row.cap_created_at.getTime() - 60_000
+        || receipt.timeMs > Date.now() + 60_000) {
+        throw new ProviderMutationError('bridge_receipt_stale', 'Bridge receipt is stale or outside the allowed clock skew', input.intentId);
+      }
+      const newer = await client.query(
+        `SELECT 1 FROM execution_provider_intents newer
+          WHERE COALESCE(newer.root_intent_id, newer.id) = COALESCE($2::uuid, $1::uuid)
+            AND newer.attempt > $3 LIMIT 1`, [input.intentId, row.root_intent_id, row.attempt],
+      );
+      if (newer.rows.length) {
+        throw new ProviderMutationError('bridge_receipt_stale', 'A newer mutation attempt supersedes this bridge receipt', input.intentId);
+      }
+
+      const outcome: 'accepted' | 'rejected' | 'uncertain' = isAccepted ? 'accepted' : isRejected ? 'rejected' : 'uncertain';
+      const evidenceProviderStatus = outcome === 'uncertain' ? 'uncertain' : outcome === 'rejected' ? 'rejected' : receipt.providerStatus!;
+      const receiptProviderStatus = evidenceProviderStatus === 'partial' ? 'partially_filled' : evidenceProviderStatus;
+      const filledVolume = outcome === 'accepted' ? receipt.filledVolume ?? 0 : 0;
+      const averagePrice = outcome === 'accepted' ? receipt.averagePrice ?? null : null;
+      const evidenceInserted = await client.query<{ id: string }>(
+        `INSERT INTO execution_provider_operator_reconciliation_evidence
+           (intent_id, bridge_capability_id, user_id, execution_profile_id, account_ref,
+            broker_identity, server_identity, identity_binding, receipt_hash,
+            client_order_id, idempotency_key, broker_symbol, side, gate9_request_hash,
+            bridge_request_hash, authorization_id, capability_jti, outcome, provider_status,
+            provider_ticket, requested_volume, filled_volume, average_price, bridge_time_ms, receipt)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25::jsonb)
+         ON CONFLICT (intent_id, bridge_request_hash, bridge_time_ms) DO NOTHING
+         RETURNING id`,
+        [input.intentId, row.cap_id, row.user_id, row.execution_profile_id, lookup.accountRef,
+          lookup.broker, lookup.server, lookup.identityBinding, receiptHash, receipt.clientOrderId,
+          receipt.idempotencyKey, receipt.symbol, row.cap_side, lookup.gate9RequestHash,
+          lookup.bridgeRequestHash, lookup.authorizationId, lookup.capabilityJti, outcome,
+          evidenceProviderStatus, outcome === 'accepted' ? receipt.providerTicket : null,
+          receipt.volume, filledVolume, averagePrice, receipt.timeMs, JSON.stringify(persistedReceipt)],
+      );
+      const evidenceId = evidenceInserted.rows[0]?.id;
+      if (!evidenceId) {
+        throw new ProviderMutationError('bridge_receipt_replayed', 'A different receipt already occupies this mutation identity', input.intentId);
+      }
+
+      await client.query(
+        `INSERT INTO execution_provider_receipts
+           (intent_id, user_id, execution_profile_id, client_order_id, idempotency_key, provider_slug,
+            provider_order_id, outcome, uncertainty_reason, provider_status, status_uncertain,
+            identity_verified, evidence, receipt, observed_at)
+         VALUES ($1,$2,$3,$4,$5,'mt5',$6,$7,$8,$9,$10,$11,$12,$13::jsonb,to_timestamp($14::double precision / 1000))`,
+        [input.intentId, row.user_id, row.execution_profile_id, receipt.clientOrderId, receipt.idempotencyKey,
+          outcome === 'accepted' ? receipt.providerTicket : null, outcome,
+          outcome === 'uncertain' ? 'unknown_provider_status' : null,
+          receiptProviderStatus, outcome === 'uncertain', outcome !== 'uncertain',
+          outcome === 'uncertain' ? null : 'provider_response_verified', JSON.stringify(persistedReceipt), receipt.timeMs],
+      );
+
+      let resolutionId: string | null = null;
+      if (outcome === 'uncertain') {
+        if (row.status === 'submitting') {
+          const intent = await this.getIntentIn(client, input.intentId);
+          if (!intent) throw new ProviderMutationError('intent_not_found', 'Mutation intent not found', input.intentId);
+          await this.transitionIntent(client, { intent, toState: 'uncertain', outcome: null, resolution: null,
+            evidence: null, uncertaintyReason: 'unknown_provider_status', actor: `operator:${input.operatorUserId}`,
+            detail: { reconciliationEvidenceId: evidenceId, receiptHash } });
+        }
+        await client.query(
+          `INSERT INTO execution_provider_operator_reconciliation_audit
+             (actor_user_id, session_id, intent_id, evidence_id, resolution_id, action, outcome)
+           VALUES ($1,$2,$3,$4,NULL,'still_uncertain','uncertain')`,
+          [input.operatorUserId, input.operatorSessionId, input.intentId, evidenceId],
+        );
+        await client.query('COMMIT');
+        return { status: 'still_uncertain', intentId: input.intentId, outcome, resolutionId: null,
+          evidenceId, filledVolume: 0, averagePrice: null };
+      }
+
+      const intent = await this.getIntentIn(client, input.intentId);
+      if (!intent) throw new ProviderMutationError('intent_not_found', 'Mutation intent not found', input.intentId);
+      const resolution: ProviderResolution = outcome === 'accepted' ? 'provider_accepted' : 'provider_rejected';
+      await this.transitionIntent(client, { intent, toState: 'reconciled', outcome, resolution,
+        evidence: 'provider_response_verified', uncertaintyReason: null,
+        actor: `operator:${input.operatorUserId}`, detail: { reconciliationEvidenceId: evidenceId, receiptHash } });
+      const resolutionRow = await client.query<{ id: string }>(
+        `INSERT INTO execution_provider_resolutions
+           (intent_id, user_id, execution_profile_id, client_order_id, idempotency_key,
+            actor, resolved_by, resolution, evidence, evidence_reference, note, from_status, to_status)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'provider_response_verified',$9,NULL,$10,'reconciled')
+         RETURNING id`,
+        [input.intentId, row.user_id, row.execution_profile_id, receipt.clientOrderId,
+          receipt.idempotencyKey, `operator:${input.operatorUserId}`, input.operatorUserId,
+          resolution, `mt5-receipt:${receiptHash}`, row.status],
+      );
+      resolutionId = resolutionRow.rows[0]!.id;
+      await client.query(
+        `INSERT INTO execution_provider_operator_reconciliation_audit
+           (actor_user_id, session_id, intent_id, evidence_id, resolution_id, action, outcome)
+         VALUES ($1,$2,$3,$4,$5,'resolved',$6)`,
+        [input.operatorUserId, input.operatorSessionId, input.intentId, evidenceId, resolutionId, outcome],
+      );
+      await client.query('COMMIT');
+      return { status: 'resolved', intentId: input.intentId, outcome, resolutionId,
+        evidenceId, filledVolume, averagePrice };
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
   /* ---------------------------------------------------------------------- */
   /* §9 Pre-provider persistence barrier                                     */
   /* ---------------------------------------------------------------------- */
@@ -597,9 +1042,9 @@ export class ProviderMutationLedger {
       const inserted = await client.query<{ id: string; state_version: number }>(
         `INSERT INTO execution_provider_intents
            (user_id, execution_profile_id, order_id, mutation_kind, client_order_id, idempotency_key,
-            request_hash, provider_slug, environment, account_ref, broker_server_ref, credential_ref,
+            request_hash, provider_slug, environment, account_ref, broker_server_ref, broker_identity, credential_ref,
             credential_fingerprint, status, risk_decision_id, attempt)
-         VALUES ($1,$2,$3,'submit',$4,$5,$6,$7,$8,$9,$10,$11,$12,'prepared',$13,1)
+         VALUES ($1,$2,$3,'submit',$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,'prepared',$14,1)
          RETURNING id, state_version`,
         [
           input.userId,
@@ -612,6 +1057,7 @@ export class ProviderMutationLedger {
           binding.environment,
           binding.accountRef,
           input.brokerServerRef ?? null,
+          input.brokerIdentity ?? null,
           input.credentialRef ?? null,
           input.credentialFingerprint ?? null,
           input.riskDecisionId ?? null,
@@ -666,7 +1112,7 @@ export class ProviderMutationLedger {
         attempt: 1,
         fromState: 'prepared',
         toState: 'submitting',
-        detail: { barrier: 'pre_provider_persistence_committed' },
+        detail: { barrier: 'pre_provider_persistence_committed', ...(input.authorizationId ? { authorizationId: input.authorizationId } : {}) },
       });
 
       await client.query('COMMIT');
@@ -1066,6 +1512,8 @@ export class ProviderMutationLedger {
         input.providerSlug !== parent.providerSlug
         || binding.environment !== parent.environment
         || (binding.accountRef ?? null) !== (parent.accountRef ?? null)
+        || (input.brokerServerRef ?? null) !== (parent.brokerServerRef ?? null)
+        || (input.brokerIdentity ?? null) !== (parent.brokerIdentity ?? null)
       ) {
         throw new ProviderMutationError(
           'binding_mismatch',
@@ -1107,9 +1555,9 @@ export class ProviderMutationLedger {
       const inserted = await client.query<{ id: string; state_version: number }>(
         `INSERT INTO execution_provider_intents
            (user_id, execution_profile_id, order_id, mutation_kind, client_order_id, idempotency_key,
-            request_hash, provider_slug, environment, account_ref, broker_server_ref, credential_ref,
+            request_hash, provider_slug, environment, account_ref, broker_server_ref, broker_identity, credential_ref,
             credential_fingerprint, status, risk_decision_id, parent_intent_id, root_intent_id, attempt)
-         VALUES ($1,$2,$3,'submit',$4,$5,$6,$7,$8,$9,$10,$11,$12,'prepared',$13,$14,$15,$16)
+         VALUES ($1,$2,$3,'submit',$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,'prepared',$14,$15,$16,$17)
          RETURNING id, state_version`,
         [
           input.userId,
@@ -1122,6 +1570,7 @@ export class ProviderMutationLedger {
           binding.environment,
           binding.accountRef,
           input.brokerServerRef ?? null,
+          input.brokerIdentity ?? null,
           input.credentialRef ?? null,
           input.credentialFingerprint ?? null,
           input.riskDecisionId,
@@ -1379,6 +1828,17 @@ export class ProviderMutationLedger {
    * operator resolution must carry an evidence reference, and
    * `secretManagerIntegrated` stays false unless a separately approved
    * implementation adds real secret-manager integration.
+   *
+   * SECURITY BOUNDARY: this ledger primitive is NOT an authentication or
+   * authorization boundary. Its `actor`, `resolvedBy`, and evidence fields
+   * are inputs from trusted internal orchestration and are not proof of a
+   * human identity. Do not expose it from an HTTP/worker entry point unless
+   * that entry point first validates a server-side session, checks the live
+   * database-backed `execution.reconciliation.resolve` permission, and
+   * passes only identity/evidence established by that trusted workflow. The
+   * MT5 route uses `resolveMT5BridgeReceiptByOperator`, which accepts only the
+   * result of the existing mTLS bridge lookup and rechecks permission inside
+   * its own transaction; this generic primitive is not wired to HTTP.
    */
   async resolveByOperator(input: OperatorResolutionInput): Promise<ResolutionResult> {
     const intent = await this.requireIntent(input.intentId, input.userId, input.executionProfileId);
@@ -2081,6 +2541,7 @@ interface IntentRow {
   environment: string | null;
   account_ref: string | null;
   broker_server_ref: string | null;
+  broker_identity: string | null;
   credential_ref: string | null;
   credential_fingerprint: string | null;
   status: ProviderIntentState;
@@ -2129,6 +2590,7 @@ function toIntentRecord(row: IntentRow): ProviderIntentRecord {
     environment: row.environment,
     accountRef: row.account_ref,
     brokerServerRef: row.broker_server_ref,
+    brokerIdentity: row.broker_identity,
     credentialRef: row.credential_ref,
     credentialFingerprint: row.credential_fingerprint,
     status: row.status,

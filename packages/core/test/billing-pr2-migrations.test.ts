@@ -58,7 +58,8 @@ const LATER_MIGRATIONS = [
   '0035_billing_live_mode.sql', '0036_billing_entitlement_grants.sql',
   '0037_scheduled_ingestion_trigger.sql',
   '0038_billing_fx_source_observations.sql', '0039_notification_smtp_test_claim.sql',
-  '0040_billing_fx_source_approvals.sql', '0041_user_notifications.sql', '0042_account_email_verification.sql', '0043_legal_consents_and_data_requests.sql',
+  '0040_billing_fx_source_approvals.sql', '0041_user_notifications.sql', '0042_account_email_verification.sql',
+  '0043_legal_consents_and_data_requests.sql', '0044_operator_authorization.sql', '0045_operator_mt5_reconciliation.sql', '0046_mt5_receipt_identity_binding.sql', '0047_operator_reconciliation_receipt_binding.sql',
 ] as const;
 /** Columns `subscriptions` had before 0031 (migration 0014). */
 const SUBSCRIPTION_COLUMNS_0014 = [

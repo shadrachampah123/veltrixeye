@@ -251,7 +251,7 @@ after(async () => {
 describe('migration + composition', () => {
   test('the app boots with the account services wired and e-mail configured', async () => {
     const status = await migrationStatus(pool, MIGRATIONS_DIR);
-    assert.equal(status.latestApplied, '0043_legal_consents_and_data_requests.sql');
+    assert.equal(status.latestApplied, '0047_operator_reconciliation_receipt_binding.sql');
     assert.equal(ctx.accountEmails.configured, true);
     assert.equal(config.notification.resend.baseUrl, `http://127.0.0.1:${STUB_PORT}`);
     for (const [method, url] of [

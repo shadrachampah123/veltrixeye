@@ -3,6 +3,7 @@ import cookie from '@fastify/cookie';
 import helmet from '@fastify/helmet';
 import rateLimit from '@fastify/rate-limit';
 import type pg from 'pg';
+import type { AssetClass } from '@veltrixeye/contracts';
 import type { AppConfig } from './config.js';
 import { isProduction } from './config.js';
 import { errorHandler } from './errors.js';
@@ -12,6 +13,7 @@ import {
   redactSecrets,
   UserService,
   SessionService,
+  OperatorAuthorizationService,
   LegalConsentService,
   AccountDataRequestService,
   StrategyService,
@@ -51,6 +53,10 @@ import {
   createExecutionProviderRegistry,
   createPaperExecutionProvider,
   createMT5ExecutionProvider,
+  MT5BridgeCapabilitySigner,
+  MT5BridgeHttpTransport,
+  type MT5BridgeCapabilityIssued,
+  type MT5BridgeSubmitReceiptLookup,
   DisabledMT5Transport,
   ProviderMutationLedger,
   createSubmitBarrierHandoff,
@@ -117,6 +123,8 @@ export interface AppContext {
   pool: pg.Pool;
   users: UserService;
   sessions: SessionService;
+  /** DBA-provisioned per-user operator permission checks; no permissions cached in the API. */
+  operatorAuthorization: OperatorAuthorizationService;
   strategies: StrategyService;
   audit: AuditService;
   providerRegistry: ProviderRegistry;
@@ -195,6 +203,7 @@ export interface AppContext {
    */
   execution: {
     providers: ExecutionProviderRegistry;
+    closeMT5Bridge(): void;
     killSwitches: KillSwitchService;
     profiles: ExecutionProfileService;
     automation: AutomationService;
@@ -208,6 +217,8 @@ export interface AppContext {
      * execution composition layer. No production route invokes it today.
      */
     providerMutations: ProviderMutationLedger;
+    /** Trusted mTLS bridge receipt lookup; null means no durable bridge record. */
+    lookupMT5SubmitReceipt(clientOrderId: string): Promise<MT5BridgeSubmitReceiptLookup | null>;
     /**
      * B2: the one-shot barrier handoff wired into the production MT5
      * provider's `gate9` predicate. With no dispatcher invocation it stays
@@ -478,10 +489,12 @@ export function createAppContext(
   executionProviders.register(paperProvider);
   // B1/B2 — canonical provider-submit boundary (Gate 9) + authorization/composition.
   //
-  // Production MT5 posture (unchanged and preserved):
-  //   - `enabled: false` — the provider refuses every trading operation;
-  //   - `DisabledMT5Transport` — no endpoint, SDK, credential, terminal, or
-  //     network path exists and live is hard-stopped;
+  // Production MT5 posture: disconnected by default; explicit server-only
+  // demo bridge opt-in is possible, while independent bridge-submit and
+  // automation pins remain off unless deliberately configured. Live remains
+  // hard-stopped, and the bridge has no route to bypass the existing gates.
+  // In the default configuration `DisabledMT5Transport` means no endpoint,
+  // credentials, terminal, or network path exists.
   //   - the `gate9` predicate (from the handoff) — a submit may only reach
   //     the provider's pre-flight if the canonical dispatcher has durably
   //     consumed a single-use Gate 9 barrier for the exact mutation.
@@ -500,13 +513,32 @@ export function createAppContext(
   const mt5SubmitHandoff = createSubmitBarrierHandoff();
   const executionAuthorization = new ExecutionAuthorizationService();
   const executionAuthHandoff = createAuthorizationContextHandoff(executionAuthorization);
-  executionProviders.register(createMT5ExecutionProvider(new DisabledMT5Transport(), {
-    enabled: false,
+  let mt5BridgeTransport: InstanceType<typeof MT5BridgeHttpTransport> | null = null;
+  let mt5Symbols = new Map<string, string>();
+  if (config.MT5_BRIDGE_ENABLED) {
+    const rawSymbols = JSON.parse(config.MT5_BRIDGE_SYMBOLS_JSON) as Record<string, { brokerSymbol: string; assetClass: AssetClass }>;
+    mt5Symbols = new Map(Object.entries(rawSymbols).map(([canonical, entry]) => [canonical, entry.brokerSymbol]));
+    const symbolMetadata = new Map(Object.entries(rawSymbols).map(([canonical, entry]) => [canonical, entry]));
+    const capabilitySigner = new MT5BridgeCapabilitySigner({ secret: config.MT5_BRIDGE_HMAC_KEY,
+      accountRef: config.MT5_BRIDGE_ACCOUNT_REF, broker: config.MT5_BRIDGE_BROKER, server: config.MT5_BRIDGE_SERVER });
+    mt5BridgeTransport = new MT5BridgeHttpTransport({
+      baseUrl: config.MT5_BRIDGE_URL, ca: config.MT5_BRIDGE_CA_PEM,
+      cert: config.MT5_BRIDGE_CLIENT_CERT_PEM, key: config.MT5_BRIDGE_CLIENT_KEY_PEM,
+      accountRef: config.MT5_BRIDGE_ACCOUNT_REF, broker: config.MT5_BRIDGE_BROKER,
+      server: config.MT5_BRIDGE_SERVER, timeoutMs: config.MT5_BRIDGE_TIMEOUT_MS,
+      mutationsEnabled: config.MT5_BRIDGE_SUBMIT_ENABLED, capabilitySigner, symbols: symbolMetadata,
+      onCapabilityIssued: (binding: MT5BridgeCapabilityIssued) => providerMutationLedger.recordMT5BridgeCapabilityIssued(binding),
+      verifySubmitReceipt: (lookup) => providerMutationLedger.verifyMT5BridgeSubmitReceipt(lookup),
+    });
+  }
+  executionProviders.register(createMT5ExecutionProvider(mt5BridgeTransport ?? new DisabledMT5Transport(), {
+    enabled: config.MT5_BRIDGE_ENABLED,
+    mutationEnabled: config.MT5_BRIDGE_SUBMIT_ENABLED,
     environment: 'demo',
-    broker: null,
-    server: null,
-    accountRef: null,
-    symbols: new Map(),
+    broker: config.MT5_BRIDGE_ENABLED ? config.MT5_BRIDGE_BROKER : null,
+    server: config.MT5_BRIDGE_ENABLED ? config.MT5_BRIDGE_SERVER : null,
+    accountRef: config.MT5_BRIDGE_ENABLED ? config.MT5_BRIDGE_ACCOUNT_REF : null,
+    symbols: mt5Symbols,
   }, { gate9: mt5SubmitHandoff.gate9, authorization: executionAuthHandoff.authorization }));
   const executionProfilesService = new ExecutionProfileService(pool, executionProviders, audit);
   // M8.3 paper simulator — created BEFORE the composition so the composed
@@ -557,8 +589,13 @@ export function createAppContext(
 
   const execution = {
     providers: executionProviders,
+    closeMT5Bridge: () => mt5BridgeTransport?.close(),
     killSwitches,
     providerMutations: providerMutationLedger,
+    lookupMT5SubmitReceipt: (clientOrderId: string) => {
+      if (!mt5BridgeTransport) throw new Error('MT5 bridge receipt lookup is unavailable');
+      return mt5BridgeTransport.lookupSubmitReceipt(clientOrderId);
+    },
     submitHandoff: mt5SubmitHandoff,
     authorization: executionAuthorization,
     authHandoff: executionAuthHandoff,
@@ -661,6 +698,7 @@ export function createAppContext(
     pool,
     users: new UserService(pool),
     sessions: new SessionService(pool, config.SESSION_TTL_DAYS),
+    operatorAuthorization: new OperatorAuthorizationService(pool),
     strategies,
     audit,
     providerRegistry,
@@ -943,6 +981,7 @@ export async function buildApp(
   await riskRoutes(app, ctx, config);
 
   app.addHook('onClose', async () => {
+    ctx.execution.closeMT5Bridge();
     await ctx.scanner.waitForInFlight().catch(() => {});
     // Batch 2: let a mail that was promised just before the shutdown leave the
     // process (bounded by the provider budget; never hangs on a stuck provider).

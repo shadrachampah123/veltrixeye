@@ -1,0 +1,6 @@
+# Windows x64 deployment only. No broker SDK is installed in Linux CI.
+# MetaTrader5 5.0.45 declares numpy>=1.7 but its native extension is incompatible with NumPy 2.x.
+numpy==1.26.4
+MetaTrader5==5.0.45
+pywin32==306
+cryptography==51.0.1

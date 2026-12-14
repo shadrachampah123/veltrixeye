@@ -382,23 +382,28 @@ export async function startEmbeddedPostgres({ dataDir, port, user, password, dat
   }
 
   // Wait until accepting connections (bounded: 30 * 500ms + client timeouts).
-  const admin = new pg.Client({ host: '127.0.0.1', port, user, password, database: 'postgres' });
+  let admin;
   let lastErr;
   for (let i = 0; i < 30; i++) {
+    // pg.Client is single-use after connect() begins, even when its first
+    // connection attempt rejects. Use a fresh client for each bounded retry.
+    const candidate = new pg.Client({ host: '127.0.0.1', port, user, password, database: 'postgres' });
     try {
-      await admin.connect();
+      await candidate.connect();
+      admin = candidate;
       lastErr = null;
       break;
     } catch (err) {
       lastErr = err;
+      await candidate.end().catch(() => {});
       await delay(500);
     }
   }
-  if (lastErr) {
+  if (lastErr || !admin) {
     // Bounded hardened shutdown (a bare db.stop() here could hang forever if
     // the postmaster died while we were polling for readiness).
     await stopEmbeddedPostgres(db).catch(() => {});
-    throw new Error(`embedded Postgres did not become ready: ${lastErr.message}`);
+    throw new Error(`embedded Postgres did not become ready: ${lastErr?.message ?? 'no client was connected'}`);
   }
 
   const { rows } = await admin.query('SELECT 1 FROM pg_database WHERE datname = $1', [database]);

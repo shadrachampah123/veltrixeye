@@ -203,6 +203,8 @@ export function configuredSecrets(config: AppConfig): string[] {
     config.SMTP_PASS,
     config.notification.resend.apiKey,
     config.VAPID_PRIVATE_KEY,
+    config.MT5_BRIDGE_CLIENT_KEY_PEM,
+    config.MT5_BRIDGE_HMAC_KEY,
     config.WEBHOOK_SECRET_ENCRYPTION_KEY,
     config.NOTIFICATION_WORKER_TOKEN,
     config.SCANNER_WORKER_TOKEN,

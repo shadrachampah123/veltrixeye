@@ -107,8 +107,8 @@ describe('migration 0042 (account_email_verification)', () => {
   test('is additive (0042 is no longer the newest file: Batch A added 0043 after it)', () => {
     const dir = path.join(REPO_ROOT, 'packages', 'core', 'src', 'db', 'migrations');
     const files = readdirSync(dir).filter((file) => /^\d{4}_.*\.sql$/.test(file)).sort();
-    assert.equal(files.at(-1), '0043_legal_consents_and_data_requests.sql');
-    assert.equal(files.length, 43);
+    assert.equal(files.at(-1), '0047_operator_reconciliation_receipt_binding.sql');
+    assert.equal(files.length, 47);
     // The assertions below are about 0042 itself, so read that file by name.
     const sql = readFileSync(path.join(dir, '0042_account_email_verification.sql'), 'utf8');
     assert.match(sql, /ALTER TABLE users ADD COLUMN email_verified_at timestamptz;/);

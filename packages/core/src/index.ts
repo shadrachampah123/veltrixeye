@@ -51,6 +51,7 @@ export {
   type EmailVerificationStatus,
 } from './auth/account-tokens.js';
 export { SessionService, MAX_SESSIONS_LISTED, type SessionRecord, type NewSessionMeta } from './auth/sessions.js';
+export { OperatorAuthorizationService, OPERATOR_PERMISSIONS, type OperatorPermission, type OperatorAuthorizationRequest } from './auth/operator-authorization.js';
 // Batch A (0043): legal consent records and account data requests.
 export { LegalConsentService } from './auth/legal-consents.js';
 export {

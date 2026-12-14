@@ -11,6 +11,12 @@ dist/
 .next/
 out/
 *.tsbuildinfo
+__pycache__/
+*.py[cod]
+
+# Local bridge journal data (never commit broker state)
+services/mt5-bridge/*.sqlite3
+services/mt5-bridge/*.db
 
 # Local databases (embedded Postgres dev/test data)
 .dev/

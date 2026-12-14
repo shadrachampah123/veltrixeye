@@ -303,6 +303,17 @@ export interface ExecutionProvider {
 
   /** Operator-safe view: NEVER includes credentials or secrets. */
   describe(): Record<string, unknown>;
+  /**
+   * Server-internal trusted provider/account binding read for Gate 9 only.
+   * Implementations must derive this from the actual provider context and
+   * must not expose it from public describe/route projections.
+   */
+  getTrustedAccountBinding?(): Promise<{
+    accountRef: string;
+    broker: string;
+    server: string;
+    environment: ExecutionMode;
+  }>;
   health(): Promise<ExecutionProviderHealth>;
   getAccountInfo(): Promise<ExecutionAccountInfo | null>;
   getInstrument(canonicalSymbol: string): Promise<ExecutionInstrumentMetadata | null>;

@@ -150,13 +150,13 @@ describe('migration 0038 — additive historical migration', () => {
     const files = readdirSync(MIGRATIONS_DIR_PATH)
       .filter((file) => file.endsWith('.sql'))
       .sort();
-    assert.equal(files.length, 43, 'the FX source approval migration is additive after the observation migration');
-    assert.equal(files.at(-1), '0043_legal_consents_and_data_requests.sql');
+    assert.equal(files.length, 47, 'the FX source approval migration is additive after the observation migration');
+    assert.equal(files.at(-1), '0047_operator_reconciliation_receipt_binding.sql');
     assert.equal(files.filter((file) => file.startsWith('0038_')).length, 1);
-    assert.equal(
-      files.filter((file) => Number.parseInt(file.slice(0, 4), 10) > 43).length,
-      0,
-      'nothing is numbered after 0043',
+    assert.deepEqual(
+      files.slice(-4),
+      ['0044_operator_authorization.sql', '0045_operator_mt5_reconciliation.sql', '0046_mt5_receipt_identity_binding.sql', '0047_operator_reconciliation_receipt_binding.sql'],
+      '0044–0047 are the expected additive follow-ups',
     );
   });
 

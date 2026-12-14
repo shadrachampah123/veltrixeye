@@ -508,14 +508,22 @@ on conflicting rows without modifying anything.
 
 ## 14. Operator resolution (§14)
 
-`resolveByOperator` requires an unresolved intent, an actor identity
-(`operator:<id>` or `system:<component>`), a documented evidence reference and
-(operator path) the resolving user. It writes an append-only
-`execution_provider_resolutions` row, preserves the original client-order and
-idempotency identity, and never deletes the uncertain record. Marking a finding
-"resolved" is not evidence: an empty evidence reference is refused. Operator
-resolution is also the only path through which an uncertain mutation can transition
-to `provider_absent`, durably releasing its reservation after human/external review.
+`resolveByOperator` is an internal generic ledger primitive and is not wired to
+HTTP. The operator-only MT5 endpoint
+`POST /api/execution/reconciliation/provider-intents/:intentId/resolve` instead
+uses the existing session middleware plus the exact database-backed
+`execution.reconciliation.resolve` permission, fetches the receipt over the
+trusted mTLS bridge client, and rechecks authorization while holding the Gate 9
+transaction lock. It validates original intent, reservation, broker/server,
+account, capability, authorization, JTI, request hashes, client-order ID and
+idempotency identity; the bridge HMAC covers the canonical receipt body too.
+Verified evidence, normal receipt ledger, Gate 9 transition, resolution row and
+immutable operator audit row commit atomically. Accepted, rejected and partial
+fills are persisted with actual fill quantity/price. An uncertain bridge receipt
+is recorded as unresolved and cannot be overridden by caller-supplied evidence
+or an operator guess. Exact repeats are idempotent; conflicting/replayed proof
+cannot cause a second transition. `provider_absent` remains unavailable through
+the HTTP endpoint because it has no trusted bridge receipt proving absence.
 
 ## 15. Retention (§15)
 
